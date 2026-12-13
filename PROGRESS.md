@@ -2,10 +2,11 @@
 
 ## Current State
 - **Plan**: `PLAN.md` (Fase 1–5, 17 micro-task: `T1.1` → `T5.2`)
-- **Next task**: `T5.2` (Documentazione Finale, Packaging & Smoke Test Reale)
-- **Toolchain verificata**: Mac `rustc 1.99.0` / `cargo 1.99.0`; su `platone` Rust non ancora installato (`rustup` da installare o cross-build release).
+- **Next task**: nessuna — tutte le fasi (`T1.1` → `T5.2`) completate e verificate
+- **Toolchain verificata**: Mac `rustc 1.99.0` / `cargo 1.99.0`; binario installato in `~/.local/bin/pi-flow`.
 
 ## Session Log
+- **2026-12-13 (T5.2)**: Aggiornati `README.md`, `docs/manual.md` e `Makefile` (`rm -f` prima di `cp` su `install`). Eseguiti `make check` (31/31 test verdi), `make install`, `pi-flow --help` e `pi-flow doctor` (tutti OK: config, pi-dev 1.10.0, harriet 1.0.0, parmenide HTTP 200, picot HTTP 200). Piano completato.
 - **2026-12-13 (T5.1)**: Implementato `src/daemon/ui.rs` (dashboard HTML/CSS/JS servita su `GET /` con `EventSource` SSE, Approve/Cancel, link artifact PicoT), collegato in `src/daemon/mod.rs`, più `tests/ui_route_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (31/31).
 - **2026-12-13 (T4.3)**: Implementati `src/runners/cli.rs` (`GenericCliAdapter` con preset `opencode`, `codex`, `lens`), routing in `src/engine/router.rs`, service files `deploy/pi-flowd.service` e `deploy/com.gi4nks.pi-flowd.plist`, più `tests/cli_adapter_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (30/30). Fase 4 completata.
 - **2026-12-13 (T4.2)**: Implementati `src/daemon/mod.rs` (`axum` HTTP/SSE con `waiting_approval`, `approve`, `cancel`, replay backlog + stream live) e `src/daemon/client.rs`, collegati `daemon start|status`, `status`, `attach`, `approve`, `cancel` in `src/main.rs`, più `tests/daemon_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (29/29).

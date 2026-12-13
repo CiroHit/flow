@@ -19,6 +19,7 @@ build:
 
 install: build
 	mkdir -p $(INSTALL_DIR)
+	rm -f $(INSTALL_DIR)/$(BINARY)
 	cp target/release/$(BINARY) $(INSTALL_DIR)/$(BINARY)
 	chmod +x $(INSTALL_DIR)/$(BINARY)
 

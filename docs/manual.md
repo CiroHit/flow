@@ -1,6 +1,6 @@
-# Manuale d'uso `pi-flow`
+# Manuale d'uso `pi-flow` v2 (Rust Orchestrator & Daemon)
 
-`pi-flow` è il runner standard per eseguire il workflow **anti-context-rot** con `pi-coding-agent` (`PLAN → STEP LOOP → HANDOFF → COMPLETE`), eseguendo ogni step in una sessione fresca `pi -p` con streaming live in tempo reale e protezione anti-stallo.
+`pi-flow` v2 è un **binario unico Rust** (`CLI + Daemon`) progettato per far rendere al massimo modelli locali a contesto ridotto (es. `Qwen4-35B` su `parmenide`, LocalAI, oMLX), governando stato, budget token, skill selettive e policy di sicurezza fuori dall'LLM.
 
 ---
 
@@ -9,117 +9,74 @@
 ```bash
 git clone http://platone:3000/gianluca/pi-flow.git
 cd pi-flow
-./install.sh
+make install
 ```
 
-Lo script `install.sh` crea i symlink in:
-- `~/.pi/agent/bin/pi-flow` e `~/.pi/agent/bin/pi-loop`
-- `~/.local/bin/pi-flow` e `~/.local/bin/pi-loop` (assicurati che `~/.local/bin` sia nel `PATH`)
-- `~/.pi/agent/prompts/{plan,step,handoff,complete}.md`
-
-Per aggiornare su una macchina già configurata:
+Installa `~/.local/bin/pi-flow` (verifica con `pi-flow --help` e `pi-flow doctor`).
+Per aggiornare:
 
 ```bash
-cd pi-flow && git pull && ./install.sh
+cd pi-flow && git pull && make install
 ```
 
 ---
 
-## 2. Architettura del workflow
+## 2. Configurazione TOML (`config.toml` + `.pi-flow.toml`)
 
-`pi-flow` orchestra fino a 4 fasi in sequenza:
-
-1. **`[1/3] PLAN`** (`prompts/plan.md`)
-   - Analizza il repository in **sola lettura** (nessuna modifica al codice).
-   - Genera `PLAN.md` (obiettivo, vincoli, micro-task `- [ ] T1..Tn` da 1–3 file con comando `Verify` reale) e `PROGRESS.md` (`Next task: T1`).
-   - Con **`--picot`** (opzionale), converte immediatamente `PLAN.md` + `PROGRESS.md` in HTML5 self-contained e lo carica su PicoT (`http://platone:3030`) con tag `<progetto>, da leggere, plan`.
-   - Di default si ferma su `Press Enter to start step loop (or Ctrl+C to abort)...` per consentire la revisione del piano (saltabile con `--yes`).
-2. **`[2/3] STEP LOOP`** (`prompts/step.md`)
-   - Esegue una sessione fresca `pi -p` per ciascun task `- [ ]` in `PLAN.md` fino al completamento o al raggiungimento di `--max-steps` (default `10`).
-   - **Guardia anti-stallo**: se uno step termina senza ridurre il numero di `- [ ]` in `PLAN.md`, il loop si interrompe subito, esegue `HANDOFF` ed esce con codice `1`.
-3. **`[3/3] HANDOFF`** (`prompts/handoff.md`)
-   - Viene eseguito **sempre** al termine del loop (sia a fine lavori che in caso di stallo o limite step).
-   - Verifica `git status` e `git diff --stat` e aggiorna `PROGRESS.md` con lo stato reale su disco.
-4. **`[4/4] COMPLETE`** (`prompts/complete.md`, su comando o con `--complete`)
-   - Se ci sono modifiche non committate, esegue il gate di verifica (`type-check`, `lint`, `test`) e committa in Conventional Commits.
-   - Esegue `git push` verso il remote configurato.
-   - Se nel progetto esiste `./deploy.sh` o un target `deploy` (`Makefile`), lo esegue e verifica lo stato post-deploy.
-   - Registra commit, push e deploy in `PROGRESS.md`.
-
-### Streaming live
-Tutte le chiamate usano `pi -p --mode json < /dev/null` filtrato in tempo reale: durante l'attesa di modelli locali o remoti vedrai subito `[thinking...`, le chiamate ai tool (`> [read]`, `> [edit]`, `> [bash]`), il testo generato e gli eventuali errori.
+1. **Globale** (`~/.config/pi-flow/config.toml`, override opzionale via `PI_FLOW_CONFIG`):
+   - `[daemon]`: `bind` (`127.0.0.1:4711`), `db_path` (`~/.local/state/pi-flow/runs.db`)
+   - `[providers.<nome>]`: `base_url`, `model`, `max_prompt_tokens`, `temperature`, `top_p`, `max_tokens`, `reasoning_effort`, `timeout_sec`
+   - `[profiles.<nome>]`: routing per fase (`plan_runner`, `step_runner`, `triage_runner`, `handoff_runner`, `complete_runner`), `max_skills_per_step`, `max_files_per_step`, `max_steps`
+   - `[harriet]`: `enabled`, `binary`, `mode` (`enforce` | `observe`)
+   - `[integrations.{picot,memory,cato}]`: URL PicoT, `ph_enabled` / `sapiens_url`, `cato.block_on_stale`
+2. **Per progetto** (`<repo>/.pi-flow.toml`, creabile con `pi-flow init`):
+   - `project`, `profile`, `pinned_skills`, `[verify].gate`, `[git].{remote,branch}`, `[deploy].{cmd,health_url}`
 
 ---
 
-## 3. Riferimento comandi e opzioni
+## 3. Architettura & Protezione Contesto
 
-| Comando / Opzione | Effetto |
+- **Runner Ibrido**:
+  - `pi-dev` (`PiDevAdapter`): streaming NDJSON nativo con isolamento delle skill (`--no-skills --skill <temp-dir>`).
+  - `native:<provider>` (`NativeOpenAiRunner`): client Rust OpenAI-compatible con 5 tool sicuri (`read_file`, `list_files`, `git_status`, `git_diff`, `run_cmd`) filtrati da **Harriet**.
+  - `opencode`, `codex`, `lens` (`GenericCliAdapter`): adattatori pluggable configurabili nei profili.
+- **Context Packer & Selective Skills**: carica solo `pinned_skills` + top-K skill pertinenti (1–3 invece di 31+) e taglia i file per rispettare `max_prompt_tokens`.
+- **Guardia anti-stallo**: se uno step non riduce i `- [ ]` in `PLAN.md`, interrompe il loop, esegue `HANDOFF` ed esce con codice `1`.
+- **Integrazioni**:
+  - **Harriet**: `harriet eval` su comandi `run_cmd`, `git push` e `deploy.cmd` + `harriet doctor`.
+  - **PicoT**: pubblicazione HTML5 self-contained con verifica SHA-256 (`--picot` / `pi-flow picot`).
+  - **ph / Sapiens**: recupero contesto storico pre-`PLAN` e salvataggio riepilogo post-`COMPLETE`.
+  - **Cato**: verifica freschezza documentazione pre-`COMPLETE`.
+
+---
+
+## 4. Riferimento Comandi
+
+| Comando | Effetto |
 |---|---|
-| `pi-flow "<obiettivo>"` | Ciclo completo `PLAN → STEP LOOP → HANDOFF` (con pausa dopo `/plan`) |
-| `pi-flow "<obiettivo>" --yes` (`-y`) | Ciclo completo automatico senza pausa di conferma dopo `/plan` |
-| `pi-flow "<obiettivo>" --plan-only` | Genera solo `PLAN.md` e `PROGRESS.md` e si ferma |
-| `pi-flow picot` | Pubblica su PicoT il `PLAN.md` (+ `PROGRESS.md`) corrente del repository |
-| `--picot` | Combinabile con `pi-flow "<obiettivo>"` (con o senza `--plan-only`) per pubblicare il piano su PicoT subito dopo `/plan` |
-| `pi-flow loop [N]` | Salta `/plan`, riprende `PLAN.md` esistente (max `N` step opzionale) + `HANDOFF` |
-| `pi-flow LOOP` / `pi-flow resume` / `--resume` / `pi-loop` | Alias equivalenti a `pi-flow loop` |
-| `pi-flow complete` | Esegue solo la fase `COMPLETE` (verifica/commit se serve, `git push`, deploy) |
-| `--complete` | Combinabile con `pi-flow "<obiettivo>"` o `pi-flow loop`: lancia `COMPLETE` dopo `HANDOFF` se tutti i task sono verdi |
-| `--max-steps <N>` | Limite massimo di step in un'esecuzione (default: `10`) |
-| `--dry-run` | Mostra quanti task `- [ ]` restano in `PLAN.md` e il prossimo task senza eseguire `pi` |
-| `-h`, `--help` | Mostra l'help rapido |
+| `pi-flow init [--force]` | Crea `.pi-flow.toml` nella root del repository |
+| `pi-flow config show` | Stampa la configurazione risolta (global + project) |
+| `pi-flow doctor` | Verifica `pi`, `harriet`, provider LLM e PicoT |
+| `pi-flow "<obiettivo>"` | Ciclo `PLAN → STEP LOOP → HANDOFF` |
+| `pi-flow "<obiettivo>" --plan-only [--picot]` | Genera solo `PLAN.md` (e opzionalmente pubblica su PicoT) |
+| `pi-flow loop [N]` / `LOOP` / `resume` / `--resume` | Riprende `PLAN.md` esistente + `HANDOFF` |
+| `pi-flow picot` | Pubblica su PicoT il `PLAN.md` corrente |
+| `pi-flow complete` | Verifica/commit, `git push`, deploy e health check |
+| `pi-flow daemon start \| status` | Avvia/controlla `pi-flowd` (HTTP+SSE + Web UI su `/`) |
+| `pi-flow status [run-id]` | Elenca i run in SQLite o mostra il dettaglio |
+| `pi-flow attach <run-id>` | Stream live eventi SSE di un run del daemon |
+| `pi-flow approve <run-id>` / `cancel <run-id>` | Approva un piano in attesa o cancella un run |
+
+Opzioni trasversali: `--yes` (`-y`), `--plan-only`, `--picot`, `--complete`, `--max-steps <N>`, `--dry-run`, `--local`.
 
 ---
 
-## 4. Esempi pratici per ogni comando
+## 5. Daemon & Web UI
+
+Avvia il daemon in background (service files disponibili in `deploy/pi-flowd.service` per `systemd --user` su `platone` e `deploy/com.gi4nks.pi-flowd.plist` per `launchd` su Mac):
 
 ```bash
-cd /srv/data/Projects/github/gi4nks/sunflower
-
-# 1) Ciclo completo con pausa di revisione dopo /plan
-pi-flow "Analizza e sistema la sezione Ricette"
-
-# 2) Solo generazione del piano (nessun codice modificato)
-pi-flow "Analizza la sezione Ricette" --plan-only
-
-# 3) Piano + pubblicazione immediata su PicoT (coda 'da leggere')
-pi-flow "Analizza la sezione Ricette" --plan-only --picot
-
-# 4) Piano su PicoT + pausa prima di avviare il loop
-pi-flow "Analizza la sezione Ricette" --picot
-
-# 5) Pubblicare su PicoT un PLAN.md già esistente in qualsiasi momento
-pi-flow picot
-
-# 6) Riprendere un PLAN.md esistente (esegue step rimanenti + handoff)
-pi-flow loop
-
-# 7) Riprendere limitando a massimo 3 step in questa sessione
-pi-flow loop 3
-
-# 8) Verificare cosa resta da fare senza chiamare il modello
-pi-flow loop --dry-run
-
-# 9) Ciclo completamente automatico senza pause (Plan -> Loop -> Handoff)
-pi-flow "Fix validazione form profilo" --yes
-
-# 10) Ciclo completo automatico + push e deploy finale
-pi-flow "Fix validazione form profilo" --yes --complete
-
-# 11) Solo chiusura finale (verifica/commit se serve, git push, deploy)
-pi-flow complete
+pi-flow daemon start
 ```
 
-### Uso interattivo dentro `pi`
-Aprendo `pi` nella cartella del progetto sono disponibili gli stessi prompt come comandi slash:
-- `/plan <obiettivo>` — genera/aggiorna `PLAN.md` e `PROGRESS.md`
-- `/step` — esegue il prossimo micro-task `- [ ]`
-- `/handoff` — salva stato reale e `PROGRESS.md`
-- `/complete` — esegue verifica/commit (se necessario), `git push` e deploy
-
----
-
-## 5. Risoluzione problemi
-
-- **`pi-flow: command not found`**: aggiungi `export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc` o `~/.bashrc`.
-- **Loop interrotto da stall guard**: leggi `PROGRESS.md` per vedere su quale task `Tx` si è fermato e il comando di verifica fallito; risolvi o aggiorna `PLAN.md` e riparti con `pi-flow loop`.
-- **Dry-run prima di riprendere**: usa `pi-flow loop --dry-run` per verificare il prossimo task in coda senza consumare chiamate al modello.
+Apri `http://127.0.0.1:4711/` nel browser per la dashboard live (lista run, log SSE in tempo reale, bottoni **Approve** e **Cancel**, link agli artifact PicoT).

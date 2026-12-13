@@ -166,7 +166,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
   - **Acceptance**: `GET /` risponde `200 OK` `text/html`, contiene i controlli di approvazione/cancellazione e si connette agli endpoint API testati in T4.2.
   - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test ui_route_test`
 
-- [ ] **T5.2 — Documentazione Finale, Packaging & Smoke Test Reale**
+- [x] **T5.2 — Documentazione Finale, Packaging & Smoke Test Reale**
   - **Scope**: aggiornare `README.md` e `docs/manual.md` con la nuova architettura Rust, configurazione TOML, `pi-flowd`, `harriet`, `skills`, `picot`, `ph`/`cato`; aggiornare `Makefile` (`install` -> `~/.local/bin/pi-flow`, `package` -> tarball + `.sha256`). Eseguire smoke test finale su Mac (e build/install su `platone` se toolchain Rust installata).
   - **Files**: `README.md`, `docs/manual.md`, `Makefile`
   - **Verify**: `make check && make install && pi-flow --help && pi-flow doctor`
