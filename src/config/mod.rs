@@ -84,7 +84,7 @@ impl ProviderConfig {
             top_p: 0.9,
             max_tokens: 2048,
             reasoning_effort: "low".to_string(),
-            timeout_sec: 300,
+            timeout_sec: 900,
         }
     }
 }

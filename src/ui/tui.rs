@@ -599,7 +599,7 @@ async fn execute_tui_action(
         .values()
         .map(|p| p.timeout_sec)
         .max()
-        .unwrap_or(300);
+        .unwrap_or(900);
     let max_prompt_tokens = resolved
         .global
         .providers
