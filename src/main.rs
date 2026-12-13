@@ -10,6 +10,7 @@ use pi_flow::doctor::run_doctor;
 use pi_flow::engine::router::PhaseRouter;
 use pi_flow::engine::{run_workflow_with_router, ContextOptions, WorkflowMode, WorkflowOptions};
 use pi_flow::error::{ExitCode, FlowError};
+use pi_flow::integrations::memory::MemoryClient;
 use pi_flow::integrations::picot::publish_plan_to_picot;
 
 #[derive(Debug, Parser)]
@@ -306,5 +307,11 @@ fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
         max_skills_per_step: cfg.active_profile.max_skills_per_step,
         pinned_skills: cfg.project.pinned_skills.clone(),
         skills_root: default_skills_root(),
+        memory_client: Some(MemoryClient {
+            ph_enabled: cfg.global.integrations.memory.ph_enabled,
+            sapiens_url: Some(cfg.global.integrations.memory.sapiens_url.clone()),
+            ..MemoryClient::default()
+        }),
+        project_name: cfg.project_name.clone(),
     }
 }

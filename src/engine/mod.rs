@@ -14,6 +14,7 @@ use crate::context::skills::{scan_skills_dir, select_skills, stage_selected_skil
 use crate::engine::plan::PlanDocument;
 use crate::engine::router::PhaseRouter;
 use crate::error::FlowError;
+use crate::integrations::memory::MemoryClient;
 use crate::prompts;
 use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent};
 use crate::ui::console::spawn_console_renderer;
@@ -46,6 +47,8 @@ pub struct ContextOptions {
     pub max_skills_per_step: usize,
     pub pinned_skills: Vec<String>,
     pub skills_root: Option<PathBuf>,
+    pub memory_client: Option<MemoryClient>,
+    pub project_name: String,
 }
 
 impl Default for ContextOptions {
@@ -56,6 +59,8 @@ impl Default for ContextOptions {
             max_skills_per_step: 3,
             pinned_skills: Vec::new(),
             skills_root: None,
+            memory_client: None,
+            project_name: "project".to_string(),
         }
     }
 }
@@ -93,7 +98,7 @@ where
     }
 
     if opts.mode == WorkflowMode::PlanAndLoop {
-        let outcome = run_plan_phase(&opts, runner, &plan_path, &on_picot).await?;
+        let outcome = run_plan_phase(&opts, &ctx_opts, runner, &plan_path, &on_picot).await?;
         if let Some(early) = outcome {
             return Ok(early);
         }
@@ -134,6 +139,7 @@ where
     if opts.mode == WorkflowMode::PlanAndLoop {
         if let Some(early) = run_plan_phase(
             &opts,
+            &ctx_opts,
             router.for_phase(PhaseKind::Plan),
             &plan_path,
             &on_picot,
@@ -181,6 +187,7 @@ fn handle_dry_run(opts: &WorkflowOptions, plan_path: &Path) -> Result<WorkflowOu
 
 async fn run_plan_phase<F>(
     opts: &WorkflowOptions,
+    ctx_opts: &ContextOptions,
     plan_runner: &dyn PhaseRunner,
     plan_path: &Path,
     on_picot: &F,
@@ -193,7 +200,12 @@ where
     })?;
     println!("=== [1/3] PLAN ===");
     let template = prompts::load_prompt("plan")?;
-    let prompt = template.replace("$@", goal);
+    let mut prompt = template.replace("$@", goal);
+    if let Some(mem) = &ctx_opts.memory_client {
+        if let Some(ctx) = mem.fetch_context(&ctx_opts.project_name, goal).await {
+            prompt.push_str(&format!("\n\n## Historical Context\n{ctx}"));
+        }
+    }
     invoke_phase(plan_runner, PhaseKind::Plan, prompt, opts, None).await?;
 
     if !plan_path.is_file() {

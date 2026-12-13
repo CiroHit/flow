@@ -116,7 +116,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
   - **Acceptance**: test con script mock `harriet` coprono `allow`, `deny` (blocco + exit non-zero), `rewrite` (comando riscritto eseguito), `observe` (non blocca), e binary mancante (fail-closed se `enabled=true` & `enforce`).
   - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test harriet_policy_test`
 
-- [ ] **T3.2 — Integrazione Memoria `ph` / Sapiens (`src/integrations/memory.rs`)**
+- [x] **T3.2 — Integrazione Memoria `ph` / Sapiens (`src/integrations/memory.rs`)**
   - **Scope**: pre-`PLAN` interroga `ph` CLI (se disponibile) e/o Sapiens REST (`sapiens_url`) per recuperare al massimo 5 snippet rilevanti al `project` + `goal` (con budget caratteri stretto, es. 2000 char, e timeout breve 3s best-effort: se offline, warning non bloccante). Post-`COMPLETE` salva un riepilogo compatto del ciclo (commit, file toccati, esito).
   - **Files**: `src/integrations/memory.rs`, `src/engine/mod.rs`, `tests/memory_test.rs`
   - **Acceptance**: test con mock HTTP Sapiens + mock `ph` CLI verificano recupero troncato al budget e degradazione elegante su timeout/offline.
