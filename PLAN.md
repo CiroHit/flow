@@ -100,7 +100,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
   - **Acceptance**: test con mock OpenAI server verifica: (a) risposta diretta, (b) tool call `git_status` -> seconda turn -> risposta finale, (c) blocco path traversal (`../../etc/passwd`), (d) limite `max_tool_turns` anti-loop infinito.
   - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test native_runner_test`
 
-- [ ] **T2.4 — Phase Routing & Gate Fase 2**
+- [x] **T2.4 — Phase Routing & Gate Fase 2**
   - **Scope**: `src/engine/router.rs` risolve il runner per fase dal profilo attivo (`plan_runner = "pi-dev"`, `step_runner = "pi-dev"`, `triage_runner = "native:parmenide"`, `handoff_runner = "native:parmenide"`, `complete_runner = "native:parmenide"`). Aggiornare `engine/mod.rs` per usare `PhaseRouter` e `ContextPacker`.
   - **Files**: `src/engine/router.rs`, `src/engine/mod.rs`, `tests/router_test.rs`
   - **Acceptance**: test verifica che `PLAN`/`STEP` vadano su `PiDevAdapter` e `HANDOFF`/`COMPLETE` su `NativeOpenAiRunner`, con fallback configurabile.

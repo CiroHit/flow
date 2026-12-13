@@ -245,6 +245,11 @@ pub fn expand_tilde(input: &str) -> PathBuf {
 }
 
 pub fn default_global_config_path() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("PI_FLOW_CONFIG") {
+        if !p.trim().is_empty() {
+            return Some(PathBuf::from(p));
+        }
+    }
     dirs::config_dir().map(|d| d.join("pi-flow").join("config.toml"))
 }
 

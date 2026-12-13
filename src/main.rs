@@ -2,12 +2,15 @@ use std::env;
 
 use clap::{Parser, Subcommand};
 
-use pi_flow::config::{default_global_config_path, init_project_config, load_resolved_config};
+use pi_flow::config::{
+    default_global_config_path, init_project_config, load_resolved_config, ResolvedConfig,
+};
+use pi_flow::context::skills::default_skills_root;
 use pi_flow::doctor::run_doctor;
-use pi_flow::engine::{run_workflow, WorkflowMode, WorkflowOptions};
+use pi_flow::engine::router::PhaseRouter;
+use pi_flow::engine::{run_workflow_with_router, ContextOptions, WorkflowMode, WorkflowOptions};
 use pi_flow::error::{ExitCode, FlowError};
 use pi_flow::integrations::picot::publish_plan_to_picot;
-use pi_flow::runners::pidev::PiDevAdapter;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -171,12 +174,14 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 repo_dir: cwd,
                 timeout_sec: 300,
             };
-            let runner = PiDevAdapter::default();
-            run_workflow(opts, &runner, |_| Box::pin(async { Ok(()) }))
+            let router = PhaseRouter::from_config(&resolved)?;
+            let ctx_opts = context_options_from(&resolved);
+            run_workflow_with_router(opts, ctx_opts, &router, |_| Box::pin(async { Ok(()) }))
                 .await
                 .map(|_| ())
         }
         Some(Commands::Complete { .. }) => {
+            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
             let opts = WorkflowOptions {
                 mode: WorkflowMode::CompleteOnly,
                 goal: None,
@@ -188,8 +193,9 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 repo_dir: cwd,
                 timeout_sec: 300,
             };
-            let runner = PiDevAdapter::default();
-            run_workflow(opts, &runner, |_| Box::pin(async { Ok(()) }))
+            let router = PhaseRouter::from_config(&resolved)?;
+            let ctx_opts = context_options_from(&resolved);
+            run_workflow_with_router(opts, ctx_opts, &router, |_| Box::pin(async { Ok(()) }))
                 .await
                 .map(|_| ())
         }
@@ -263,8 +269,9 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             };
             let picot_url = resolved.global.integrations.picot.url.clone();
             let proj_name = resolved.project_name.clone();
-            let runner = PiDevAdapter::default();
-            run_workflow(opts, &runner, move |dir| {
+            let router = PhaseRouter::from_config(&resolved)?;
+            let ctx_opts = context_options_from(&resolved);
+            run_workflow_with_router(opts, ctx_opts, &router, move |dir| {
                 let url = picot_url.clone();
                 let proj = proj_name.clone();
                 Box::pin(async move {
@@ -282,5 +289,22 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             .await
             .map(|_| ())
         }
+    }
+}
+
+fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
+    let max_prompt_tokens = cfg
+        .global
+        .providers
+        .values()
+        .map(|p| p.max_prompt_tokens)
+        .min()
+        .unwrap_or(28_000);
+    ContextOptions {
+        max_prompt_tokens,
+        max_files_per_step: cfg.active_profile.max_files_per_step,
+        max_skills_per_step: cfg.active_profile.max_skills_per_step,
+        pinned_skills: cfg.project.pinned_skills.clone(),
+        skills_root: default_skills_root(),
     }
 }

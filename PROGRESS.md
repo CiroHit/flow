@@ -2,10 +2,11 @@
 
 ## Current State
 - **Plan**: `PLAN.md` (Fase 1–5, 17 micro-task: `T1.1` → `T5.2`)
-- **Next task**: `T2.4` (Phase Routing & Gate Fase 2)
+- **Next task**: `T3.1` (Harriet Policy Gate `src/policy/harriet.rs`)
 - **Toolchain verificata**: Mac `rustc 1.99.0` / `cargo 1.99.0`; su `platone` Rust non ancora installato (`rustup` da installare o cross-build release).
 
 ## Session Log
+- **2026-12-13 (T2.4)**: Implementati `src/engine/router.rs` (`PhaseRouter`), integrazione `ContextPacker` + `SkillSelector` in `src/engine/mod.rs` e `src/main.rs`, `PI_FLOW_CONFIG` env override in `src/config/mod.rs`, `tests/router_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (22/22). Fase 2 completata.
 - **2026-12-13 (T2.3)**: Implementati `src/runners/tools.rs` (5 tool sicuri con controllo path traversal) e `src/runners/native.rs` (`NativeOpenAiRunner` con retry/backoff, `reasoning_effort`, tool loop limitato da `max_tool_turns`), più `tests/native_runner_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (20/20).
 - **2026-12-13 (T2.2)**: Implementato `src/context/packer.rs` (stima token conservativa, preservazione `PLAN.md` task + `PROGRESS.md` tail, file slicing su budget, warning `max_files_per_step`) + `tests/packer_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (18/18).
 - **2026-12-13 (T2.1)**: Implementati `src/context/skills.rs` (scan frontmatter YAML, ranking + `pinned_skills`, staging symlink in `TempDir`) e supporto `--no-skills --skill <dir>` in `PiDevAdapter`, più `tests/skills_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (17/17).

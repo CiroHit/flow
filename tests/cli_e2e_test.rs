@@ -44,6 +44,22 @@ fn cli_e2e_v1_parity() {
     let dir = tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     fs::create_dir_all(&repo).expect("mkdir repo");
+    let global_cfg = dir.path().join("config.toml");
+    fs::write(
+        &global_cfg,
+        r#"
+[profiles.local-fast]
+plan_runner = "pi-dev"
+step_runner = "pi-dev"
+triage_runner = "pi-dev"
+handoff_runner = "pi-dev"
+complete_runner = "pi-dev"
+max_skills_per_step = 3
+max_files_per_step = 3
+max_steps = 10
+"#,
+    )
+    .expect("write global cfg");
     let path_env = setup_mock_pi(dir.path());
 
     // 1. --help
@@ -73,6 +89,7 @@ fn cli_e2e_v1_parity() {
     let plan = Command::new(bin_path())
         .args(["Build X", "--plan-only"])
         .env("PATH", &path_env)
+        .env("PI_FLOW_CONFIG", &global_cfg)
         .current_dir(&repo)
         .output()
         .expect("plan");
@@ -100,6 +117,7 @@ fn cli_e2e_v1_parity() {
     let loop_out = Command::new(bin_path())
         .args(["loop"])
         .env("PATH", &path_env)
+        .env("PI_FLOW_CONFIG", &global_cfg)
         .current_dir(&repo)
         .output()
         .expect("loop");
@@ -115,6 +133,7 @@ fn cli_e2e_v1_parity() {
     let comp = Command::new(bin_path())
         .args(["complete"])
         .env("PATH", &path_env)
+        .env("PI_FLOW_CONFIG", &global_cfg)
         .current_dir(&repo)
         .output()
         .expect("complete");
