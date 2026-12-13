@@ -18,7 +18,7 @@ use pi_flow::integrations::picot::publish_plan_to_picot;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "pi-flow",
+    name = "flow",
     version,
     about = "Deterministic Rust orchestrator & daemon for local LLM coding workflows",
     args_conflicts_with_subcommands = true

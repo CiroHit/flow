@@ -6,7 +6,7 @@
   <string>com.gi4nks.pi-flowd</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/gianluca/.local/bin/pi-flow</string>
+    <string>/Users/gianluca/.local/bin/flow</string>
     <string>daemon</string>
     <string>start</string>
   </array>

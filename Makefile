@@ -1,4 +1,4 @@
-BINARY      := pi-flow
+BINARY      := flow
 INSTALL_DIR := $(HOME)/.local/bin
 VERSION     := $(shell grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
 OS          := $(shell uname -s | tr '[:upper:]' '[:lower:]')

@@ -1,6 +1,6 @@
-# Manuale d'uso `pi-flow` v2 (Rust Orchestrator & Daemon)
+# Manuale d'uso `flow` (`pi-flow` v2 — Rust Orchestrator & Daemon)
 
-`pi-flow` v2 è un **binario unico Rust** (`CLI + Daemon`) progettato per far rendere al massimo modelli locali a contesto ridotto (es. `Qwen4-35B` su `parmenide`, LocalAI, oMLX), governando stato, budget token, skill selettive e policy di sicurezza fuori dall'LLM.
+`flow` è il binario unico Rust (`CLI + Daemon`) del progetto `pi-flow`, progettato per far rendere al massimo modelli locali a contesto ridotto (es. `Qwen4-35B` su `parmenide`, LocalAI, oMLX), governando stato, budget token, skill selettive e policy di sicurezza fuori dall'LLM.
 
 ---
 
@@ -12,7 +12,7 @@ cd pi-flow
 make install
 ```
 
-Installa `~/.local/bin/pi-flow` (verifica con `pi-flow --help` e `pi-flow doctor`).
+Installa `~/.local/bin/flow` (verifica con `flow --help` e `flow doctor`).
 Per aggiornare:
 
 ```bash
@@ -54,18 +54,18 @@ cd pi-flow && git pull && make install
 
 | Comando | Effetto |
 |---|---|
-| `pi-flow init [--force]` | Crea `.pi-flow.toml` nella root del repository |
-| `pi-flow config show` | Stampa la configurazione risolta (global + project) |
-| `pi-flow doctor` | Verifica `pi`, `harriet`, provider LLM e PicoT |
-| `pi-flow "<obiettivo>"` | Ciclo `PLAN → STEP LOOP → HANDOFF` |
-| `pi-flow "<obiettivo>" --plan-only [--picot]` | Genera solo `PLAN.md` (e opzionalmente pubblica su PicoT) |
-| `pi-flow loop [N]` / `LOOP` / `resume` / `--resume` | Riprende `PLAN.md` esistente + `HANDOFF` |
-| `pi-flow picot` | Pubblica su PicoT il `PLAN.md` corrente |
-| `pi-flow complete` | Verifica/commit, `git push`, deploy e health check |
-| `pi-flow daemon start \| status` | Avvia/controlla `pi-flowd` (HTTP+SSE + Web UI su `/`) |
-| `pi-flow status [run-id]` | Elenca i run in SQLite o mostra il dettaglio |
-| `pi-flow attach <run-id>` | Stream live eventi SSE di un run del daemon |
-| `pi-flow approve <run-id>` / `cancel <run-id>` | Approva un piano in attesa o cancella un run |
+| `flow init [--force]` | Crea `.pi-flow.toml` nella root del repository |
+| `flow config show` | Stampa la configurazione risolta (global + project) |
+| `flow doctor` | Verifica `pi`, `harriet`, provider LLM e PicoT |
+| `flow "<obiettivo>"` | Ciclo `PLAN → STEP LOOP → HANDOFF` |
+| `flow "<obiettivo>" --plan-only [--picot]` | Genera solo `PLAN.md` (e opzionalmente pubblica su PicoT) |
+| `flow loop [N]` / `LOOP` / `resume` / `--resume` | Riprende `PLAN.md` esistente + `HANDOFF` |
+| `flow picot` | Pubblica su PicoT il `PLAN.md` corrente |
+| `flow complete` | Verifica/commit, `git push`, deploy e health check |
+| `flow daemon start \| status` | Avvia/controlla `pi-flowd` (HTTP+SSE + Web UI su `/`) |
+| `flow status [run-id]` | Elenca i run in SQLite o mostra il dettaglio |
+| `flow attach <run-id>` | Stream live eventi SSE di un run del daemon |
+| `flow approve <run-id>` / `cancel <run-id>` | Approva un piano in attesa o cancella un run |
 
 Opzioni trasversali: `--yes` (`-y`), `--plan-only`, `--picot`, `--complete`, `--max-steps <N>`, `--dry-run`, `--local`.
 
@@ -76,7 +76,7 @@ Opzioni trasversali: `--yes` (`-y`), `--plan-only`, `--picot`, `--complete`, `--
 Avvia il daemon in background (service files disponibili in `deploy/pi-flowd.service` per `systemd --user` su `platone` e `deploy/com.gi4nks.pi-flowd.plist` per `launchd` su Mac):
 
 ```bash
-pi-flow daemon start
+flow daemon start
 ```
 
 Apri `http://127.0.0.1:4711/` nel browser per la dashboard live (lista run, log SSE in tempo reale, bottoni **Approve** e **Cancel**, link agli artifact PicoT).
@@ -88,11 +88,11 @@ Apri `http://127.0.0.1:4711/` nel browser per la dashboard live (lista run, log 
 `pi-flow` adotta **Semantic Versioning** (`Cargo.toml` + `CHANGELOG.md` + tag Git `vX.Y.Z`):
 
 ```bash
-pi-flow --version       # Versione del binario installato
+flow --version          # Versione del binario installato
 make version            # Versione corrente in Cargo.toml
 make release-dry-run    # Anteprima del prossimo bump da Conventional Commits
 make release-patch      # Check + bump patch + commit + tag vX.Y.Z
 make release-minor      # Check + bump minor + commit + tag vX.Y.Z
 make release-auto       # Check + bump automatico da Conventional Commits + tag
-make package            # Crea dist/pi-flow-vX.Y.Z-<os>-<arch>.tar.gz + .sha256
+make package            # Crea dist/flow-vX.Y.Z-<os>-<arch>.tar.gz + .sha256
 ```

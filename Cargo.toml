@@ -4,6 +4,10 @@ version = "0.2.0"
 edition = "2021"
 description = "Deterministic Rust orchestrator and daemon for local LLM coding workflows"
 
+[[bin]]
+name = "flow"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1.0"
 axum = "0.8"
