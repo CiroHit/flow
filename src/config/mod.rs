@@ -1,0 +1,335 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::FlowError;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub daemon: DaemonConfig,
+    pub providers: HashMap<String, ProviderConfig>,
+    pub profiles: HashMap<String, ProfileConfig>,
+    pub harriet: HarrietConfig,
+    pub integrations: IntegrationsConfig,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let mut providers = HashMap::new();
+        providers.insert("parmenide".to_string(), ProviderConfig::default_parmenide());
+
+        let mut profiles = HashMap::new();
+        profiles.insert("local-fast".to_string(), ProfileConfig::default());
+
+        Self {
+            daemon: DaemonConfig::default(),
+            providers,
+            profiles,
+            harriet: HarrietConfig::default(),
+            integrations: IntegrationsConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DaemonConfig {
+    pub bind: String,
+    pub socket_path: String,
+    pub db_path: String,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:4711".to_string(),
+            socket_path: "~/.local/state/pi-flow/daemon.sock".to_string(),
+            db_path: "~/.local/state/pi-flow/runs.db".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderConfig {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub base_url: String,
+    pub model: String,
+    pub api_key_env: Option<String>,
+    pub context_window: usize,
+    pub max_prompt_tokens: usize,
+    pub temperature: f32,
+    pub top_p: f32,
+    pub max_tokens: usize,
+    pub reasoning_effort: String,
+    pub timeout_sec: u64,
+}
+
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        Self::default_parmenide()
+    }
+}
+
+impl ProviderConfig {
+    pub fn default_parmenide() -> Self {
+        Self {
+            kind: "openai-compat".to_string(),
+            base_url: "http://192.168.1.106:8002/v1".to_string(),
+            model: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M".to_string(),
+            api_key_env: Some("GLB_OMLX_API_KEY".to_string()),
+            context_window: 131_072,
+            max_prompt_tokens: 28_000,
+            temperature: 0.6,
+            top_p: 0.9,
+            max_tokens: 2048,
+            reasoning_effort: "low".to_string(),
+            timeout_sec: 300,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProfileConfig {
+    pub plan_runner: String,
+    pub step_runner: String,
+    pub triage_runner: String,
+    pub handoff_runner: String,
+    pub complete_runner: String,
+    pub max_skills_per_step: usize,
+    pub max_files_per_step: usize,
+    pub max_steps: usize,
+}
+
+impl Default for ProfileConfig {
+    fn default() -> Self {
+        Self {
+            plan_runner: "pi-dev".to_string(),
+            step_runner: "pi-dev".to_string(),
+            triage_runner: "native:parmenide".to_string(),
+            handoff_runner: "native:parmenide".to_string(),
+            complete_runner: "native:parmenide".to_string(),
+            max_skills_per_step: 3,
+            max_files_per_step: 3,
+            max_steps: 10,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct HarrietConfig {
+    pub enabled: bool,
+    pub binary: String,
+    pub mode: String,
+}
+
+impl Default for HarrietConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            binary: "harriet".to_string(),
+            mode: "enforce".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct IntegrationsConfig {
+    pub picot: PicotConfig,
+    pub memory: MemoryConfig,
+    pub cato: CatoConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PicotConfig {
+    pub url: String,
+    pub auto_publish_plan: bool,
+}
+
+impl Default for PicotConfig {
+    fn default() -> Self {
+        Self {
+            url: "http://platone:3030".to_string(),
+            auto_publish_plan: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct MemoryConfig {
+    pub ph_enabled: bool,
+    pub sapiens_url: String,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            ph_enabled: true,
+            sapiens_url: "http://platone:3050".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CatoConfig {
+    pub enabled: bool,
+    pub block_on_stale: bool,
+}
+
+impl Default for CatoConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            block_on_stale: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectConfig {
+    pub project: Option<String>,
+    pub profile: Option<String>,
+    pub pinned_skills: Vec<String>,
+    pub verify: VerifyConfig,
+    pub git: GitConfig,
+    pub deploy: DeployConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct VerifyConfig {
+    pub gate: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct GitConfig {
+    pub remote: Option<String>,
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeployConfig {
+    pub cmd: Option<String>,
+    pub health_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedConfig {
+    pub global: Config,
+    pub project: ProjectConfig,
+    pub active_profile_name: String,
+    pub active_profile: ProfileConfig,
+    pub project_name: String,
+}
+
+pub fn expand_tilde(input: &str) -> PathBuf {
+    if let Some(rest) = input.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(input)
+}
+
+pub fn default_global_config_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("pi-flow").join("config.toml"))
+}
+
+pub fn load_resolved_config(
+    global_path: Option<&Path>,
+    repo_dir: &Path,
+) -> Result<ResolvedConfig, FlowError> {
+    let global = match global_path {
+        Some(p) if p.is_file() => {
+            let raw = fs::read_to_string(p)?;
+            toml::from_str::<Config>(&raw)
+                .map_err(|e| FlowError::Config(format!("invalid {}: {e}", p.display())))?
+        }
+        _ => Config::default(),
+    };
+
+    let project_file = repo_dir.join(".pi-flow.toml");
+    let project = if project_file.is_file() {
+        let raw = fs::read_to_string(&project_file)?;
+        toml::from_str::<ProjectConfig>(&raw)
+            .map_err(|e| FlowError::Config(format!("invalid {}: {e}", project_file.display())))?
+    } else {
+        ProjectConfig::default()
+    };
+
+    let active_profile_name = project
+        .profile
+        .clone()
+        .unwrap_or_else(|| "local-fast".to_string());
+
+    let active_profile = global
+        .profiles
+        .get(&active_profile_name)
+        .cloned()
+        .ok_or_else(|| {
+            FlowError::Config(format!("unknown profile '{active_profile_name}' in config"))
+        })?;
+
+    let project_name = project
+        .project
+        .clone()
+        .or_else(|| {
+            repo_dir
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+        })
+        .unwrap_or_else(|| "project".to_string());
+
+    Ok(ResolvedConfig {
+        global,
+        project,
+        active_profile_name,
+        active_profile,
+        project_name,
+    })
+}
+
+pub fn init_project_config(repo_dir: &Path, force: bool) -> Result<PathBuf, FlowError> {
+    let path = repo_dir.join(".pi-flow.toml");
+    if path.exists() && !force {
+        return Err(FlowError::Usage(format!(
+            "{} already exists (pass --force to overwrite)",
+            path.display()
+        )));
+    }
+
+    let project_name = repo_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_else(|| "project".to_string());
+
+    let cfg = ProjectConfig {
+        project: Some(project_name),
+        profile: Some("local-fast".to_string()),
+        pinned_skills: Vec::new(),
+        verify: VerifyConfig::default(),
+        git: GitConfig {
+            remote: Some("origin".to_string()),
+            branch: Some("main".to_string()),
+        },
+        deploy: DeployConfig::default(),
+    };
+
+    let serialized = toml::to_string_pretty(&cfg)
+        .map_err(|e| FlowError::Config(format!("failed to serialize .pi-flow.toml: {e}")))?;
+    fs::write(&path, serialized)?;
+    Ok(path)
+}

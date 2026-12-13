@@ -1,9 +1,10 @@
-pub mod error;
-pub mod prompts;
+use std::env;
 
 use clap::{Parser, Subcommand};
 
-use crate::error::ExitCode;
+use pi_flow::config::{default_global_config_path, init_project_config, load_resolved_config};
+use pi_flow::error::{ExitCode, FlowError};
+use pi_flow::prompts;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -78,9 +79,18 @@ pub enum Commands {
         force: bool,
     },
     /// Show resolved configuration
-    Config,
+    Config {
+        #[command(subcommand)]
+        action: Option<ConfigAction>,
+    },
     /// Check dependencies, providers, Harriet, and integrations
     Doctor,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    /// Print resolved configuration as TOML
+    Show,
 }
 
 #[tokio::main]
@@ -98,23 +108,32 @@ async fn run(cli: Cli) -> ExitCode {
     ExitCode::Ok
 }
 
-async fn dispatch(cli: Cli) -> Result<(), error::FlowError> {
+async fn dispatch(cli: Cli) -> Result<(), FlowError> {
+    let cwd = env::current_dir()?;
+    let global_path = default_global_config_path();
+
     match cli.command {
-        Some(Commands::Init { .. }) => {
-            Err(error::FlowError::Usage("not implemented yet (T1.2)".into()))
+        Some(Commands::Init { force }) => {
+            let created = init_project_config(&cwd, force)?;
+            println!("Initialized {}", created.display());
+            Ok(())
         }
-        Some(Commands::Config) => Err(error::FlowError::Usage("not implemented yet (T1.2)".into())),
-        Some(Commands::Doctor) => Err(error::FlowError::Usage("not implemented yet (T1.5)".into())),
-        Some(Commands::Picot) => Err(error::FlowError::Usage("not implemented yet (T1.5)".into())),
+        Some(Commands::Config { .. }) => {
+            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            let out = toml::to_string_pretty(&resolved)
+                .map_err(|e| FlowError::Config(format!("failed to serialize config: {e}")))?;
+            println!("{out}");
+            Ok(())
+        }
+        Some(Commands::Doctor) => Err(FlowError::Usage("not implemented yet (T1.5)".into())),
+        Some(Commands::Picot) => Err(FlowError::Usage("not implemented yet (T1.5)".into())),
         Some(Commands::Loop { .. }) | Some(Commands::Complete { .. }) | None => {
             if !cli.args.is_empty() || cli.resume || cli.dry_run {
                 let _ = prompts::load_prompt("plan")?;
-                return Err(error::FlowError::Usage(
-                    "workflow engine coming in T1.4".into(),
-                ));
+                return Err(FlowError::Usage("workflow engine coming in T1.4".into()));
             }
             use clap::CommandFactory;
-            Cli::command().print_help().map_err(error::FlowError::Io)?;
+            Cli::command().print_help().map_err(FlowError::Io)?;
             println!();
             Ok(())
         }

@@ -40,7 +40,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
   - **Acceptance**: `pi-flow --help` mostra tutti i subcomandi e flag retrocompatibili; `prompts::load_prompt("plan")` carica il template embedded o l'override.
   - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && cargo run -- --help`
 
-- [ ] **T1.2 — Configurazione Gerarchica TOML (`config.toml` + `.pi-flow.toml`)**
+- [x] **T1.2 — Configurazione Gerarchica TOML (`config.toml` + `.pi-flow.toml`)**
   - **Scope**: implementare `src/config/mod.rs` con struct tipizzate (`Config`, `DaemonConfig`, `ProviderConfig`, `ProfileConfig`, `HarrietConfig`, `IntegrationsConfig`, `ProjectConfig`) con `#[serde(deny_unknown_fields)]`, merge `global -> project -> env/CLI`, espansione `~`, default sensati per `parmenide` (`192.168.1.106:8002/v1`) e profilo `local-fast`. Aggiungere `pi-flow init` (genera `.pi-flow.toml` nel repo senza sovrascrivere se esiste, salvo `--force`) e `pi-flow config show`.
   - **Files**: `src/config/mod.rs`, `src/main.rs`, `tests/config_test.rs`
   - **Acceptance**: test unitari verificano: (a) chiave sconosciuta rifiutata con errore chiaro, (b) override di `.pi-flow.toml` prevale su `config.toml`, (c) `pi-flow init` idempotente.
