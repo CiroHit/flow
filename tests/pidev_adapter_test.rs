@@ -1,0 +1,107 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+use pi_flow::error::FlowError;
+use pi_flow::runners::pidev::PiDevAdapter;
+use pi_flow::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent};
+use tempfile::tempdir;
+use tokio::sync::mpsc;
+
+#[tokio::test]
+async fn streams_ndjson_events_and_handles_non_json_lines() {
+    let dir = tempdir().expect("tempdir");
+    let script = dir.path().join("mock-pi.sh");
+    fs::write(
+        &script,
+        r#"#!/usr/bin/env bash
+echo '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"..."}}'
+echo '{"type":"tool_execution_start","toolName":"read","args":{"path":"src/main.rs"}}'
+echo '{"type":"tool_execution_end","toolName":"read","isError":false}'
+echo 'plain debug line'
+echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Hello "}}'
+echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"world"}}'
+"#,
+    )
+    .expect("write script");
+    let mut perms = fs::metadata(&script).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script, perms).expect("chmod");
+
+    let adapter = PiDevAdapter::new(&script);
+    let (tx, mut rx) = mpsc::channel(32);
+
+    let res = adapter
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Plan,
+                prompt: "test".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                timeout_sec: 10,
+            },
+            tx,
+        )
+        .await
+        .expect("adapter should succeed");
+
+    assert_eq!(res.exit_code, 0);
+    assert_eq!(res.output_text, "Hello world");
+
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(ev);
+    }
+    assert!(events.contains(&RunEvent::Thinking));
+    assert!(events.contains(&RunEvent::ToolStart {
+        tool: "read".into(),
+        hint: Some("src/main.rs".into())
+    }));
+    assert!(events.contains(&RunEvent::ToolEnd {
+        tool: "read".into(),
+        is_error: false
+    }));
+    assert!(events.contains(&RunEvent::Info("plain debug line".into())));
+}
+
+#[tokio::test]
+async fn propagates_nonzero_exit_code_and_error_event() {
+    let dir = tempdir().expect("tempdir");
+    let script = dir.path().join("mock-pi-fail.sh");
+    fs::write(
+        &script,
+        r#"#!/usr/bin/env bash
+echo '{"type":"error","message":"boom"}'
+exit 7
+"#,
+    )
+    .expect("write script");
+    let mut perms = fs::metadata(&script).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script, perms).expect("chmod");
+
+    let adapter = PiDevAdapter::new(&script);
+    let (tx, mut rx) = mpsc::channel(16);
+
+    let err = adapter
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "test".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                timeout_sec: 10,
+            },
+            tx,
+        )
+        .await
+        .expect_err("should fail");
+
+    assert!(matches!(err, FlowError::Runner(msg) if msg.contains('7')));
+    let mut saw_error = false;
+    while let Ok(ev) = rx.try_recv() {
+        if ev == RunEvent::Error("boom".into()) {
+            saw_error = true;
+        }
+    }
+    assert!(saw_error);
+}

@@ -46,7 +46,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
   - **Acceptance**: test unitari verificano: (a) chiave sconosciuta rifiutata con errore chiaro, (b) override di `.pi-flow.toml` prevale su `config.toml`, (c) `pi-flow init` idempotente.
   - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test config_test`
 
-- [ ] **T1.3 — Parser `PLAN.md` & `PiDevAdapter` (Streaming NDJSON nativo)**
+- [x] **T1.3 — Parser `PLAN.md` & `PiDevAdapter` (Streaming NDJSON nativo)**
   - **Scope**:
     - `src/engine/plan.rs`: parsing di `PLAN.md` (`count_remaining()`, `next_task()`, `list_tasks()` con stato `done/todo`, id, files, verify).
     - `src/runners/mod.rs`: trait `PhaseRunner` (`async fn run(&self, req: PhaseRequest, events: mpsc::Sender<RunEvent>) -> Result<PhaseResult>`) e enum `RunEvent` (`Thinking`, `ToolStart`, `ToolEnd`, `TextDelta`, `Error`, `Info`).

@@ -1,0 +1,213 @@
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::mpsc;
+
+use crate::error::FlowError;
+use crate::runners::{BoxFuture, PhaseRequest, PhaseResult, PhaseRunner, RunEvent};
+
+#[derive(Debug, Clone)]
+pub struct PiDevAdapter {
+    pub binary: PathBuf,
+}
+
+impl Default for PiDevAdapter {
+    fn default() -> Self {
+        Self {
+            binary: PathBuf::from("pi"),
+        }
+    }
+}
+
+impl PiDevAdapter {
+    pub fn new(binary: impl Into<PathBuf>) -> Self {
+        Self {
+            binary: binary.into(),
+        }
+    }
+}
+
+impl PhaseRunner for PiDevAdapter {
+    fn name(&self) -> &str {
+        "pi-dev"
+    }
+
+    fn run<'a>(
+        &'a self,
+        req: PhaseRequest,
+        events: mpsc::Sender<RunEvent>,
+    ) -> BoxFuture<'a, Result<PhaseResult, FlowError>> {
+        Box::pin(async move {
+            let mut cmd = Command::new(&self.binary);
+            cmd.arg("-p")
+                .arg(&req.prompt)
+                .arg("--mode")
+                .arg("json")
+                .current_dir(&req.repo_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            if let Some(skills_dir) = &req.skills_dir {
+                cmd.env("PI_SKILLS_DIR", skills_dir);
+            }
+
+            let mut child = cmd.spawn().map_err(|e| {
+                FlowError::Runner(format!("failed to spawn {}: {e}", self.binary.display()))
+            })?;
+
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| FlowError::Runner("missing child stdout".into()))?;
+            let stderr = child
+                .stderr
+                .take()
+                .ok_or_else(|| FlowError::Runner("missing child stderr".into()))?;
+
+            let err_events = events.clone();
+            let stderr_task = tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        let _ = err_events.send(RunEvent::Error(trimmed.to_string())).await;
+                    }
+                }
+            });
+
+            let mut output_text = String::new();
+            let mut lines = BufReader::new(stdout).lines();
+
+            let read_loop = async {
+                while let Some(line) = lines.next_line().await? {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Some(ev) = parse_ndjson_line(trimmed) {
+                        if let RunEvent::TextDelta(ref delta) = ev {
+                            output_text.push_str(delta);
+                        }
+                        let _ = events.send(ev).await;
+                    }
+                }
+                Ok::<(), std::io::Error>(())
+            };
+
+            let timeout = Duration::from_secs(req.timeout_sec.max(1));
+            let wait_res = tokio::time::timeout(timeout, async {
+                read_loop.await?;
+                let status = child.wait().await?;
+                let _ = stderr_task.await;
+                Ok::<std::process::ExitStatus, std::io::Error>(status)
+            })
+            .await;
+
+            match wait_res {
+                Err(_) => {
+                    let _ = child.kill().await;
+                    Err(FlowError::Runner(format!(
+                        "pi-dev timed out after {}s",
+                        req.timeout_sec
+                    )))
+                }
+                Ok(Err(io_err)) => Err(FlowError::Runner(format!("pi-dev I/O error: {io_err}"))),
+                Ok(Ok(status)) => {
+                    let code = status.code().unwrap_or(1);
+                    if code != 0 {
+                        return Err(FlowError::Runner(format!("pi-dev exited with code {code}")));
+                    }
+                    Ok(PhaseResult {
+                        exit_code: code,
+                        output_text,
+                    })
+                }
+            }
+        })
+    }
+}
+
+pub fn parse_ndjson_line(line: &str) -> Option<RunEvent> {
+    let val: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(_) => return Some(RunEvent::Info(line.to_string())),
+    };
+
+    let ev_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+    match ev_type {
+        "message_update" => {
+            let ame = val.get("assistantMessageEvent")?;
+            let sub = ame.get("type").and_then(Value::as_str).unwrap_or("");
+            match sub {
+                "thinking_delta" => Some(RunEvent::Thinking),
+                "text_delta" => {
+                    let delta = ame.get("delta").and_then(Value::as_str).unwrap_or("");
+                    if delta.is_empty() {
+                        None
+                    } else {
+                        Some(RunEvent::TextDelta(delta.to_string()))
+                    }
+                }
+                "error" => {
+                    let msg = ame
+                        .get("error")
+                        .or_else(|| ame.get("message"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown assistant error");
+                    Some(RunEvent::Error(msg.to_string()))
+                }
+                _ => None,
+            }
+        }
+        "tool_execution_start" => {
+            let tool = val
+                .get("toolName")
+                .or_else(|| val.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("tool")
+                .to_string();
+            let hint = extract_tool_hint(val.get("args"));
+            Some(RunEvent::ToolStart { tool, hint })
+        }
+        "tool_execution_end" => {
+            let tool = val
+                .get("toolName")
+                .or_else(|| val.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("tool")
+                .to_string();
+            let is_error = val.get("isError").and_then(Value::as_bool).unwrap_or(false);
+            Some(RunEvent::ToolEnd { tool, is_error })
+        }
+        "error" => {
+            let msg = val
+                .get("message")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .unwrap_or_else(|| val.to_string());
+            Some(RunEvent::Error(msg))
+        }
+        _ => None,
+    }
+}
+
+fn extract_tool_hint(args: Option<&Value>) -> Option<String> {
+    let obj = args?.as_object()?;
+    for key in ["path", "file", "command", "pattern", "query"] {
+        if let Some(v) = obj.get(key) {
+            if let Some(s) = v.as_str() {
+                let cleaned = s.replace('\n', " ");
+                let truncated: String = cleaned.chars().take(60).collect();
+                if !truncated.is_empty() {
+                    return Some(truncated);
+                }
+            }
+        }
+    }
+    None
+}
