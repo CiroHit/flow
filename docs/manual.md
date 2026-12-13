@@ -80,3 +80,19 @@ pi-flow daemon start
 ```
 
 Apri `http://127.0.0.1:4711/` nel browser per la dashboard live (lista run, log SSE in tempo reale, bottoni **Approve** e **Cancel**, link agli artifact PicoT).
+
+---
+
+## 6. Semantic Versioning & Release
+
+`pi-flow` adotta **Semantic Versioning** (`Cargo.toml` + `CHANGELOG.md` + tag Git `vX.Y.Z`):
+
+```bash
+pi-flow --version       # Versione del binario installato
+make version            # Versione corrente in Cargo.toml
+make release-dry-run    # Anteprima del prossimo bump da Conventional Commits
+make release-patch      # Check + bump patch + commit + tag vX.Y.Z
+make release-minor      # Check + bump minor + commit + tag vX.Y.Z
+make release-auto       # Check + bump automatico da Conventional Commits + tag
+make package            # Crea dist/pi-flow-vX.Y.Z-<os>-<arch>.tar.gz + .sha256
+```

@@ -43,6 +43,7 @@ pi-flow approve <run-id>
 pi-flow cancel <run-id>
 ```
 
-## Documentation
+## Documentation & Semantic Versioning
 
-See [docs/manual.md](docs/manual.md) for the complete user manual (Italian).
+- See [docs/manual.md](docs/manual.md) for the complete user manual (Italian).
+- See [CHANGELOG.md](CHANGELOG.md) for release history (`SemVer` managed via `make version`, `make release-dry-run`, `make release-patch|minor|major|auto`, `make package`).
