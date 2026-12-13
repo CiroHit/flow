@@ -34,7 +34,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
 
 ## Fase 1 — Fondazione Rust & Parità Funzionale (MVP)
 
-- [ ] **T1.1 — Archiviazione v1 & Scaffold Cargo**
+- [x] **T1.1 — Archiviazione v1 & Scaffold Cargo**
   - **Scope**: spostare `bin/` e `install.sh` in `legacy/`; creare `Cargo.toml` (`clap`, `tokio`, `serde`, `serde_json`, `toml`, `reqwest`, `rusqlite`, `sha2`, `thiserror`, `anyhow`, `chrono`, `uuid`, `tracing`, `tracing-subscriber`), `Makefile` (`check`, `test`, `build`, `install`, `package`), `src/main.rs`, `src/error.rs`, `src/prompts.rs` (embedding dei 4 file `prompts/*.md` con `include_str!` + override opzionale da `~/.config/pi-flow/prompts/`).
   - **Files**: `Cargo.toml`, `Makefile`, `src/main.rs`, `src/error.rs`, `src/prompts.rs`, `legacy/*`
   - **Acceptance**: `pi-flow --help` mostra tutti i subcomandi e flag retrocompatibili; `prompts::load_prompt("plan")` carica il template embedded o l'override.

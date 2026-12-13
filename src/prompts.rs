@@ -1,0 +1,62 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::error::FlowError;
+
+const EMBEDDED_PLAN: &str = include_str!("../prompts/plan.md");
+const EMBEDDED_STEP: &str = include_str!("../prompts/step.md");
+const EMBEDDED_HANDOFF: &str = include_str!("../prompts/handoff.md");
+const EMBEDDED_COMPLETE: &str = include_str!("../prompts/complete.md");
+
+/// Load a prompt template by phase name, checking an optional override directory first.
+pub fn load_prompt_from(name: &str, override_dir: Option<&Path>) -> Result<String, FlowError> {
+    if let Some(dir) = override_dir {
+        let candidate = dir.join(format!("{name}.md"));
+        if candidate.is_file() {
+            return Ok(fs::read_to_string(candidate)?);
+        }
+    }
+
+    match name {
+        "plan" => Ok(EMBEDDED_PLAN.to_string()),
+        "step" => Ok(EMBEDDED_STEP.to_string()),
+        "handoff" => Ok(EMBEDDED_HANDOFF.to_string()),
+        "complete" => Ok(EMBEDDED_COMPLETE.to_string()),
+        _ => Err(FlowError::Usage(format!("unknown prompt template: {name}"))),
+    }
+}
+
+/// Load a prompt template checking `~/.config/pi-flow/prompts/` then embedded defaults.
+pub fn load_prompt(name: &str) -> Result<String, FlowError> {
+    let override_dir: Option<PathBuf> =
+        dirs::config_dir().map(|d| d.join("pi-flow").join("prompts"));
+    load_prompt_from(name, override_dir.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn loads_embedded_prompts() {
+        for name in ["plan", "step", "handoff", "complete"] {
+            let content = load_prompt_from(name, None).expect("embedded prompt should load");
+            assert!(!content.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn loads_override_prompt_when_present() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("plan.md"), "CUSTOM PLAN $@").expect("write");
+        let content = load_prompt_from("plan", Some(dir.path())).expect("override should load");
+        assert_eq!(content, "CUSTOM PLAN $@");
+    }
+
+    #[test]
+    fn rejects_unknown_prompt_name() {
+        let err = load_prompt_from("nonexistent", None).expect_err("should fail");
+        assert!(matches!(err, FlowError::Usage(_)));
+    }
+}
