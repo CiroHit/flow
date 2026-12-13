@@ -28,7 +28,7 @@ impl NativeOpenAiRunner {
         Self {
             name_label: name_label.into(),
             provider,
-            max_tool_turns: 8,
+            max_tool_turns: 20,
             api_key,
             policy: None,
         }
@@ -170,10 +170,16 @@ impl PhaseRunner for NativeOpenAiRunner {
                     let parsed_args: Value =
                         serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
 
+                    let hint = ["command", "path"]
+                        .iter()
+                        .find_map(|k| parsed_args.get(*k).and_then(Value::as_str))
+                        .map(|s| s.replace('\n', " ").chars().take(60).collect::<String>())
+                        .filter(|s| !s.is_empty());
+
                     let _ = events
                         .send(RunEvent::ToolStart {
                             tool: name.to_string(),
-                            hint: None,
+                            hint,
                         })
                         .await;
 
