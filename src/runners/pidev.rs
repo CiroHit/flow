@@ -57,6 +57,12 @@ impl PhaseRunner for PiDevAdapter {
             } else if req.disable_default_skills {
                 cmd.arg("--no-skills");
             }
+            if req.disable_extensions {
+                cmd.arg("--no-extensions");
+            }
+            if let Some(thinking) = &req.thinking {
+                cmd.arg("--thinking").arg(thinking);
+            }
 
             let mut child = cmd.spawn().map_err(|e| {
                 FlowError::Runner(format!("failed to spawn {}: {e}", self.binary.display()))

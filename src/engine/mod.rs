@@ -473,12 +473,18 @@ async fn invoke_phase(
 ) -> Result<(), FlowError> {
     let (tx, rx) = mpsc::channel::<RunEvent>(64);
     let ui_task = spawn_console_renderer(rx);
+    let (thinking, disable_extensions) = match phase {
+        PhaseKind::Step | PhaseKind::Handoff => (Some("off".to_string()), true),
+        PhaseKind::Plan | PhaseKind::Triage | PhaseKind::Complete => (None, false),
+    };
     let req = PhaseRequest {
         phase,
         prompt,
         repo_dir: opts.repo_dir.clone(),
         skills_dir,
         disable_default_skills,
+        disable_extensions,
+        thinking,
         timeout_sec: opts.timeout_sec,
     };
     let res = runner.run(req, tx).await;

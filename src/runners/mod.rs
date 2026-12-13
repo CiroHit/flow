@@ -41,6 +41,8 @@ pub struct PhaseRequest {
     pub repo_dir: PathBuf,
     pub skills_dir: Option<PathBuf>,
     pub disable_default_skills: bool,
+    pub disable_extensions: bool,
+    pub thinking: Option<String>,
     pub timeout_sec: u64,
 }
 

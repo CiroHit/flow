@@ -855,6 +855,10 @@ async fn run_phase_to_tui(
             let _ = forward_tx.send(TuiMsg::Runner(ev)).await;
         }
     });
+    let (thinking, disable_extensions) = match phase {
+        PhaseKind::Step | PhaseKind::Handoff => (Some("off".to_string()), true),
+        PhaseKind::Plan | PhaseKind::Triage | PhaseKind::Complete => (None, false),
+    };
     let runner = router.for_phase(phase);
     let res = runner
         .run(
@@ -864,6 +868,8 @@ async fn run_phase_to_tui(
                 repo_dir: repo_dir.to_path_buf(),
                 skills_dir,
                 disable_default_skills,
+                disable_extensions,
+                thinking,
                 timeout_sec,
             },
             ev_tx,
