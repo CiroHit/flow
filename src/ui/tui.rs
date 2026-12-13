@@ -24,7 +24,7 @@ use crate::engine::plan::{PlanDocument, PlanTask};
 use crate::engine::router::PhaseRouter;
 use crate::error::FlowError;
 use crate::integrations::cato::{CatoGate, CatoStatus};
-use crate::integrations::deploy::execute_complete_pipeline;
+use crate::integrations::deploy::{poll_health_url, run_deploy_cmd, run_git_push, run_verify_gate};
 use crate::integrations::picot::{detect_git_branch, publish_plan_to_picot};
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::prompts;
@@ -351,7 +351,7 @@ pub fn render_ui(f: &mut Frame<'_>, state: &TuiState) {
         f.render_widget(input, chunks[2]);
     } else {
         let footer = Paragraph::new(
-            " [p] Plan  [l] Loop  [s] Step  [c] Complete  [o] PicoT  [r] History  [↑↓] Task  [PgUp/Dn] Log  [q] Quit",
+            " [p]Plan [l]Loop [s]Step [c]Complete [o]PicoT [r]History [↑↓]Task [PgUp/Dn]Log [q]Quit",
         )
         .style(Style::default().fg(Color::Gray));
         f.render_widget(footer, chunks[2]);
@@ -601,6 +601,12 @@ async fn execute_tui_action(
             ))
         }
         TuiAction::Plan(goal) => {
+            let _ = tx
+                .send(TuiMsg::Runner(RunEvent::Info(format!(
+                    "-> Avvio PLAN con {}...",
+                    router.for_phase(PhaseKind::Plan).name()
+                ))))
+                .await;
             let run_id = store
                 .and_then(|s| {
                     s.create_run(
@@ -653,6 +659,14 @@ async fn execute_tui_action(
                 let doc = PlanDocument::from_file(&plan_path)?;
                 let before = doc.count_remaining();
                 if before == 0 {
+                    if i == 1 {
+                        let _ = tx
+                            .send(TuiMsg::Runner(RunEvent::Info(
+                                "Tutti i task in PLAN.md sono già completati (0 rimasti); passo a HANDOFF."
+                                    .into(),
+                            )))
+                            .await;
+                    }
                     break;
                 }
                 let next = doc.next_task();
@@ -660,6 +674,13 @@ async fn execute_tui_action(
                     .send(TuiMsg::Status(format!(
                         "Step {i}/{max_steps} (rem: {before})"
                     )))
+                    .await;
+                let _ = tx
+                    .send(TuiMsg::Runner(RunEvent::Info(format!(
+                        "-> Step {i}/{max_steps} con {}: {}",
+                        router.for_phase(PhaseKind::Step).name(),
+                        next.map(|t| t.title.as_str()).unwrap_or("-")
+                    ))))
                     .await;
                 let packed = pack_context(&PackRequest {
                     base_prompt: &step_prompt,
@@ -699,6 +720,12 @@ async fn execute_tui_action(
                 }
             }
             let _ = tx.send(TuiMsg::Status("Running: HANDOFF".into())).await;
+            let _ = tx
+                .send(TuiMsg::Runner(RunEvent::Info(format!(
+                    "-> Avvio HANDOFF con {}...",
+                    router.for_phase(PhaseKind::Handoff).name()
+                ))))
+                .await;
             let handoff_prompt = prompts::load_prompt("handoff")?;
             run_phase_to_tui(
                 &router,
@@ -728,19 +755,45 @@ async fn execute_tui_action(
                 || resolved.project.deploy.health_url.is_some();
             if has_pipeline {
                 let harriet = HarrietPolicyGate::from_config(&resolved.global.harriet);
-                let cato_noop = CatoGate {
-                    enabled: false,
-                    binary: "cato".into(),
-                    block_on_stale: false,
-                };
-                execute_complete_pipeline(
-                    repo_dir,
-                    &resolved.project,
-                    &cato_noop,
-                    Some(&harriet),
-                    resolved.project.git.remote.is_some(),
-                )
-                .await?;
+                if let Some(gate) = &resolved.project.verify.gate {
+                    let _ = tx
+                        .send(TuiMsg::Runner(RunEvent::Info(format!("> [verify] {gate}"))))
+                        .await;
+                    run_verify_gate(repo_dir, gate)?;
+                    let _ = tx
+                        .send(TuiMsg::Runner(RunEvent::Info("✓ verify gate OK".into())))
+                        .await;
+                }
+                if let Some(remote) = &resolved.project.git.remote {
+                    let branch = resolved.project.git.branch.as_deref().unwrap_or("main");
+                    let _ = tx
+                        .send(TuiMsg::Runner(RunEvent::Info(format!(
+                            "> [git push] {remote} {branch}"
+                        ))))
+                        .await;
+                    run_git_push(repo_dir, remote, branch, Some(&harriet))?;
+                    let _ = tx
+                        .send(TuiMsg::Runner(RunEvent::Info("✓ git push OK".into())))
+                        .await;
+                }
+                if let Some(cmd) = &resolved.project.deploy.cmd {
+                    let _ = tx
+                        .send(TuiMsg::Runner(RunEvent::Info(format!("> [deploy] {cmd}"))))
+                        .await;
+                    run_deploy_cmd(repo_dir, cmd, Some(&harriet))?;
+                    let _ = tx
+                        .send(TuiMsg::Runner(RunEvent::Info("✓ deploy OK".into())))
+                        .await;
+                }
+                if let Some(url) = &resolved.project.deploy.health_url {
+                    let _ = tx
+                        .send(TuiMsg::Runner(RunEvent::Info(format!("> [health] {url}"))))
+                        .await;
+                    poll_health_url(url, 3, 200).await?;
+                    let _ = tx
+                        .send(TuiMsg::Runner(RunEvent::Info("✓ health OK".into())))
+                        .await;
+                }
             } else {
                 let cp = prompts::load_prompt("complete")?;
                 run_phase_to_tui(
