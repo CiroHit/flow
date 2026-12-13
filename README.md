@@ -42,3 +42,7 @@ pi-flow --dry-run
 - `step.md` (`/step`): executes one unchecked micro-task in `PLAN.md` and verifies it.
 - `handoff.md` (`/handoff`): records real disk/git state in `PROGRESS.md`.
 - `complete.md` (`/complete`): runs final gate/commit if needed, `git push`, and `./deploy.sh` / `make deploy` if configured.
+
+## Documentation
+
+See [docs/manual.md](docs/manual.md) for the complete user manual (Italian).
