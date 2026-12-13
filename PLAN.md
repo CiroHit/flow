@@ -134,7 +134,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
 
 ## Fase 4 — Daemon Resiliente (`pi-flowd`) & Multi-Agent
 
-- [ ] **T4.1 — Persistenza SQLite (`src/store/mod.rs`)**
+- [x] **T4.1 — Persistenza SQLite (`src/store/mod.rs`)**
   - **Scope**: schema versionato con `rusqlite` (WAL mode) per tabelle `runs` (`id`, `project`, `repo_path`, `goal`, `mode`, `status`, `created_at`, `updated_at`), `phases` (`id`, `run_id`, `name`, `runner`, `status`, `started_at`, `finished_at`, `exit_code`), `events` (`id`, `run_id`, `seq`, `kind`, `payload_json`, `ts`), `artifacts` (`id`, `run_id`, `kind`, `url_or_path`, `sha256`).
   - **Files**: `src/store/mod.rs`, `src/store/schema.sql`, `tests/store_test.rs`
   - **Acceptance**: test verifica migrazioni idempotenti, inserimento/lettura run + paginazione eventi `seq > last_seq`, recovery run `running` marcati `interrupted` al riavvio del daemon.

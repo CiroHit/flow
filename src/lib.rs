@@ -7,4 +7,5 @@ pub mod integrations;
 pub mod policy;
 pub mod prompts;
 pub mod runners;
+pub mod store;
 pub mod ui;

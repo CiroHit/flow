@@ -1,0 +1,312 @@
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use chrono::Utc;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::error::FlowError;
+
+const SCHEMA_SQL: &str = include_str!("schema.sql");
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunRecord {
+    pub id: String,
+    pub project: String,
+    pub repo_path: String,
+    pub goal: Option<String>,
+    pub mode: String,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EventRecord {
+    pub id: i64,
+    pub run_id: String,
+    pub seq: i64,
+    pub kind: String,
+    pub payload_json: String,
+    pub ts: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactRecord {
+    pub id: i64,
+    pub run_id: String,
+    pub kind: String,
+    pub url_or_path: String,
+    pub sha256: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct RunStore {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl RunStore {
+    pub fn open(db_path: &Path) -> Result<Self, FlowError> {
+        if let Some(parent) = db_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(db_path)
+            .map_err(|e| FlowError::Config(format!("failed to open sqlite db: {e}")))?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| FlowError::Config(format!("failed to set WAL mode: {e}")))?;
+        conn.execute_batch(SCHEMA_SQL)
+            .map_err(|e| FlowError::Config(format!("failed to migrate schema: {e}")))?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, FlowError> {
+        self.conn
+            .lock()
+            .map_err(|_| FlowError::Runner("sqlite store mutex poisoned".into()))
+    }
+
+    pub fn create_run(
+        &self,
+        project: &str,
+        repo_path: &str,
+        goal: Option<&str>,
+        mode: &str,
+        status: &str,
+    ) -> Result<RunRecord, FlowError> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO runs (id, project, repo_path, goal, mode, status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, project, repo_path, goal, mode, status, now, now],
+        )
+        .map_err(|e| FlowError::Runner(format!("sqlite insert run: {e}")))?;
+        Ok(RunRecord {
+            id,
+            project: project.to_string(),
+            repo_path: repo_path.to_string(),
+            goal: goal.map(ToString::to_string),
+            mode: mode.to_string(),
+            status: status.to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub fn update_run_status(&self, run_id: &str, status: &str) -> Result<(), FlowError> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE runs SET status = ?1, updated_at = ?2 WHERE id = ?3",
+            params![status, now, run_id],
+        )
+        .map_err(|e| FlowError::Runner(format!("sqlite update run: {e}")))?;
+        Ok(())
+    }
+
+    pub fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, FlowError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, project, repo_path, goal, mode, status, created_at, updated_at
+                 FROM runs WHERE id = ?1",
+            )
+            .map_err(|e| FlowError::Runner(format!("sqlite prepare get_run: {e}")))?;
+        let mut rows = stmt
+            .query(params![run_id])
+            .map_err(|e| FlowError::Runner(format!("sqlite query get_run: {e}")))?;
+        if let Some(row) = rows
+            .next()
+            .map_err(|e| FlowError::Runner(format!("sqlite row get_run: {e}")))?
+        {
+            Ok(Some(RunRecord {
+                id: row.get(0).map_err(map_sql)?,
+                project: row.get(1).map_err(map_sql)?,
+                repo_path: row.get(2).map_err(map_sql)?,
+                goal: row.get(3).map_err(map_sql)?,
+                mode: row.get(4).map_err(map_sql)?,
+                status: row.get(5).map_err(map_sql)?,
+                created_at: row.get(6).map_err(map_sql)?,
+                updated_at: row.get(7).map_err(map_sql)?,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn list_runs(&self, limit: usize) -> Result<Vec<RunRecord>, FlowError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, project, repo_path, goal, mode, status, created_at, updated_at
+                 FROM runs ORDER BY created_at DESC LIMIT ?1",
+            )
+            .map_err(map_sql)?;
+        let rows = stmt
+            .query_map(params![limit as i64], |row| {
+                Ok(RunRecord {
+                    id: row.get(0)?,
+                    project: row.get(1)?,
+                    repo_path: row.get(2)?,
+                    goal: row.get(3)?,
+                    mode: row.get(4)?,
+                    status: row.get(5)?,
+                    created_at: row.get(6)?,
+                    updated_at: row.get(7)?,
+                })
+            })
+            .map_err(map_sql)?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(map_sql)?);
+        }
+        Ok(out)
+    }
+
+    pub fn record_phase_start(
+        &self,
+        run_id: &str,
+        name: &str,
+        runner: &str,
+    ) -> Result<i64, FlowError> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO phases (run_id, name, runner, status, started_at)
+             VALUES (?1, ?2, ?3, 'running', ?4)",
+            params![run_id, name, runner, now],
+        )
+        .map_err(map_sql)?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn record_phase_end(
+        &self,
+        phase_id: i64,
+        status: &str,
+        exit_code: i32,
+    ) -> Result<(), FlowError> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE phases SET status = ?1, finished_at = ?2, exit_code = ?3 WHERE id = ?4",
+            params![status, now, exit_code, phase_id],
+        )
+        .map_err(map_sql)?;
+        Ok(())
+    }
+
+    pub fn append_event(
+        &self,
+        run_id: &str,
+        seq: i64,
+        kind: &str,
+        payload_json: &str,
+    ) -> Result<(), FlowError> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO events (run_id, seq, kind, payload_json, ts)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![run_id, seq, kind, payload_json, now],
+        )
+        .map_err(map_sql)?;
+        Ok(())
+    }
+
+    pub fn list_events_since(
+        &self,
+        run_id: &str,
+        after_seq: i64,
+    ) -> Result<Vec<EventRecord>, FlowError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, run_id, seq, kind, payload_json, ts
+                 FROM events WHERE run_id = ?1 AND seq > ?2 ORDER BY seq ASC",
+            )
+            .map_err(map_sql)?;
+        let rows = stmt
+            .query_map(params![run_id, after_seq], |row| {
+                Ok(EventRecord {
+                    id: row.get(0)?,
+                    run_id: row.get(1)?,
+                    seq: row.get(2)?,
+                    kind: row.get(3)?,
+                    payload_json: row.get(4)?,
+                    ts: row.get(5)?,
+                })
+            })
+            .map_err(map_sql)?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(map_sql)?);
+        }
+        Ok(out)
+    }
+
+    pub fn add_artifact(
+        &self,
+        run_id: &str,
+        kind: &str,
+        url_or_path: &str,
+        sha256: Option<&str>,
+    ) -> Result<(), FlowError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO artifacts (run_id, kind, url_or_path, sha256) VALUES (?1, ?2, ?3, ?4)",
+            params![run_id, kind, url_or_path, sha256],
+        )
+        .map_err(map_sql)?;
+        Ok(())
+    }
+
+    pub fn list_artifacts(&self, run_id: &str) -> Result<Vec<ArtifactRecord>, FlowError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, run_id, kind, url_or_path, sha256 FROM artifacts WHERE run_id = ?1",
+            )
+            .map_err(map_sql)?;
+        let rows = stmt
+            .query_map(params![run_id], |row| {
+                Ok(ArtifactRecord {
+                    id: row.get(0)?,
+                    run_id: row.get(1)?,
+                    kind: row.get(2)?,
+                    url_or_path: row.get(3)?,
+                    sha256: row.get(4)?,
+                })
+            })
+            .map_err(map_sql)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(map_sql)?);
+        }
+        Ok(out)
+    }
+
+    pub fn mark_running_interrupted(&self) -> Result<usize, FlowError> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn()?;
+        let changed = conn
+            .execute(
+                "UPDATE runs SET status = 'interrupted', updated_at = ?1
+                 WHERE status IN ('running', 'waiting_approval')",
+                params![now],
+            )
+            .map_err(map_sql)?;
+        Ok(changed)
+    }
+}
+
+fn map_sql(e: rusqlite::Error) -> FlowError {
+    FlowError::Runner(format!("sqlite error: {e}"))
+}
