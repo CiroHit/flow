@@ -53,7 +53,7 @@ impl PhaseRunner for PiDevAdapter {
                 .stderr(Stdio::piped());
 
             if let Some(skills_dir) = &req.skills_dir {
-                cmd.env("PI_SKILLS_DIR", skills_dir);
+                cmd.arg("--no-skills").arg("--skill").arg(skills_dir);
             }
 
             let mut child = cmd.spawn().map_err(|e| {

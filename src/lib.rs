@@ -1,4 +1,5 @@
 pub mod config;
+pub mod context;
 pub mod doctor;
 pub mod engine;
 pub mod error;

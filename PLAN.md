@@ -82,7 +82,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
 
 ## Fase 2 — Context Engine, Selective Skills & Runner Nativo
 
-- [ ] **T2.1 — Selective Skill Selector (`src/context/skills.rs`)**
+- [x] **T2.1 — Selective Skill Selector (`src/context/skills.rs`)**
   - **Scope**: scansiona `~/.agents/skills/*/SKILL.md` leggendo solo il frontmatter YAML (`name`, `description`), calcola rilevanza rispetto a `goal`/task + `pinned_skills` da `.pi-flow.toml`, seleziona al massimo `max_skills_per_step` (default 3) e prepara una `TempDir` contenente solo i symlink delle skill scelte. Integra il passaggio della skill-dir isolata in `PiDevAdapter` (via `--skills-dir` o env/flags supportati da `pi`, verificati contro `pi --help`).
   - **Files**: `src/context/skills.rs`, `src/runners/pidev.rs`, `tests/skills_test.rs`
   - **Acceptance**: su una directory mock con 30 skill, il selector seleziona esattamente `pinned_skills` + top-K pertinenti (<= 3) e la `TempDir` contiene solo quei symlink.
