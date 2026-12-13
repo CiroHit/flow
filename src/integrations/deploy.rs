@@ -125,21 +125,29 @@ pub async fn execute_complete_pipeline(
     }
 
     if let Some(gate) = &project.verify.gate {
+        println!("> [verify] {gate}");
         run_verify_gate(repo_dir, gate)?;
+        println!("✓ verify gate OK");
     }
 
     if push_enabled {
         let remote = project.git.remote.as_deref().unwrap_or("origin");
         let branch = project.git.branch.as_deref().unwrap_or("main");
+        println!("> [git push] {remote} {branch}");
         run_git_push(repo_dir, remote, branch, policy)?;
+        println!("✓ git push OK");
     }
 
     if let Some(cmd) = &project.deploy.cmd {
+        println!("> [deploy] {cmd}");
         run_deploy_cmd(repo_dir, cmd, policy)?;
+        println!("✓ deploy OK");
     }
 
     if let Some(url) = &project.deploy.health_url {
+        println!("> [health] {url}");
         poll_health_url(url, 3, 200).await?;
+        println!("✓ health OK");
     }
 
     Ok(())
