@@ -54,6 +54,7 @@ cd pi-flow && git pull && make install
 
 | Comando | Effetto |
 |---|---|
+| `flow setup [--force]` | Crea la configurazione globale di default (`~/.config/pi-flow/config.toml`) |
 | `flow init [--force]` | Crea `.pi-flow.toml` nella root del repository |
 | `flow config show` | Stampa la configurazione risolta (global + project) |
 | `flow doctor` | Verifica `pi`, `harriet`, provider LLM e PicoT |

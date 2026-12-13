@@ -15,6 +15,9 @@ Installs the single `flow` binary into `~/.local/bin/flow`.
 ## Usage
 
 ```bash
+# Create default global config (~/.config/pi-flow/config.toml)
+flow setup
+
 # Initialize project overrides (.pi-flow.toml)
 flow init
 

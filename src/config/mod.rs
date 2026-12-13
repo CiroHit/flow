@@ -338,3 +338,25 @@ pub fn init_project_config(repo_dir: &Path, force: bool) -> Result<PathBuf, Flow
     fs::write(&path, serialized)?;
     Ok(path)
 }
+
+pub fn setup_global_config(config_path: &Path, force: bool) -> Result<PathBuf, FlowError> {
+    if config_path.exists() && !force {
+        return Err(FlowError::Usage(format!(
+            "{} already exists (pass --force to overwrite)",
+            config_path.display()
+        )));
+    }
+    if let Some(parent) = config_path.parent() {
+        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent.join("prompts"))?;
+    }
+    let cfg = Config::default();
+    let state_dir = expand_tilde(&cfg.daemon.db_path);
+    if let Some(state_parent) = state_dir.parent() {
+        fs::create_dir_all(state_parent)?;
+    }
+    let serialized = toml::to_string_pretty(&cfg)
+        .map_err(|e| FlowError::Config(format!("failed to serialize config.toml: {e}")))?;
+    fs::write(config_path, serialized)?;
+    Ok(config_path.to_path_buf())
+}

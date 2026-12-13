@@ -4,7 +4,7 @@ use clap::{Parser, Subcommand};
 
 use pi_flow::config::{
     default_global_config_path, expand_tilde, init_project_config, load_resolved_config,
-    ResolvedConfig,
+    setup_global_config, ResolvedConfig,
 };
 use pi_flow::context::skills::default_skills_root;
 use pi_flow::daemon::client::DaemonClient;
@@ -83,6 +83,11 @@ pub enum Commands {
     },
     /// Publish current PLAN.md (+ PROGRESS.md) to PicoT
     Picot,
+    /// Create default global configuration (~/.config/pi-flow/config.toml)
+    Setup {
+        #[arg(long)]
+        force: bool,
+    },
     /// Initialize .pi-flow.toml in current repository
     Init {
         #[arg(long)]
@@ -144,6 +149,14 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
     let global_path = default_global_config_path();
 
     match cli.command {
+        Some(Commands::Setup { force }) => {
+            let target = global_path.ok_or_else(|| {
+                FlowError::Config("could not determine global config directory".into())
+            })?;
+            let created = setup_global_config(&target, force)?;
+            println!("Created global config: {}", created.display());
+            Ok(())
+        }
         Some(Commands::Init { force }) => {
             let created = init_project_config(&cwd, force)?;
             println!("Initialized {}", created.display());

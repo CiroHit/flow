@@ -1,6 +1,6 @@
 use std::fs;
 
-use pi_flow::config::{init_project_config, load_resolved_config};
+use pi_flow::config::{init_project_config, load_resolved_config, setup_global_config};
 use pi_flow::error::FlowError;
 use tempfile::tempdir;
 
@@ -75,4 +75,23 @@ fn init_project_config_is_idempotent_unless_forced() {
 
     let path2 = init_project_config(dir.path(), true).expect("forced init");
     assert_eq!(path, path2);
+}
+
+#[test]
+fn setup_global_config_creates_valid_default_and_respects_force() {
+    let dir = tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("pi-flow").join("config.toml");
+
+    let created = setup_global_config(&cfg_path, false).expect("first setup");
+    assert!(created.is_file());
+    assert!(dir.path().join("pi-flow").join("prompts").is_dir());
+
+    let err = setup_global_config(&cfg_path, false).expect_err("second setup without force");
+    assert!(matches!(err, FlowError::Usage(_)));
+
+    let created2 = setup_global_config(&cfg_path, true).expect("forced setup");
+    assert_eq!(created, created2);
+
+    let resolved = load_resolved_config(Some(&cfg_path), dir.path()).expect("should parse");
+    assert_eq!(resolved.active_profile_name, "local-fast");
 }
