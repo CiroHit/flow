@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::config::ResolvedConfig;
 use crate::error::FlowError;
 use crate::policy::harriet::HarrietPolicyGate;
+use crate::runners::cli::GenericCliAdapter;
 use crate::runners::native::NativeOpenAiRunner;
 use crate::runners::pidev::PiDevAdapter;
 use crate::runners::{PhaseKind, PhaseRunner};
@@ -49,8 +50,12 @@ impl PhaseRouter {
 }
 
 pub fn resolve_runner(spec: &str, cfg: &ResolvedConfig) -> Result<Arc<dyn PhaseRunner>, FlowError> {
-    if spec == "pi-dev" {
-        return Ok(Arc::new(PiDevAdapter::default()));
+    match spec {
+        "pi-dev" => return Ok(Arc::new(PiDevAdapter::default())),
+        "opencode" => return Ok(Arc::new(GenericCliAdapter::opencode())),
+        "codex" => return Ok(Arc::new(GenericCliAdapter::codex())),
+        "lens" => return Ok(Arc::new(GenericCliAdapter::lens())),
+        _ => {}
     }
     if let Some(prov_name) = spec.strip_prefix("native:") {
         let provider = cfg

@@ -148,7 +148,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
   - **Acceptance**: test avvia il daemon su porta effimera, lancia un run con pausa post-`PLAN`, verifica stato `waiting_approval`, chiama `POST /runs/:id/approve`, riceve eventi SSE fino a `completed`.
   - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test daemon_test`
 
-- [ ] **T4.3 — Adapter Multi-Agente & Service Files (`systemd` / `launchd`)**
+- [x] **T4.3 — Adapter Multi-Agente & Service Files (`systemd` / `launchd`)**
   - **Scope**:
     - `src/runners/cli.rs`: `GenericCliAdapter` configurabile con preset per `opencode`, `codex`, `lens` (usabili in `[profiles.*]`, es. `plan_runner = "codex"`, `step_runner = "pi-dev"`).
     - `deploy/pi-flowd.service` (`systemd --user` per `platone`) e `deploy/com.gi4nks.pi-flowd.plist` (`launchd` per Mac).

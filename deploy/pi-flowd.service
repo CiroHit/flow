@@ -1,0 +1,13 @@
+[Unit]
+Description=pi-flowd Orchestrator Daemon
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/pi-flow daemon start
+Restart=on-failure
+RestartSec=3
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

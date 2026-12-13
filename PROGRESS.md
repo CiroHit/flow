@@ -2,10 +2,11 @@
 
 ## Current State
 - **Plan**: `PLAN.md` (Fase 1–5, 17 micro-task: `T1.1` → `T5.2`)
-- **Next task**: `T4.3` (Adapter Multi-Agente & Service Files `systemd`/`launchd`)
+- **Next task**: `T5.1` (Dashboard Leggera Web UI `src/daemon/ui.rs`)
 - **Toolchain verificata**: Mac `rustc 1.99.0` / `cargo 1.99.0`; su `platone` Rust non ancora installato (`rustup` da installare o cross-build release).
 
 ## Session Log
+- **2026-12-13 (T4.3)**: Implementati `src/runners/cli.rs` (`GenericCliAdapter` con preset `opencode`, `codex`, `lens`), routing in `src/engine/router.rs`, service files `deploy/pi-flowd.service` e `deploy/com.gi4nks.pi-flowd.plist`, più `tests/cli_adapter_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (30/30). Fase 4 completata.
 - **2026-12-13 (T4.2)**: Implementati `src/daemon/mod.rs` (`axum` HTTP/SSE con `waiting_approval`, `approve`, `cancel`, replay backlog + stream live) e `src/daemon/client.rs`, collegati `daemon start|status`, `status`, `attach`, `approve`, `cancel` in `src/main.rs`, più `tests/daemon_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (29/29).
 - **2026-12-13 (T4.1)**: Implementati `src/store/schema.sql` e `src/store/mod.rs` (`RunStore` SQLite WAL con tabelle `runs`, `phases`, `events`, `artifacts`, paginazione `list_events_since`, `mark_running_interrupted`), più `tests/store_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (28/28).
 - **2026-12-13 (T3.3)**: Implementati `src/integrations/cato.rs` (`CatoGate` warn/block) e `src/integrations/deploy.rs` (`run_verify_gate`, `run_git_push`, `run_deploy_cmd` con `HarrietPolicyGate`, `poll_health_url`, `execute_complete_pipeline`), più `tests/deploy_cato_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (27/27). Fase 3 completata.
