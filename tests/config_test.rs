@@ -16,7 +16,7 @@ fn rejects_unknown_fields_in_global_and_project_toml() {
 
     let valid_global = dir.path().join("valid.toml");
     fs::write(&valid_global, "[harriet]\nenabled = true\n").expect("write valid");
-    fs::write(dir.path().join(".pi-flow.toml"), "bogus = true\n").expect("write project");
+    fs::write(dir.path().join(".flow.toml"), "bogus = true\n").expect("write project");
 
     let err2 = load_resolved_config(Some(&valid_global), dir.path()).expect_err("should fail");
     assert!(matches!(err2, FlowError::Config(_)));
@@ -44,7 +44,7 @@ max_steps = 5
     .expect("write global");
 
     fs::write(
-        dir.path().join(".pi-flow.toml"),
+        dir.path().join(".flow.toml"),
         r#"
 project = "sunflower"
 profile = "custom"
@@ -69,6 +69,7 @@ fn init_project_config_is_idempotent_unless_forced() {
     let dir = tempdir().expect("tempdir");
     let path = init_project_config(dir.path(), false).expect("first init");
     assert!(path.is_file());
+    assert!(path.ends_with(".flow.toml"));
 
     let err = init_project_config(dir.path(), false).expect_err("second init without force");
     assert!(matches!(err, FlowError::Usage(_)));
@@ -80,11 +81,11 @@ fn init_project_config_is_idempotent_unless_forced() {
 #[test]
 fn setup_global_config_creates_valid_default_and_respects_force() {
     let dir = tempdir().expect("tempdir");
-    let cfg_path = dir.path().join("pi-flow").join("config.toml");
+    let cfg_path = dir.path().join("flow").join("config.toml");
 
     let created = setup_global_config(&cfg_path, false).expect("first setup");
     assert!(created.is_file());
-    assert!(dir.path().join("pi-flow").join("prompts").is_dir());
+    assert!(dir.path().join("flow").join("prompts").is_dir());
 
     let err = setup_global_config(&cfg_path, false).expect_err("second setup without force");
     assert!(matches!(err, FlowError::Usage(_)));

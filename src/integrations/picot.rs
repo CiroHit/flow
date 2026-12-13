@@ -167,7 +167,7 @@ pub fn render_plan_html(
 <body>
 <div class="wrap">
   <header>
-    <div class="kicker">pi-flow · Piano Operativo</div>
+    <div class="kicker">flow · Piano Operativo</div>
     <h1>{proj_esc} — {goal_esc}</h1>
     <div class="meta-row">
       <span class="pill">Branch: <strong>{branch_esc}</strong></span>

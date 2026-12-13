@@ -26,10 +26,16 @@ pub fn load_prompt_from(name: &str, override_dir: Option<&Path>) -> Result<Strin
     }
 }
 
-/// Load a prompt template checking `~/.config/pi-flow/prompts/` then embedded defaults.
+/// Load a prompt template checking `~/.config/flow/prompts/` (or legacy `pi-flow/prompts/`) then embedded defaults.
 pub fn load_prompt(name: &str) -> Result<String, FlowError> {
-    let override_dir: Option<PathBuf> =
-        dirs::config_dir().map(|d| d.join("pi-flow").join("prompts"));
+    let override_dir: Option<PathBuf> = dirs::config_dir().map(|d| {
+        let primary = d.join("flow").join("prompts");
+        if primary.is_dir() {
+            primary
+        } else {
+            d.join("pi-flow").join("prompts")
+        }
+    });
     load_prompt_from(name, override_dir.as_deref())
 }
 

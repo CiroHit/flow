@@ -69,7 +69,7 @@ impl MemoryClient {
         let body = json!({
             "project": project,
             "content": summary,
-            "source": "pi-flow"
+            "source": "flow"
         });
         if let Err(e) = client.post(endpoint).json(&body).send().await {
             eprintln!("Memory warning (sapiens record skipped): {e}");

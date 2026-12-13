@@ -76,7 +76,7 @@ max_steps = 10
         .output()
         .expect("init");
     assert!(init.status.success(), "init failed: {:?}", init);
-    assert!(repo.join(".pi-flow.toml").is_file());
+    assert!(repo.join(".flow.toml").is_file());
 
     let cfg = Command::new(bin_path())
         .args(["config", "show"])

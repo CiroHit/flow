@@ -9,7 +9,7 @@ use crate::error::FlowError;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    pub daemon: DaemonConfig,
+    pub state: StateConfig,
     pub providers: HashMap<String, ProviderConfig>,
     pub profiles: HashMap<String, ProfileConfig>,
     pub harriet: HarrietConfig,
@@ -25,7 +25,7 @@ impl Default for Config {
         profiles.insert("local-fast".to_string(), ProfileConfig::default());
 
         Self {
-            daemon: DaemonConfig::default(),
+            state: StateConfig::default(),
             providers,
             profiles,
             harriet: HarrietConfig::default(),
@@ -36,18 +36,14 @@ impl Default for Config {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
-pub struct DaemonConfig {
-    pub bind: String,
-    pub socket_path: String,
+pub struct StateConfig {
     pub db_path: String,
 }
 
-impl Default for DaemonConfig {
+impl Default for StateConfig {
     fn default() -> Self {
         Self {
-            bind: "127.0.0.1:4711".to_string(),
-            socket_path: "~/.local/state/pi-flow/daemon.sock".to_string(),
-            db_path: "~/.local/state/pi-flow/runs.db".to_string(),
+            db_path: "~/.local/state/flow/runs.db".to_string(),
         }
     }
 }
@@ -245,12 +241,25 @@ pub fn expand_tilde(input: &str) -> PathBuf {
 }
 
 pub fn default_global_config_path() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("PI_FLOW_CONFIG") {
-        if !p.trim().is_empty() {
-            return Some(PathBuf::from(p));
+    for var in ["FLOW_CONFIG", "PI_FLOW_CONFIG"] {
+        if let Ok(p) = std::env::var(var) {
+            if !p.trim().is_empty() {
+                return Some(PathBuf::from(p));
+            }
         }
     }
-    dirs::config_dir().map(|d| d.join("pi-flow").join("config.toml"))
+    dirs::config_dir().map(|d| {
+        let primary = d.join("flow").join("config.toml");
+        if primary.is_file() {
+            return primary;
+        }
+        let legacy = d.join("pi-flow").join("config.toml");
+        if legacy.is_file() {
+            legacy
+        } else {
+            primary
+        }
+    })
 }
 
 pub fn load_resolved_config(
@@ -266,11 +275,20 @@ pub fn load_resolved_config(
         _ => Config::default(),
     };
 
-    let project_file = repo_dir.join(".pi-flow.toml");
-    let project = if project_file.is_file() {
-        let raw = fs::read_to_string(&project_file)?;
+    let primary_proj = repo_dir.join(".flow.toml");
+    let legacy_proj = repo_dir.join(".pi-flow.toml");
+    let project_file = if primary_proj.is_file() {
+        Some(primary_proj)
+    } else if legacy_proj.is_file() {
+        Some(legacy_proj)
+    } else {
+        None
+    };
+
+    let project = if let Some(pf) = project_file {
+        let raw = fs::read_to_string(&pf)?;
         toml::from_str::<ProjectConfig>(&raw)
-            .map_err(|e| FlowError::Config(format!("invalid {}: {e}", project_file.display())))?
+            .map_err(|e| FlowError::Config(format!("invalid {}: {e}", pf.display())))?
     } else {
         ProjectConfig::default()
     };
@@ -308,7 +326,7 @@ pub fn load_resolved_config(
 }
 
 pub fn init_project_config(repo_dir: &Path, force: bool) -> Result<PathBuf, FlowError> {
-    let path = repo_dir.join(".pi-flow.toml");
+    let path = repo_dir.join(".flow.toml");
     if path.exists() && !force {
         return Err(FlowError::Usage(format!(
             "{} already exists (pass --force to overwrite)",
@@ -334,7 +352,7 @@ pub fn init_project_config(repo_dir: &Path, force: bool) -> Result<PathBuf, Flow
     };
 
     let serialized = toml::to_string_pretty(&cfg)
-        .map_err(|e| FlowError::Config(format!("failed to serialize .pi-flow.toml: {e}")))?;
+        .map_err(|e| FlowError::Config(format!("failed to serialize .flow.toml: {e}")))?;
     fs::write(&path, serialized)?;
     Ok(path)
 }
@@ -351,7 +369,7 @@ pub fn setup_global_config(config_path: &Path, force: bool) -> Result<PathBuf, F
         fs::create_dir_all(parent.join("prompts"))?;
     }
     let cfg = Config::default();
-    let state_dir = expand_tilde(&cfg.daemon.db_path);
+    let state_dir = expand_tilde(&cfg.state.db_path);
     if let Some(state_parent) = state_dir.parent() {
         fs::create_dir_all(state_parent)?;
     }
