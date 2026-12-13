@@ -73,7 +73,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
   - **Acceptance**: test con server HTTP mock locale verifica upload multipart, tag, SHA-256 match OK e fallimento esplicito su SHA-256 mismatch.
   - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test picot_test`
 
-- [ ] **T1.6 — Gate di Accettazione Fase 1 (Parità v1)**
+- [x] **T1.6 — Gate di Accettazione Fase 1 (Parità v1)**
   - **Scope**: test di integrazione CLI completo (`tests/cli_e2e_test.rs`) che esegue il binario compilato `pi-flow` su un repo temp con mock `pi` e mock PicoT verificando tutte le varianti CLI v1.
   - **Files**: `tests/cli_e2e_test.rs`
   - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && cargo build --release`
