@@ -48,7 +48,27 @@ fn tui_renders_plan_tasks_logs_and_view_modes() {
     assert!(buf_str.contains("sunflower"));
     assert!(buf_str.contains("Pending item"));
     assert!(buf_str.contains("src/b.rs"));
+    assert!(buf_str.contains("[thinking..."));
     assert!(buf_str.contains("All good"));
+
+    // Verify Thinking alone advances log_scroll and renders immediately
+    let mut thinking_only = TuiState::new(
+        "sunflower".into(),
+        "main".into(),
+        "local-fast".into(),
+        dir.path().to_path_buf(),
+    );
+    thinking_only.push_event(RunEvent::Thinking);
+    let mut t2 = Terminal::new(TestBackend::new(80, 12)).expect("t2");
+    t2.draw(|f| render_ui(f, &thinking_only)).expect("draw2");
+    let buf2: String = t2
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(buf2.contains("[thinking..."));
 
     state.view_mode = TuiViewMode::History;
     state.input_mode = TuiInputMode::PlanGoalInput;

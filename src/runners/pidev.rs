@@ -142,11 +142,12 @@ pub fn parse_ndjson_line(line: &str) -> Option<RunEvent> {
 
     let ev_type = val.get("type").and_then(Value::as_str).unwrap_or("");
     match ev_type {
+        "turn_start" => Some(RunEvent::Info("• turn started".to_string())),
         "message_update" => {
             let ame = val.get("assistantMessageEvent")?;
             let sub = ame.get("type").and_then(Value::as_str).unwrap_or("");
             match sub {
-                "thinking_delta" => Some(RunEvent::Thinking),
+                "thinking_start" | "thinking_delta" => Some(RunEvent::Thinking),
                 "text_delta" => {
                     let delta = ame.get("delta").and_then(Value::as_str).unwrap_or("");
                     if delta.is_empty() {

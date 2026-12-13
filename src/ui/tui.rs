@@ -64,6 +64,7 @@ pub struct TuiState {
     pub goal_input: String,
     pub logs: Vec<String>,
     pub log_scroll: usize,
+    pub auto_follow: bool,
     pub status: String,
     pub running: bool,
     thinking_active: bool,
@@ -84,6 +85,7 @@ impl TuiState {
             goal_input: String::new(),
             logs: vec!["flow TUI pronta. Premi [p] Plan, [l] Loop, [s] Step, [c] Complete, [o] PicoT, [r] History, [q] Quit.".to_string()],
             log_scroll: 0,
+            auto_follow: true,
             status: "Idle".to_string(),
             running: false,
             thinking_active: false,
@@ -129,12 +131,15 @@ impl TuiState {
         let max_scroll = self.logs.len().saturating_sub(1) as isize;
         let next = (self.log_scroll as isize + delta).clamp(0, max_scroll);
         self.log_scroll = next as usize;
+        self.auto_follow = self.log_scroll >= max_scroll as usize;
     }
 
     pub fn push_log(&mut self, line: impl Into<String>) {
         self.thinking_active = false;
         self.logs.push(line.into());
-        self.log_scroll = self.logs.len().saturating_sub(1);
+        if self.auto_follow {
+            self.log_scroll = self.logs.len().saturating_sub(1);
+        }
     }
 
     pub fn push_event(&mut self, ev: RunEvent) {
@@ -143,6 +148,9 @@ impl TuiState {
                 if !self.thinking_active {
                     self.logs.push("[thinking...".to_string());
                     self.thinking_active = true;
+                    if self.auto_follow {
+                        self.log_scroll = self.logs.len().saturating_sub(1);
+                    }
                 } else if let Some(last) = self.logs.last_mut() {
                     if last.len() < 80 {
                         last.push('.');
@@ -313,13 +321,24 @@ pub fn render_ui(f: &mut Frame<'_>, state: &TuiState) {
         f.render_widget(hist, main_cols[0]);
     }
 
-    let visible_height = main_cols[1].height.saturating_sub(2) as usize;
+    let inner_height = main_cols[1].height.saturating_sub(2) as usize;
+    let inner_width = main_cols[1].width.saturating_sub(2).max(1);
     let total_logs = state.logs.len();
-    let end = (state.log_scroll + 1).min(total_logs);
-    let start = end.saturating_sub(visible_height.max(1));
+    let end = if state.auto_follow {
+        total_logs
+    } else {
+        (state.log_scroll + 1).min(total_logs)
+    };
+    let start = end.saturating_sub(inner_height.max(1));
     let log_text = state.logs[start..end].join("\n");
+    let visual_lines: usize = state.logs[start..end]
+        .iter()
+        .map(|l| l.chars().count().max(1).div_ceil(inner_width as usize))
+        .sum();
+    let scroll_y = visual_lines.saturating_sub(inner_height) as u16;
     let logs = Paragraph::new(log_text)
         .wrap(Wrap { trim: false })
+        .scroll((scroll_y, 0))
         .block(Block::default().borders(Borders::ALL).title("Live Output"));
     f.render_widget(logs, main_cols[1]);
 
