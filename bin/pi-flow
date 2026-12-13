@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MAX_STEPS=10
+DRY_RUN=0
+RESUME=0
+PLAN_ONLY=0
+AUTO_YES=0
+COMPLETE_ONLY=0
+RUN_COMPLETE=0
+GOAL_PARTS=()
+
+usage() {
+  cat <<'USAGE'
+Usage:
+  pi-flow "<goal>" [options]      Plan -> Step Loop -> Handoff (full workflow)
+  pi-flow loop [N] [options]      Step Loop -> Handoff on existing PLAN.md
+  pi-flow complete                Verify/commit (if needed), push, and deploy
+  pi-flow --resume [options]      Alias for 'loop'
+
+Options:
+  --yes, -y            Skip confirmation pause after /plan
+  --resume             Skip /plan and resume existing PLAN.md
+  --plan-only          Run only /plan and stop
+  --complete           Also run /complete (push + deploy) after handoff
+  --max-steps <N>      Max micro-tasks per run (default: 10)
+  --dry-run            Show remaining tasks in PLAN.md without running pi
+  -h, --help           Show this help
+USAGE
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --yes|-y)
+      AUTO_YES=1
+      shift
+      ;;
+    --resume)
+      RESUME=1
+      shift
+      ;;
+    --plan-only)
+      PLAN_ONLY=1
+      shift
+      ;;
+    --complete)
+      RUN_COMPLETE=1
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --max-steps)
+      shift
+      if [ $# -eq 0 ] || ! [[ "$1" =~ ^[0-9]+$ ]] || [ "$1" -le 0 ]; then
+        echo "Error: --max-steps requires a positive integer" >&2
+        exit 2
+      fi
+      MAX_STEPS="$1"
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      if [ "$RESUME" -eq 0 ] && [ "$COMPLETE_ONLY" -eq 0 ] && [ "${#GOAL_PARTS[@]}" -eq 0 ] && [[ "$1" == [lL][oO][oO][pP] || "$1" == [rR][eE][sS][uU][mM][eE] ]]; then
+        RESUME=1
+      elif [ "$RESUME" -eq 0 ] && [ "$COMPLETE_ONLY" -eq 0 ] && [ "${#GOAL_PARTS[@]}" -eq 0 ] && [[ "$1" == [cC][oO][mM][pP][lL][eE][tT][eE] ]]; then
+        COMPLETE_ONLY=1
+        RUN_COMPLETE=1
+      elif [[ "$1" =~ ^[0-9]+$ ]] && [ "$RESUME" -eq 1 ] && [ "${#GOAL_PARTS[@]}" -eq 0 ]; then
+        MAX_STEPS="$1"
+      else
+        GOAL_PARTS+=("$1")
+      fi
+      shift
+      ;;
+  esac
+done
+
+PROMPTS_DIR="${HOME}/.pi/agent/prompts"
+PLAN_PROMPT_FILE="${PROMPTS_DIR}/plan.md"
+STEP_PROMPT_FILE="${PROMPTS_DIR}/step.md"
+HANDOFF_PROMPT_FILE="${PROMPTS_DIR}/handoff.md"
+COMPLETE_PROMPT_FILE="${PROMPTS_DIR}/complete.md"
+PLAN_FILE="PLAN.md"
+
+for f in "$PLAN_PROMPT_FILE" "$STEP_PROMPT_FILE" "$HANDOFF_PROMPT_FILE"; do
+  if [ ! -f "$f" ]; then
+    echo "Error: required prompt template missing: $f" >&2
+    exit 1
+  fi
+done
+
+if [ "$RUN_COMPLETE" -eq 1 ] && [ ! -f "$COMPLETE_PROMPT_FILE" ]; then
+  echo "Error: required prompt template missing: $COMPLETE_PROMPT_FILE" >&2
+  exit 1
+fi
+
+count_remaining() {
+  if [ ! -f "$PLAN_FILE" ]; then
+    echo "0"
+    return
+  fi
+  local n
+  n=$(grep -cE '^[[:space:]]*-[[:space:]]+\[ \]' "$PLAN_FILE" 2>/dev/null || true)
+  echo "${n:-0}"
+}
+
+next_task_line() {
+  grep -m1 -E '^[[:space:]]*-[[:space:]]+\[ \]' "$PLAN_FILE" 2>/dev/null || true
+}
+
+run_pi() {
+  local prompt="$1"
+  set +e
+  pi -p "$prompt" --mode json < /dev/null | python3 -u -c '
+import json, sys
+
+in_thinking = False
+think_count = 0
+in_text = False
+
+def end_thinking():
+    global in_thinking, think_count
+    if in_thinking:
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+        in_thinking = False
+        think_count = 0
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    try:
+        ev = json.loads(line)
+    except Exception:
+        end_thinking()
+        print(line, flush=True)
+        continue
+
+    t = ev.get("type")
+    if t == "message_update":
+        ame = ev.get("assistantMessageEvent") or {}
+        et = ame.get("type")
+        if et == "thinking_delta":
+            if not in_thinking:
+                if in_text:
+                    sys.stdout.write("\n")
+                    in_text = False
+                sys.stdout.write("[thinking")
+                in_thinking = True
+                think_count = 0
+            think_count += 1
+            if think_count % 25 == 0:
+                sys.stdout.write(".")
+                sys.stdout.flush()
+        elif et == "text_delta":
+            end_thinking()
+            delta = ame.get("delta", "")
+            if delta:
+                sys.stdout.write(delta)
+                sys.stdout.flush()
+                in_text = True
+        elif et == "error":
+            end_thinking()
+            err = ame.get("error") or ame.get("message") or str(ame)
+            print(f"\n[error] {err}", file=sys.stderr, flush=True)
+    elif t == "tool_execution_start":
+        end_thinking()
+        if in_text:
+            sys.stdout.write("\n")
+            in_text = False
+        name = ev.get("toolName") or ev.get("name") or "tool"
+        args = ev.get("args") or {}
+        hint = ""
+        if isinstance(args, dict):
+            for k in ("path", "file", "command", "pattern", "query"):
+                if k in args and args[k]:
+                    v = str(args[k]).replace("\n", " ")
+                    hint = f" ({v[:60]})"
+                    break
+        print(f"> [{name}]{hint}", flush=True)
+    elif t == "tool_execution_end":
+        if ev.get("isError"):
+            name = ev.get("toolName") or ev.get("name") or "tool"
+            print(f"  ! [{name}] error", file=sys.stderr, flush=True)
+    elif t == "error":
+        end_thinking()
+        msg = ev.get("message") or ev
+        print(f"\n[error] {msg}", file=sys.stderr, flush=True)
+
+end_thinking()
+if in_text:
+    sys.stdout.write("\n")
+    sys.stdout.flush()
+'
+  local pi_rc=${PIPESTATUS[0]}
+  set -e
+  return "$pi_rc"
+}
+
+GOAL="${GOAL_PARTS[*]:-}"
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  if [ ! -f "$PLAN_FILE" ]; then
+    echo "Dry run: no $PLAN_FILE in $(pwd)."
+    [ -n "$GOAL" ] && echo "Would run /plan for: $GOAL"
+    exit 0
+  fi
+  remaining=$(count_remaining)
+  echo "Dry run: $remaining unchecked task(s) in $PLAN_FILE (max_steps=$MAX_STEPS)."
+  [ "$remaining" -gt 0 ] && echo "Next: $(next_task_line)"
+  exit 0
+fi
+
+if [ "$COMPLETE_ONLY" -eq 1 ]; then
+  echo "=== COMPLETE (commit + push + deploy) ==="
+  COMPLETE_PROMPT=$(cat "$COMPLETE_PROMPT_FILE")
+  run_pi "$COMPLETE_PROMPT"
+  exit 0
+fi
+
+# --- Phase 1: PLAN ---
+if [ "$RESUME" -eq 0 ]; then
+  if [ -z "$GOAL" ]; then
+    if [ -f "$PLAN_FILE" ] && [ "$(count_remaining)" -gt 0 ]; then
+      RESUME=1
+    else
+      echo "Error: provide a goal (pi-flow \"<goal>\") or use --resume with an existing PLAN.md." >&2
+      exit 2
+    fi
+  else
+    echo "=== [1/3] PLAN ==="
+    PLAN_TEMPLATE=$(cat "$PLAN_PROMPT_FILE")
+    PLAN_PROMPT="${PLAN_TEMPLATE//\$@/$GOAL}"
+    run_pi "$PLAN_PROMPT"
+
+    if [ ! -f "$PLAN_FILE" ] || [ "$(count_remaining)" -eq 0 ]; then
+      echo "Error: /plan did not produce unchecked tasks in $PLAN_FILE." >&2
+      exit 1
+    fi
+
+    echo ""
+    echo "--- Generated $PLAN_FILE ($(count_remaining) tasks) ---"
+    grep -E '^[[:space:]]*-[[:space:]]+\[ \]' "$PLAN_FILE" || true
+    echo ""
+
+    if [ "$PLAN_ONLY" -eq 1 ]; then
+      echo "Plan-only mode: stopping after /plan."
+      exit 0
+    fi
+
+    if [ "$AUTO_YES" -eq 0 ]; then
+      read -r -p "Press Enter to start step loop (or Ctrl+C to abort)... "
+    fi
+  fi
+fi
+
+# --- Phase 2: STEP LOOP ---
+if [ ! -f "$PLAN_FILE" ]; then
+  echo "Error: $PLAN_FILE not found in $(pwd)." >&2
+  exit 1
+fi
+
+STEP_PROMPT=$(cat "$STEP_PROMPT_FILE")
+HANDOFF_PROMPT=$(cat "$HANDOFF_PROMPT_FILE")
+STALLED=0
+
+echo "=== [2/3] STEP LOOP (max $MAX_STEPS) ==="
+for ((i=1; i<=MAX_STEPS; i++)); do
+  remaining=$(count_remaining)
+  if [ "$remaining" -eq 0 ]; then
+    break
+  fi
+
+  echo "--- Step $i/$MAX_STEPS (remaining: $remaining) ---"
+  echo "Next: $(next_task_line)"
+
+  run_pi "$STEP_PROMPT"
+
+  after=$(count_remaining)
+  if [ "$after" -ge "$remaining" ]; then
+    echo "Warning: task count did not decrease (before=$remaining, after=$after). Triggering handoff." >&2
+    STALLED=1
+    break
+  fi
+done
+
+# --- Phase 3: HANDOFF ---
+echo "=== [3/3] HANDOFF ==="
+run_pi "$HANDOFF_PROMPT"
+
+final_remaining=$(count_remaining)
+if [ "$STALLED" -eq 1 ]; then
+  echo "Stopped with stall guard (remaining: $final_remaining). See PROGRESS.md." >&2
+  exit 1
+fi
+
+if [ "$final_remaining" -eq 0 ]; then
+  echo "Done: all tasks completed and handoff recorded in PROGRESS.md."
+  if [ "$RUN_COMPLETE" -eq 1 ]; then
+    echo "=== [4/4] COMPLETE (push + deploy) ==="
+    COMPLETE_PROMPT=$(cat "$COMPLETE_PROMPT_FILE")
+    run_pi "$COMPLETE_PROMPT"
+  fi
+else
+  echo "Paused after $MAX_STEPS step(s) (remaining: $final_remaining). Resume with: pi-flow loop"
+fi
