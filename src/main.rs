@@ -8,13 +8,15 @@ use pi_flow::config::{
 };
 use pi_flow::context::skills::default_skills_root;
 use pi_flow::daemon::client::DaemonClient;
-use pi_flow::daemon::serve_daemon;
+use pi_flow::daemon::{serve_daemon, CreateRunRequest};
 use pi_flow::doctor::run_doctor;
 use pi_flow::engine::router::PhaseRouter;
 use pi_flow::engine::{run_workflow_with_router, ContextOptions, WorkflowMode, WorkflowOptions};
 use pi_flow::error::{ExitCode, FlowError};
+use pi_flow::integrations::cato::CatoGate;
 use pi_flow::integrations::memory::MemoryClient;
 use pi_flow::integrations::picot::publish_plan_to_picot;
+use pi_flow::policy::harriet::HarrietPolicyGate;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -213,15 +215,7 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
         Some(Commands::Attach { run_id }) => {
             let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
             let client = DaemonClient::new(&resolved.global.daemon.bind)?;
-            let resp = reqwest::get(format!("{}/runs/{run_id}/events", client.base_url))
-                .await
-                .map_err(|e| FlowError::Runner(format!("attach SSE: {e}")))?;
-            let text = resp
-                .text()
-                .await
-                .map_err(|e| FlowError::Runner(format!("attach read: {e}")))?;
-            println!("{text}");
-            Ok(())
+            client.stream_events_live(&run_id).await
         }
         Some(Commands::Approve { run_id }) => {
             let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
@@ -258,7 +252,7 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             max_steps,
             complete,
             dry_run,
-            ..
+            local,
         }) => {
             let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
             let opts = WorkflowOptions {
@@ -274,15 +268,11 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 run_complete: complete,
                 max_steps: max_steps.unwrap_or(resolved.active_profile.max_steps),
                 repo_dir: cwd,
-                timeout_sec: 300,
+                timeout_sec: provider_timeout_sec(&resolved),
             };
-            let router = PhaseRouter::from_config(&resolved)?;
-            let ctx_opts = context_options_from(&resolved);
-            run_workflow_with_router(opts, ctx_opts, &router, |_| Box::pin(async { Ok(()) }))
-                .await
-                .map(|_| ())
+            execute_workflow(opts, &resolved, local).await
         }
-        Some(Commands::Complete { .. }) => {
+        Some(Commands::Complete { local }) => {
             let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
             let opts = WorkflowOptions {
                 mode: WorkflowMode::CompleteOnly,
@@ -293,13 +283,9 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 run_complete: true,
                 max_steps: 1,
                 repo_dir: cwd,
-                timeout_sec: 300,
+                timeout_sec: provider_timeout_sec(&resolved),
             };
-            let router = PhaseRouter::from_config(&resolved)?;
-            let ctx_opts = context_options_from(&resolved);
-            run_workflow_with_router(opts, ctx_opts, &router, |_| Box::pin(async { Ok(()) }))
-                .await
-                .map(|_| ())
+            execute_workflow(opts, &resolved, local).await
         }
         None => {
             if cli.args.is_empty() && !cli.resume && !cli.dry_run {
@@ -367,31 +353,81 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 run_complete: cli.complete,
                 max_steps,
                 repo_dir: cwd,
-                timeout_sec: 300,
+                timeout_sec: provider_timeout_sec(&resolved),
             };
-            let picot_url = resolved.global.integrations.picot.url.clone();
-            let proj_name = resolved.project_name.clone();
-            let router = PhaseRouter::from_config(&resolved)?;
-            let ctx_opts = context_options_from(&resolved);
-            run_workflow_with_router(opts, ctx_opts, &router, move |dir| {
-                let url = picot_url.clone();
-                let proj = proj_name.clone();
-                Box::pin(async move {
-                    let res = publish_plan_to_picot(dir, &url, &proj).await?;
-                    println!("PicoT Plan URL: {}", res.document_url);
-                    println!(
-                        "Tags: {} ({}, sha256={} verified)",
-                        res.tags,
-                        res.status,
-                        &res.sha256[..12.min(res.sha256.len())]
-                    );
-                    Ok(())
-                })
-            })
-            .await
-            .map(|_| ())
+            execute_workflow(opts, &resolved, cli.local).await
         }
     }
+}
+
+async fn execute_workflow(
+    opts: WorkflowOptions,
+    resolved: &ResolvedConfig,
+    local: bool,
+) -> Result<(), FlowError> {
+    if !local && opts.mode != WorkflowMode::DryRun {
+        if let Ok(client) = DaemonClient::new(&resolved.global.daemon.bind) {
+            if client.is_healthy().await {
+                let mode_str = match opts.mode {
+                    WorkflowMode::PlanAndLoop => {
+                        if opts.plan_only {
+                            "plan"
+                        } else {
+                            "full"
+                        }
+                    }
+                    WorkflowMode::LoopOnly => "loop",
+                    WorkflowMode::CompleteOnly => "complete",
+                    WorkflowMode::DryRun => "dry-run",
+                };
+                let created = client
+                    .create_run(&CreateRunRequest {
+                        repo_dir: opts.repo_dir.to_string_lossy().to_string(),
+                        goal: opts.goal.clone(),
+                        mode: mode_str.to_string(),
+                        yes: opts.yes,
+                        plan_only: opts.plan_only,
+                        max_steps: opts.max_steps,
+                        publish_picot: opts.publish_picot,
+                        run_complete: opts.run_complete,
+                    })
+                    .await?;
+                println!("Submitted to pi-flowd — Run ID: {}", created.run_id);
+                return client.stream_events_live(&created.run_id).await;
+            }
+        }
+    }
+
+    let picot_url = resolved.global.integrations.picot.url.clone();
+    let proj_name = resolved.project_name.clone();
+    let router = PhaseRouter::from_config(resolved)?;
+    let ctx_opts = context_options_from(resolved);
+    run_workflow_with_router(opts, ctx_opts, &router, move |dir| {
+        let url = picot_url.clone();
+        let proj = proj_name.clone();
+        Box::pin(async move {
+            let res = publish_plan_to_picot(dir, &url, &proj).await?;
+            println!("PicoT Plan URL: {}", res.document_url);
+            println!(
+                "Tags: {} ({}, sha256={} verified)",
+                res.tags,
+                res.status,
+                &res.sha256[..12.min(res.sha256.len())]
+            );
+            Ok(())
+        })
+    })
+    .await
+    .map(|_| ())
+}
+
+fn provider_timeout_sec(cfg: &ResolvedConfig) -> u64 {
+    cfg.global
+        .providers
+        .values()
+        .map(|p| p.timeout_sec)
+        .max()
+        .unwrap_or(300)
 }
 
 fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
@@ -413,6 +449,9 @@ fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
             sapiens_url: Some(cfg.global.integrations.memory.sapiens_url.clone()),
             ..MemoryClient::default()
         }),
+        cato_gate: Some(CatoGate::from_config(&cfg.global.integrations.cato)),
+        harriet_gate: Some(HarrietPolicyGate::from_config(&cfg.global.harriet)),
+        project_config: cfg.project.clone(),
         project_name: cfg.project_name.clone(),
     }
 }

@@ -109,4 +109,42 @@ impl DaemonClient {
             .await
             .map_err(|e| FlowError::Runner(format!("daemon parse cancel: {e}")))
     }
+
+    pub async fn stream_events_live(&self, id: &str) -> Result<(), FlowError> {
+        use std::io::{self, Write};
+        let stream_client = reqwest::Client::new();
+        let mut resp = stream_client
+            .get(format!("{}/runs/{id}/events", self.base_url))
+            .send()
+            .await
+            .map_err(|e| FlowError::Runner(format!("attach SSE: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(FlowError::Runner(format!(
+                "attach SSE HTTP {}",
+                resp.status()
+            )));
+        }
+
+        let mut buf = String::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| FlowError::Runner(format!("attach chunk: {e}")))?
+        {
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(pos) = buf.find('\n') {
+                let line = buf[..pos].trim_end_matches('\r').to_string();
+                buf.drain(..=pos);
+                if line.starts_with("event:") || line.starts_with("data:") {
+                    println!("{line}");
+                    let _ = io::stdout().flush();
+                }
+            }
+        }
+        if !buf.trim().is_empty() {
+            println!("{}", buf.trim());
+            let _ = io::stdout().flush();
+        }
+        Ok(())
+    }
 }

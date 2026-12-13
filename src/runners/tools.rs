@@ -27,6 +27,36 @@ pub fn tool_definitions_json() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "write_file",
+                "description": "Write content to a file inside the repository",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "content": { "type": "string" }
+                    },
+                    "required": ["path", "content"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "append_file",
+                "description": "Append content to a file inside the repository (e.g. PROGRESS.md)",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "content": { "type": "string" }
+                    },
+                    "required": ["path", "content"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "list_files",
                 "description": "List files in a directory inside the repository",
                 "parameters": {
@@ -125,6 +155,43 @@ pub fn execute_tool_with_policy(
                 .unwrap_or(12_000) as usize;
             let out: String = content.chars().take(max_chars).collect();
             Ok(out)
+        }
+        "write_file" => {
+            let rel = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FlowError::Usage("write_file requires 'path'".into()))?;
+            let content = args
+                .get("content")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FlowError::Usage("write_file requires 'content'".into()))?;
+            let path = safe_resolve_path(repo_dir, rel)?;
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&path, content)?;
+            Ok(format!("wrote {} bytes to {rel}", content.len()))
+        }
+        "append_file" => {
+            use std::io::Write;
+            let rel = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FlowError::Usage("append_file requires 'path'".into()))?;
+            let content = args
+                .get("content")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FlowError::Usage("append_file requires 'content'".into()))?;
+            let path = safe_resolve_path(repo_dir, rel)?;
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)?;
+            file.write_all(content.as_bytes())?;
+            Ok(format!("appended {} bytes to {rel}", content.len()))
         }
         "list_files" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");

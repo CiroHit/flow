@@ -40,6 +40,7 @@ pub struct PhaseRequest {
     pub prompt: String,
     pub repo_dir: PathBuf,
     pub skills_dir: Option<PathBuf>,
+    pub disable_default_skills: bool,
     pub timeout_sec: u64,
 }
 

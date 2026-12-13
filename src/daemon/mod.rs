@@ -20,9 +20,14 @@ use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::config::{default_global_config_path, load_resolved_config};
+use crate::context::packer::{pack_context, PackRequest};
+use crate::context::skills::{
+    default_skills_root, scan_skills_dir, select_skills, stage_selected_skills,
+};
 use crate::engine::plan::PlanDocument;
 use crate::engine::router::PhaseRouter;
 use crate::error::FlowError;
+use crate::integrations::picot::publish_plan_to_picot;
 use crate::prompts;
 use crate::runners::{PhaseKind, PhaseRequest, RunEvent};
 use crate::store::{ArtifactRecord, EventRecord, RunRecord, RunStore};
@@ -35,6 +40,10 @@ pub struct CreateRunRequest {
     pub yes: bool,
     pub plan_only: bool,
     pub max_steps: usize,
+    #[serde(default)]
+    pub publish_picot: bool,
+    #[serde(default)]
+    pub run_complete: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -357,11 +366,62 @@ async fn run_daemon_phases(
     cancel_rx: &watch::Receiver<bool>,
 ) -> Result<&'static str, FlowError> {
     let plan_path = repo_dir.join("PLAN.md");
+    let global = default_global_config_path();
+    let resolved = load_resolved_config(global.as_deref(), repo_dir).ok();
+    let timeout_sec = resolved
+        .as_ref()
+        .and_then(|c| c.global.providers.values().map(|p| p.timeout_sec).max())
+        .unwrap_or(300);
+    let max_prompt_tokens = resolved
+        .as_ref()
+        .and_then(|c| {
+            c.global
+                .providers
+                .values()
+                .map(|p| p.max_prompt_tokens)
+                .min()
+        })
+        .unwrap_or(28_000);
+    let max_files = resolved
+        .as_ref()
+        .map(|c| c.active_profile.max_files_per_step)
+        .unwrap_or(3);
+    let max_skills = resolved
+        .as_ref()
+        .map(|c| c.active_profile.max_skills_per_step)
+        .unwrap_or(3);
+    let pinned_skills = resolved
+        .as_ref()
+        .map(|c| c.project.pinned_skills.clone())
+        .unwrap_or_default();
+    let all_skills = default_skills_root()
+        .and_then(|r| scan_skills_dir(&r).ok())
+        .unwrap_or_default();
+
+    if req.mode == "complete" {
+        let complete_prompt = prompts::load_prompt("complete")?;
+        run_single_phase(
+            state,
+            run_id,
+            router,
+            PhaseKind::Complete,
+            complete_prompt,
+            repo_dir,
+            None,
+            true,
+            timeout_sec,
+            seq,
+        )
+        .await?;
+        return Ok("completed");
+    }
 
     if req.mode == "plan" || req.mode == "full" {
         let goal = req.goal.as_deref().unwrap_or("");
         let tpl = prompts::load_prompt("plan")?;
         let prompt = tpl.replace("$@", goal);
+        let chosen = select_skills(&all_skills, goal, &pinned_skills, max_skills);
+        let staged = stage_selected_skills(&chosen)?;
         run_single_phase(
             state,
             run_id,
@@ -369,9 +429,49 @@ async fn run_daemon_phases(
             PhaseKind::Plan,
             prompt,
             repo_dir,
+            staged.as_ref().map(|d| d.path().to_path_buf()),
+            !all_skills.is_empty(),
+            timeout_sec,
             seq,
         )
         .await?;
+        drop(staged);
+
+        if req.publish_picot {
+            if let Some(cfg) = &resolved {
+                match publish_plan_to_picot(
+                    repo_dir,
+                    &cfg.global.integrations.picot.url,
+                    &cfg.project_name,
+                )
+                .await
+                {
+                    Ok(pub_res) => {
+                        let _ = state.store.add_artifact(
+                            run_id,
+                            "picot",
+                            &pub_res.document_url,
+                            Some(&pub_res.sha256),
+                        );
+                        state.emit(
+                            run_id,
+                            seq,
+                            "artifact",
+                            json!({ "kind": "picot", "url": pub_res.document_url }),
+                        );
+                    }
+                    Err(e) => {
+                        state.emit(
+                            run_id,
+                            seq,
+                            "error",
+                            json!({ "message": format!("picot publish failed: {e}") }),
+                        );
+                    }
+                }
+            }
+        }
+
         if req.plan_only {
             return Ok("completed");
         }
@@ -401,20 +501,39 @@ async fn run_daemon_phases(
             if *cancel_rx.borrow() {
                 return Ok("cancelled");
             }
-            let before = PlanDocument::from_file(&plan_path)?.count_remaining();
+            let doc = PlanDocument::from_file(&plan_path)?;
+            let before = doc.count_remaining();
             if before == 0 {
                 break;
             }
+            let next = doc.next_task();
+            let packed = pack_context(&PackRequest {
+                base_prompt: &step_prompt,
+                repo_dir,
+                task: next,
+                progress_tail_lines: 25,
+                max_prompt_tokens,
+                max_files_per_step: max_files,
+                extra_context: None,
+            });
+            let query = next.map(|t| t.title.as_str()).unwrap_or("");
+            let chosen = select_skills(&all_skills, query, &pinned_skills, max_skills);
+            let staged = stage_selected_skills(&chosen)?;
             run_single_phase(
                 state,
                 run_id,
                 router,
                 PhaseKind::Step,
-                step_prompt.clone(),
+                packed.prompt,
                 repo_dir,
+                staged.as_ref().map(|d| d.path().to_path_buf()),
+                !all_skills.is_empty(),
+                timeout_sec,
                 seq,
             )
             .await?;
+            drop(staged);
+
             let after = PlanDocument::from_file(&plan_path)?.count_remaining();
             if after >= before {
                 let handoff = prompts::load_prompt("handoff")?;
@@ -425,6 +544,9 @@ async fn run_daemon_phases(
                     PhaseKind::Handoff,
                     handoff,
                     repo_dir,
+                    None,
+                    true,
+                    timeout_sec,
                     seq,
                 )
                 .await?;
@@ -439,14 +561,35 @@ async fn run_daemon_phases(
             PhaseKind::Handoff,
             handoff,
             repo_dir,
+            None,
+            true,
+            timeout_sec,
             seq,
         )
         .await?;
+
+        if req.run_complete && PlanDocument::from_file(&plan_path)?.count_remaining() == 0 {
+            let complete_prompt = prompts::load_prompt("complete")?;
+            run_single_phase(
+                state,
+                run_id,
+                router,
+                PhaseKind::Complete,
+                complete_prompt,
+                repo_dir,
+                None,
+                true,
+                timeout_sec,
+                seq,
+            )
+            .await?;
+        }
     }
 
     Ok("completed")
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_single_phase(
     state: &DaemonState,
     run_id: &str,
@@ -454,6 +597,9 @@ async fn run_single_phase(
     phase: PhaseKind,
     prompt: String,
     repo_dir: &Path,
+    skills_dir: Option<PathBuf>,
+    disable_default_skills: bool,
+    timeout_sec: u64,
     seq: &AtomicI64,
 ) -> Result<(), FlowError> {
     let runner = router.for_phase(phase);
@@ -472,8 +618,9 @@ async fn run_single_phase(
         phase,
         prompt,
         repo_dir: repo_dir.to_path_buf(),
-        skills_dir: None,
-        timeout_sec: 300,
+        skills_dir,
+        disable_default_skills,
+        timeout_sec,
     };
 
     let run_fut = runner.run(req, tx);

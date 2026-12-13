@@ -55,11 +55,25 @@ async function loadRuns() {
   const res = await fetch('/runs');
   const runs = await res.json();
   const el = document.getElementById('runs');
-  el.innerHTML = '';
+  el.replaceChildren();
   for (const r of runs) {
     const div = document.createElement('div');
     div.className = 'run' + (r.id === selectedId ? ' active' : '');
-    div.innerHTML = `<div><strong>${r.project}</strong> <span class="badge">${r.status}</span></div><div style="font-size:12px;color:#94a3b8">${r.goal || r.mode}</div>`;
+    const head = document.createElement('div');
+    const strong = document.createElement('strong');
+    strong.textContent = r.project;
+    const badge = document.createElement('span');
+    badge.className = 'badge';
+    badge.style.marginLeft = '6px';
+    badge.textContent = r.status;
+    head.appendChild(strong);
+    head.appendChild(badge);
+    const sub = document.createElement('div');
+    sub.style.fontSize = '12px';
+    sub.style.color = '#94a3b8';
+    sub.textContent = r.goal || r.mode;
+    div.appendChild(head);
+    div.appendChild(sub);
     div.onclick = () => selectRun(r.id);
     el.appendChild(div);
   }
@@ -68,9 +82,21 @@ async function loadRuns() {
 async function selectRun(id) {
   selectedId = id;
   loadRuns();
-  const detail = await (await fetch('/runs/' + id)).json();
+  const detail = await (await fetch('/runs/' + encodeURIComponent(id))).json();
   const art = document.getElementById('artifacts');
-  art.innerHTML = (detail.artifacts || []).map(a => `<a href="${a.url_or_path}" target="_blank" style="color:#38bdf8;margin-left:8px">${a.kind}</a>`).join('');
+  art.replaceChildren();
+  for (const a of (detail.artifacts || [])) {
+    if (typeof a.url_or_path === 'string' && /^https?:\/\//i.test(a.url_or_path)) {
+      const link = document.createElement('a');
+      link.href = a.url_or_path;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.style.color = '#38bdf8';
+      link.style.marginLeft = '8px';
+      link.textContent = a.kind;
+      art.appendChild(link);
+    }
+  }
   const logs = document.getElementById('logs');
   logs.textContent = '';
   if (es) es.close();

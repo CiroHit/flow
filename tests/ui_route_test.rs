@@ -32,5 +32,6 @@ async fn dashboard_route_serves_html_with_sse_and_controls() {
     assert!(body.contains("EventSource"));
     assert!(body.contains("/approve"));
     assert!(body.contains("/cancel"));
+    assert!(!body.contains("innerHTML"));
     let _ = Arc::strong_count(&Arc::new(()));
 }

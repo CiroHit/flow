@@ -75,6 +75,8 @@ async fn daemon_waiting_approval_approve_and_sse_stream_to_completed() {
             yes: false,
             plan_only: false,
             max_steps: 5,
+            publish_picot: false,
+            run_complete: false,
         })
         .await
         .expect("create run");

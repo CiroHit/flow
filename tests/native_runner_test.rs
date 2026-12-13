@@ -7,7 +7,7 @@ use axum::{Json, Router};
 use pi_flow::config::ProviderConfig;
 use pi_flow::error::FlowError;
 use pi_flow::runners::native::NativeOpenAiRunner;
-use pi_flow::runners::tools::safe_resolve_path;
+use pi_flow::runners::tools::{execute_tool, safe_resolve_path};
 use pi_flow::runners::{PhaseKind, PhaseRequest, PhaseRunner};
 use serde_json::{json, Value};
 use tempfile::tempdir;
@@ -110,6 +110,7 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
                 prompt: "summarize".into(),
                 repo_dir: dir.path().to_path_buf(),
                 skills_dir: None,
+                disable_default_skills: false,
                 timeout_sec: 5,
             },
             tx1,
@@ -131,6 +132,7 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
                 prompt: "check".into(),
                 repo_dir: dir.path().to_path_buf(),
                 skills_dir: None,
+                disable_default_skills: false,
                 timeout_sec: 5,
             },
             tx2,
@@ -153,6 +155,7 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
                 prompt: "loop".into(),
                 repo_dir: dir.path().to_path_buf(),
                 skills_dir: None,
+                disable_default_skills: false,
                 timeout_sec: 5,
             },
             tx3,
@@ -166,5 +169,34 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
 fn rejects_path_traversal_outside_repo() {
     let dir = tempdir().expect("tempdir");
     let err = safe_resolve_path(dir.path(), "../../etc/passwd").expect_err("must reject");
+    assert!(matches!(err, FlowError::PolicyDenied(_)));
+}
+
+#[test]
+fn write_and_append_file_tools_work_and_block_traversal() {
+    let dir = tempdir().expect("tempdir");
+    let w = execute_tool(
+        dir.path(),
+        "write_file",
+        &json!({"path": "PROGRESS.md", "content": "line1\n"}),
+    )
+    .expect("write");
+    assert!(w.contains("wrote"));
+    let a = execute_tool(
+        dir.path(),
+        "append_file",
+        &json!({"path": "PROGRESS.md", "content": "line2\n"}),
+    )
+    .expect("append");
+    assert!(a.contains("appended"));
+    let content = std::fs::read_to_string(dir.path().join("PROGRESS.md")).expect("read");
+    assert_eq!(content, "line1\nline2\n");
+
+    let err = execute_tool(
+        dir.path(),
+        "write_file",
+        &json!({"path": "../escape.txt", "content": "bad"}),
+    )
+    .expect_err("must reject traversal");
     assert!(matches!(err, FlowError::PolicyDenied(_)));
 }

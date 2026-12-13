@@ -54,6 +54,8 @@ impl PhaseRunner for PiDevAdapter {
 
             if let Some(skills_dir) = &req.skills_dir {
                 cmd.arg("--no-skills").arg("--skill").arg(skills_dir);
+            } else if req.disable_default_skills {
+                cmd.arg("--no-skills");
             }
 
             let mut child = cmd.spawn().map_err(|e| {

@@ -9,12 +9,16 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 
+use crate::config::ProjectConfig;
 use crate::context::packer::{pack_context, PackRequest};
 use crate::context::skills::{scan_skills_dir, select_skills, stage_selected_skills};
 use crate::engine::plan::PlanDocument;
 use crate::engine::router::PhaseRouter;
 use crate::error::FlowError;
+use crate::integrations::cato::{CatoGate, CatoStatus};
+use crate::integrations::deploy::execute_complete_pipeline;
 use crate::integrations::memory::MemoryClient;
+use crate::policy::harriet::HarrietPolicyGate;
 use crate::prompts;
 use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent};
 use crate::ui::console::spawn_console_renderer;
@@ -48,6 +52,9 @@ pub struct ContextOptions {
     pub pinned_skills: Vec<String>,
     pub skills_root: Option<PathBuf>,
     pub memory_client: Option<MemoryClient>,
+    pub cato_gate: Option<CatoGate>,
+    pub harriet_gate: Option<HarrietPolicyGate>,
+    pub project_config: ProjectConfig,
     pub project_name: String,
 }
 
@@ -60,6 +67,9 @@ impl Default for ContextOptions {
             pinned_skills: Vec::new(),
             skills_root: None,
             memory_client: None,
+            cato_gate: None,
+            harriet_gate: None,
+            project_config: ProjectConfig::default(),
             project_name: "project".to_string(),
         }
     }
@@ -91,9 +101,7 @@ where
     }
 
     if opts.mode == WorkflowMode::CompleteOnly {
-        println!("=== COMPLETE (commit + push + deploy) ===");
-        let prompt = prompts::load_prompt("complete")?;
-        invoke_phase(runner, PhaseKind::Complete, prompt, &opts, None).await?;
+        run_complete_phase(&opts, &ctx_opts, runner).await?;
         return Ok(WorkflowOutcome::CompletedWithDeploy { steps_run: 0 });
     }
 
@@ -123,16 +131,7 @@ where
     }
 
     if opts.mode == WorkflowMode::CompleteOnly {
-        println!("=== COMPLETE (commit + push + deploy) ===");
-        let prompt = prompts::load_prompt("complete")?;
-        invoke_phase(
-            router.for_phase(PhaseKind::Complete),
-            PhaseKind::Complete,
-            prompt,
-            &opts,
-            None,
-        )
-        .await?;
+        run_complete_phase(&opts, &ctx_opts, router.for_phase(PhaseKind::Complete)).await?;
         return Ok(WorkflowOutcome::CompletedWithDeploy { steps_run: 0 });
     }
 
@@ -206,7 +205,19 @@ where
             prompt.push_str(&format!("\n\n## Historical Context\n{ctx}"));
         }
     }
-    invoke_phase(plan_runner, PhaseKind::Plan, prompt, opts, None).await?;
+
+    let (staged_dir, disable_defaults) = stage_skills_for_query(ctx_opts, goal)?;
+    let skills_path = staged_dir.as_ref().map(|d| d.path().to_path_buf());
+    invoke_phase(
+        plan_runner,
+        PhaseKind::Plan,
+        prompt,
+        opts,
+        skills_path,
+        disable_defaults,
+    )
+    .await?;
+    drop(staged_dir);
 
     if !plan_path.is_file() {
         return Err(FlowError::Runner(
@@ -264,11 +275,6 @@ async fn run_loop_and_handoff(
 
     let step_prompt = prompts::load_prompt("step")?;
     let handoff_prompt = prompts::load_prompt("handoff")?;
-    let all_skills = match &ctx_opts.skills_root {
-        Some(root) => scan_skills_dir(root).unwrap_or_default(),
-        None => Vec::new(),
-    };
-
     let mut stalled = false;
     let mut steps_run = 0;
 
@@ -298,19 +304,8 @@ async fn run_loop_and_handoff(
             eprintln!("Context warning: {w}");
         }
 
-        let staged_dir = if !all_skills.is_empty() {
-            let query = next.map(|t| t.title.as_str()).unwrap_or("");
-            let chosen = select_skills(
-                &all_skills,
-                query,
-                &ctx_opts.pinned_skills,
-                ctx_opts.max_skills_per_step,
-            );
-            stage_selected_skills(&chosen)?
-        } else {
-            None
-        };
-
+        let query = next.map(|t| t.title.as_str()).unwrap_or("");
+        let (staged_dir, disable_defaults) = stage_skills_for_query(ctx_opts, query)?;
         let skills_path = staged_dir.as_ref().map(|d| d.path().to_path_buf());
         invoke_phase(
             step_runner,
@@ -318,6 +313,7 @@ async fn run_loop_and_handoff(
             packed.prompt,
             opts,
             skills_path,
+            disable_defaults,
         )
         .await?;
         drop(staged_dir);
@@ -340,6 +336,7 @@ async fn run_loop_and_handoff(
         handoff_prompt,
         opts,
         None,
+        true,
     )
     .await?;
 
@@ -351,21 +348,12 @@ async fn run_loop_and_handoff(
     if final_remaining == 0 {
         println!("Done: all tasks completed and handoff recorded in PROGRESS.md.");
         if opts.run_complete {
-            println!("=== [4/4] COMPLETE (push + deploy) ===");
-            let complete_prompt = prompts::load_prompt("complete")?;
-            invoke_phase(
-                complete_runner,
-                PhaseKind::Complete,
-                complete_prompt,
-                opts,
-                None,
-            )
-            .await?;
+            run_complete_phase(opts, ctx_opts, complete_runner).await?;
             return Ok(WorkflowOutcome::CompletedWithDeploy { steps_run });
         }
     } else {
         println!(
-            "Paused after {} step(s) (remaining: {final_remaining}). Resume with: pi-flow loop",
+            "Paused after {} step(s) (remaining: {final_remaining}). Resume with: flow loop",
             opts.max_steps
         );
     }
@@ -376,12 +364,87 @@ async fn run_loop_and_handoff(
     })
 }
 
+async fn run_complete_phase(
+    opts: &WorkflowOptions,
+    ctx_opts: &ContextOptions,
+    complete_runner: &dyn PhaseRunner,
+) -> Result<(), FlowError> {
+    println!("=== COMPLETE (verify + push + deploy) ===");
+    if let Some(cato) = &ctx_opts.cato_gate {
+        if let CatoStatus::StaleWarn(msg) = cato.check_freshness(&opts.repo_dir)? {
+            eprintln!("Cato warning (stale docs): {msg}");
+        }
+    }
+
+    let has_declarative_pipeline = ctx_opts.project_config.verify.gate.is_some()
+        || ctx_opts.project_config.deploy.cmd.is_some()
+        || ctx_opts.project_config.deploy.health_url.is_some();
+
+    if has_declarative_pipeline {
+        let cato_noop = CatoGate {
+            enabled: false,
+            binary: "cato".into(),
+            block_on_stale: false,
+        };
+        let push_enabled = ctx_opts.project_config.git.remote.is_some();
+        execute_complete_pipeline(
+            &opts.repo_dir,
+            &ctx_opts.project_config,
+            &cato_noop,
+            ctx_opts.harriet_gate.as_ref(),
+            push_enabled,
+        )
+        .await?;
+    } else {
+        let complete_prompt = prompts::load_prompt("complete")?;
+        invoke_phase(
+            complete_runner,
+            PhaseKind::Complete,
+            complete_prompt,
+            opts,
+            None,
+            true,
+        )
+        .await?;
+    }
+
+    if let Some(mem) = &ctx_opts.memory_client {
+        let summary = format!(
+            "Completed workflow in {} (project={})",
+            opts.repo_dir.display(),
+            ctx_opts.project_name
+        );
+        mem.record_summary(&ctx_opts.project_name, &summary).await;
+    }
+
+    Ok(())
+}
+
+fn stage_skills_for_query(
+    ctx_opts: &ContextOptions,
+    query: &str,
+) -> Result<(Option<tempfile::TempDir>, bool), FlowError> {
+    let Some(root) = &ctx_opts.skills_root else {
+        return Ok((None, false));
+    };
+    let all_skills = scan_skills_dir(root).unwrap_or_default();
+    let chosen = select_skills(
+        &all_skills,
+        query,
+        &ctx_opts.pinned_skills,
+        ctx_opts.max_skills_per_step,
+    );
+    let staged = stage_selected_skills(&chosen)?;
+    Ok((staged, true))
+}
+
 async fn invoke_phase(
     runner: &dyn PhaseRunner,
     phase: PhaseKind,
     prompt: String,
     opts: &WorkflowOptions,
     skills_dir: Option<PathBuf>,
+    disable_default_skills: bool,
 ) -> Result<(), FlowError> {
     let (tx, rx) = mpsc::channel::<RunEvent>(64);
     let ui_task = spawn_console_renderer(rx);
@@ -390,6 +453,7 @@ async fn invoke_phase(
         prompt,
         repo_dir: opts.repo_dir.clone(),
         skills_dir,
+        disable_default_skills,
         timeout_sec: opts.timeout_sec,
     };
     let res = runner.run(req, tx).await;

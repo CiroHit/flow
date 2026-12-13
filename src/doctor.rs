@@ -105,7 +105,7 @@ pub async fn run_doctor(cfg: &ResolvedConfig) -> Result<(), FlowError> {
         detail: format!("{picot_health} -> {picot_det}"),
     });
 
-    println!("pi-flow doctor:");
+    println!("flow doctor:");
     for item in &items {
         let mark = if item.ok { "OK  " } else { "WARN" };
         println!("  [{mark}] {:<18} {}", item.name, item.detail);
