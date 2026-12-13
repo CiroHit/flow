@@ -122,7 +122,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
   - **Acceptance**: test con mock HTTP Sapiens + mock `ph` CLI verificano recupero troncato al budget e degradazione elegante su timeout/offline.
   - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test memory_test`
 
-- [ ] **T3.3 — Integrazione Cato & Git/Deploy Provider (`src/integrations/cato.rs`, `src/integrations/deploy.rs`)**
+- [x] **T3.3 — Integrazione Cato & Git/Deploy Provider (`src/integrations/cato.rs`, `src/integrations/deploy.rs`)**
   - **Scope**:
     - `cato.rs`: invoca `cato` check pre-`COMPLETE`; se docs obsolete, emette warning oppure blocca se `block_on_stale = true`.
     - `deploy.rs`: esegue in modo deterministico: (1) se dirty tree, lancia `verify.gate` (se rosso, abort) e committa via runner/template Conventional Commit; (2) `git push` passato da `HarrietPolicyGate`; (3) se `deploy.cmd` configurato, lo esegue passato da `HarrietPolicyGate`; (4) se `deploy.health_url` configurato, fa polling HTTP `200 OK` (con retry/timeout).

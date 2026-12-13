@@ -1,0 +1,146 @@
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use crate::config::ProjectConfig;
+use crate::error::FlowError;
+use crate::integrations::cato::{CatoGate, CatoStatus};
+use crate::policy::harriet::HarrietPolicyGate;
+
+pub fn run_verify_gate(repo_dir: &Path, gate_cmd: &str) -> Result<(), FlowError> {
+    let out = Command::new("bash")
+        .args(["-c", gate_cmd])
+        .current_dir(repo_dir)
+        .output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        return Err(FlowError::Integration(
+            "verify",
+            format!(
+                "gate '{gate_cmd}' failed (exit {}): {}{}",
+                out.status.code().unwrap_or(1),
+                stdout.trim(),
+                stderr.trim()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub fn run_git_push(
+    repo_dir: &Path,
+    remote: &str,
+    branch: &str,
+    policy: Option<&HarrietPolicyGate>,
+) -> Result<(), FlowError> {
+    let raw_cmd = format!("git push {remote} {branch}");
+    let effective = match policy {
+        Some(gate) => gate.enforce_bash(repo_dir, &raw_cmd)?,
+        None => raw_cmd,
+    };
+    let out = Command::new("bash")
+        .args(["-c", &effective])
+        .current_dir(repo_dir)
+        .output()?;
+    if !out.status.success() {
+        return Err(FlowError::Integration(
+            "git",
+            format!(
+                "push failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub fn run_deploy_cmd(
+    repo_dir: &Path,
+    deploy_cmd: &str,
+    policy: Option<&HarrietPolicyGate>,
+) -> Result<(), FlowError> {
+    let effective = match policy {
+        Some(gate) => gate.enforce_bash(repo_dir, deploy_cmd)?,
+        None => deploy_cmd.to_string(),
+    };
+    let out = Command::new("bash")
+        .args(["-c", &effective])
+        .current_dir(repo_dir)
+        .output()?;
+    if !out.status.success() {
+        return Err(FlowError::Integration(
+            "deploy",
+            format!(
+                "deploy failed (exit {}): {}",
+                out.status.code().unwrap_or(1),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn poll_health_url(
+    health_url: &str,
+    retries: usize,
+    delay_ms: u64,
+) -> Result<(), FlowError> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|e| FlowError::Integration("health", format!("client init: {e}")))?;
+
+    let mut last_err = String::new();
+    for attempt in 0..=retries {
+        match client.get(health_url).send().await {
+            Ok(resp) if resp.status().is_success() => return Ok(()),
+            Ok(resp) => {
+                last_err = format!("HTTP {}", resp.status().as_u16());
+            }
+            Err(e) => {
+                last_err = e.to_string();
+            }
+        }
+        if attempt < retries {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+    }
+
+    Err(FlowError::Integration(
+        "health",
+        format!("health check failed for {health_url}: {last_err}"),
+    ))
+}
+
+pub async fn execute_complete_pipeline(
+    repo_dir: &Path,
+    project: &ProjectConfig,
+    cato: &CatoGate,
+    policy: Option<&HarrietPolicyGate>,
+    push_enabled: bool,
+) -> Result<(), FlowError> {
+    if let CatoStatus::StaleWarn(msg) = cato.check_freshness(repo_dir)? {
+        eprintln!("Cato warning (stale docs): {msg}");
+    }
+
+    if let Some(gate) = &project.verify.gate {
+        run_verify_gate(repo_dir, gate)?;
+    }
+
+    if push_enabled {
+        let remote = project.git.remote.as_deref().unwrap_or("origin");
+        let branch = project.git.branch.as_deref().unwrap_or("main");
+        run_git_push(repo_dir, remote, branch, policy)?;
+    }
+
+    if let Some(cmd) = &project.deploy.cmd {
+        run_deploy_cmd(repo_dir, cmd, policy)?;
+    }
+
+    if let Some(url) = &project.deploy.health_url {
+        poll_health_url(url, 3, 200).await?;
+    }
+
+    Ok(())
+}

@@ -2,10 +2,11 @@
 
 ## Current State
 - **Plan**: `PLAN.md` (Fase 1–5, 17 micro-task: `T1.1` → `T5.2`)
-- **Next task**: `T3.3` (Integrazione Cato & Git/Deploy Provider)
+- **Next task**: `T4.1` (Persistenza SQLite `src/store/mod.rs`)
 - **Toolchain verificata**: Mac `rustc 1.99.0` / `cargo 1.99.0`; su `platone` Rust non ancora installato (`rustup` da installare o cross-build release).
 
 ## Session Log
+- **2026-12-13 (T3.3)**: Implementati `src/integrations/cato.rs` (`CatoGate` warn/block) e `src/integrations/deploy.rs` (`run_verify_gate`, `run_git_push`, `run_deploy_cmd` con `HarrietPolicyGate`, `poll_health_url`, `execute_complete_pipeline`), più `tests/deploy_cato_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (27/27). Fase 3 completata.
 - **2026-12-13 (T3.2)**: Implementato `src/integrations/memory.rs` (`MemoryClient` per `ph` CLI + Sapiens REST con budget char e degradazione graceful offline), integrato in `run_plan_phase` e `src/main.rs`, più `tests/memory_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (24/24).
 - **2026-12-13 (T3.1)**: Implementato `src/policy/harriet.rs` (`HarrietPolicyGate` enforce/observe, allow/deny/rewrite, fail-closed), integrato in `src/runners/tools.rs`, `src/runners/native.rs`, `src/engine/router.rs`, `src/doctor.rs`, più `tests/harriet_policy_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (23/23).
 - **2026-12-13 (T2.4)**: Implementati `src/engine/router.rs` (`PhaseRouter`), integrazione `ContextPacker` + `SkillSelector` in `src/engine/mod.rs` e `src/main.rs`, `PI_FLOW_CONFIG` env override in `src/config/mod.rs`, `tests/router_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (22/22). Fase 2 completata.
