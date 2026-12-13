@@ -1,0 +1,119 @@
+use std::fs;
+use std::path::Path;
+
+use crate::engine::plan::PlanTask;
+
+#[derive(Debug, Clone)]
+pub struct PackRequest<'a> {
+    pub base_prompt: &'a str,
+    pub repo_dir: &'a Path,
+    pub task: Option<&'a PlanTask>,
+    pub progress_tail_lines: usize,
+    pub max_prompt_tokens: usize,
+    pub max_files_per_step: usize,
+    pub extra_context: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackedContext {
+    pub prompt: String,
+    pub estimated_tokens: usize,
+    pub warnings: Vec<String>,
+}
+
+pub fn estimate_tokens(text: &str) -> usize {
+    let chars = text.chars().count();
+    if chars == 0 {
+        0
+    } else {
+        ((chars as f64) / 3.5).ceil() as usize
+    }
+}
+
+pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
+    let mut warnings = Vec::new();
+    let mut sections = Vec::new();
+    sections.push(req.base_prompt.trim_end().to_string());
+
+    if let Some(task) = req.task {
+        sections.push(format!("## Active Task\n{}", task.raw_line.trim()));
+        if task.files.len() > req.max_files_per_step {
+            warnings.push(format!(
+                "task references {} files, exceeding max_files_per_step ({})",
+                task.files.len(),
+                req.max_files_per_step
+            ));
+        }
+    }
+
+    let progress_path = req.repo_dir.join("PROGRESS.md");
+    if progress_path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&progress_path) {
+            let lines: Vec<&str> = raw.lines().collect();
+            let start = lines.len().saturating_sub(req.progress_tail_lines);
+            let tail = lines[start..].join("\n");
+            if !tail.trim().is_empty() {
+                sections.push(format!("## PROGRESS.md (recent)\n{tail}"));
+            }
+        }
+    }
+
+    if let Some(extra) = req.extra_context {
+        if !extra.trim().is_empty() {
+            sections.push(extra.trim().to_string());
+        }
+    }
+
+    let mut assembled = sections.join("\n\n");
+
+    if let Some(task) = req.task {
+        for rel in task.files.iter().take(req.max_files_per_step.max(1)) {
+            if rel.contains("..") || Path::new(rel).is_absolute() {
+                warnings.push(format!("skipped unsafe file path: {rel}"));
+                continue;
+            }
+            let full = req.repo_dir.join(rel);
+            if !full.is_file() {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(&full) else {
+                continue;
+            };
+            let current_tokens = estimate_tokens(&assembled);
+            if current_tokens >= req.max_prompt_tokens {
+                warnings.push(format!("token budget reached before packing {rel}"));
+                break;
+            }
+            let remaining_tokens = req.max_prompt_tokens.saturating_sub(current_tokens + 20);
+            let max_chars = (remaining_tokens as f64 * 3.5) as usize;
+            if max_chars < 80 {
+                warnings.push(format!("insufficient remaining budget for {rel}"));
+                break;
+            }
+            let slice = slice_to_char_budget(&content, max_chars);
+            assembled.push_str(&format!("\n\n## File: {rel}\n```\n{slice}\n```"));
+        }
+    }
+
+    let estimated_tokens = estimate_tokens(&assembled);
+    PackedContext {
+        prompt: assembled,
+        estimated_tokens,
+        warnings,
+    }
+}
+
+fn slice_to_char_budget(content: &str, max_chars: usize) -> String {
+    let total = content.chars().count();
+    if total <= max_chars {
+        return content.to_string();
+    }
+    let head_len = max_chars / 2;
+    let tail_len = max_chars.saturating_sub(head_len + 32);
+    let head: String = content.chars().take(head_len).collect();
+    let tail: String = content
+        .chars()
+        .skip(total.saturating_sub(tail_len))
+        .collect();
+    format!("{head}\n[... truncated for token budget ...]\n{tail}")
+}

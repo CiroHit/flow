@@ -2,10 +2,11 @@
 
 ## Current State
 - **Plan**: `PLAN.md` (Fase 1–5, 17 micro-task: `T1.1` → `T5.2`)
-- **Next task**: `T2.2` (Context Packer & Token Budget `src/context/packer.rs`)
+- **Next task**: `T2.3` (Native OpenAI-Compatible Runner `src/runners/native.rs`)
 - **Toolchain verificata**: Mac `rustc 1.99.0` / `cargo 1.99.0`; su `platone` Rust non ancora installato (`rustup` da installare o cross-build release).
 
 ## Session Log
+- **2026-12-13 (T2.2)**: Implementato `src/context/packer.rs` (stima token conservativa, preservazione `PLAN.md` task + `PROGRESS.md` tail, file slicing su budget, warning `max_files_per_step`) + `tests/packer_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (18/18).
 - **2026-12-13 (T2.1)**: Implementati `src/context/skills.rs` (scan frontmatter YAML, ranking + `pinned_skills`, staging symlink in `TempDir`) e supporto `--no-skills --skill <dir>` in `PiDevAdapter`, più `tests/skills_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (17/17).
 - **2026-12-13 (T1.6)**: Aggiunto `tests/cli_e2e_test.rs` (parità CLI v1: `--help`, `init`, `config show`, `--plan-only`, `loop`/`LOOP --dry-run`, `loop`, `complete`). Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (16/16) e `cargo build --release`. Fase 1 completata.
 - **2026-12-13 (T1.5)**: Implementati `src/integrations/picot.rs` (HTML5 self-contained, multipart `/api/import`, verifica SHA-256 byte-per-byte), `src/doctor.rs` (`pi-flow doctor`), collegamento `--picot` / `pi-flow picot` in `src/main.rs` e `tests/picot_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (15/15).

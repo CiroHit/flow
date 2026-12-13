@@ -88,7 +88,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
   - **Acceptance**: su una directory mock con 30 skill, il selector seleziona esattamente `pinned_skills` + top-K pertinenti (<= 3) e la `TempDir` contiene solo quei symlink.
   - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test skills_test`
 
-- [ ] **T2.2 — Context Packer & Token Budget (`src/context/packer.rs`)**
+- [x] **T2.2 — Context Packer & Token Budget (`src/context/packer.rs`)**
   - **Scope**: stima deterministica dei token (`chars / 3.5` conservativa), estrazione file citati nel task corrente (`Files: ...`), troncamento controllato per singolo file con header/footer line-range se il bundle supera `max_prompt_tokens`, blocco/warning esplicito se il task viola `max_files_per_step`.
   - **Files**: `src/context/packer.rs`, `src/context/mod.rs`, `tests/packer_test.rs`
   - **Acceptance**: test con file grandi verifica che il prompt assemblato non superi mai `max_prompt_tokens` e preservi sempre `PLAN.md` task corrente + `PROGRESS.md` tail.
