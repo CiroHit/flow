@@ -3,8 +3,10 @@ use std::env;
 use clap::{Parser, Subcommand};
 
 use pi_flow::config::{default_global_config_path, init_project_config, load_resolved_config};
+use pi_flow::doctor::run_doctor;
 use pi_flow::engine::{run_workflow, WorkflowMode, WorkflowOptions};
 use pi_flow::error::{ExitCode, FlowError};
+use pi_flow::integrations::picot::publish_plan_to_picot;
 use pi_flow::runners::pidev::PiDevAdapter;
 
 #[derive(Debug, Parser)]
@@ -126,8 +128,27 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             println!("{out}");
             Ok(())
         }
-        Some(Commands::Doctor) => Err(FlowError::Usage("not implemented yet (T1.5)".into())),
-        Some(Commands::Picot) => Err(FlowError::Usage("not implemented yet (T1.5)".into())),
+        Some(Commands::Doctor) => {
+            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            run_doctor(&resolved).await
+        }
+        Some(Commands::Picot) => {
+            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            let res = publish_plan_to_picot(
+                &cwd,
+                &resolved.global.integrations.picot.url,
+                &resolved.project_name,
+            )
+            .await?;
+            println!("PicoT Plan URL: {}", res.document_url);
+            println!(
+                "Tags: {} ({}, sha256={} verified)",
+                res.tags,
+                res.status,
+                &res.sha256[..12.min(res.sha256.len())]
+            );
+            Ok(())
+        }
         Some(Commands::Loop {
             max_steps,
             complete,
@@ -151,7 +172,9 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 timeout_sec: 300,
             };
             let runner = PiDevAdapter::default();
-            run_workflow(opts, &runner, |_| Ok(())).await.map(|_| ())
+            run_workflow(opts, &runner, |_| Box::pin(async { Ok(()) }))
+                .await
+                .map(|_| ())
         }
         Some(Commands::Complete { .. }) => {
             let opts = WorkflowOptions {
@@ -166,7 +189,9 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 timeout_sec: 300,
             };
             let runner = PiDevAdapter::default();
-            run_workflow(opts, &runner, |_| Ok(())).await.map(|_| ())
+            run_workflow(opts, &runner, |_| Box::pin(async { Ok(()) }))
+                .await
+                .map(|_| ())
         }
         None => {
             if cli.args.is_empty() && !cli.resume && !cli.dry_run {
@@ -176,10 +201,23 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 return Ok(());
             }
             let first_lower = cli.args.first().map(|s| s.to_lowercase());
-            if first_lower.as_deref() == Some("picot") && cli.args.len() == 1 {
-                return Err(FlowError::Usage("not implemented yet (T1.5)".into()));
-            }
             let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            if first_lower.as_deref() == Some("picot") && cli.args.len() == 1 {
+                let res = publish_plan_to_picot(
+                    &cwd,
+                    &resolved.global.integrations.picot.url,
+                    &resolved.project_name,
+                )
+                .await?;
+                println!("PicoT Plan URL: {}", res.document_url);
+                println!(
+                    "Tags: {} ({}, sha256={} verified)",
+                    res.tags,
+                    res.status,
+                    &res.sha256[..12.min(res.sha256.len())]
+                );
+                return Ok(());
+            }
 
             let (mode, goal, max_steps) = if first_lower.as_deref() == Some("complete") {
                 (WorkflowMode::CompleteOnly, None, 1)
@@ -223,8 +261,26 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 repo_dir: cwd,
                 timeout_sec: 300,
             };
+            let picot_url = resolved.global.integrations.picot.url.clone();
+            let proj_name = resolved.project_name.clone();
             let runner = PiDevAdapter::default();
-            run_workflow(opts, &runner, |_| Ok(())).await.map(|_| ())
+            run_workflow(opts, &runner, move |dir| {
+                let url = picot_url.clone();
+                let proj = proj_name.clone();
+                Box::pin(async move {
+                    let res = publish_plan_to_picot(dir, &url, &proj).await?;
+                    println!("PicoT Plan URL: {}", res.document_url);
+                    println!(
+                        "Tags: {} ({}, sha256={} verified)",
+                        res.tags,
+                        res.status,
+                        &res.sha256[..12.min(res.sha256.len())]
+                    );
+                    Ok(())
+                })
+            })
+            .await
+            .map(|_| ())
         }
     }
 }

@@ -1,7 +1,9 @@
 pub mod plan;
 
+use std::future::Future;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 
 use tokio::sync::mpsc;
 
@@ -40,13 +42,15 @@ pub enum WorkflowOutcome {
     CompletedWithDeploy { steps_run: usize },
 }
 
+pub type PicotFuture<'a> = Pin<Box<dyn Future<Output = Result<(), FlowError>> + Send + 'a>>;
+
 pub async fn run_workflow<F>(
     opts: WorkflowOptions,
     runner: &dyn PhaseRunner,
     on_picot: F,
 ) -> Result<WorkflowOutcome, FlowError>
 where
-    F: Fn(&PathBuf) -> Result<(), FlowError>,
+    F: for<'a> Fn(&'a Path) -> PicotFuture<'a>,
 {
     let plan_path = opts.repo_dir.join("PLAN.md");
 
@@ -106,7 +110,7 @@ where
         println!();
 
         if opts.publish_picot {
-            on_picot(&opts.repo_dir)?;
+            on_picot(&opts.repo_dir).await?;
             println!();
         }
 

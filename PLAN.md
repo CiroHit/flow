@@ -64,7 +64,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
   - **Acceptance**: test con `MockRunner` coprono: (a) ciclo completo 3 step → 0 residui + handoff, (b) stall guard al passo 2 → handoff + exit 1, (c) `--max-steps 2` su 4 task → pausa pulita + handoff, (d) `--plan-only` e `--dry-run` non invocano `STEP`.
   - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test engine_test`
 
-- [ ] **T1.5 — PicoT Publisher Nativo Rust & `pi-flow doctor`**
+- [x] **T1.5 — PicoT Publisher Nativo Rust & `pi-flow doctor`**
   - **Scope**:
     - `src/integrations/picot.rs`: genera HTML5 self-contained PicoT-safe (zero `<script>`, CSS inline, `<title>`, `<meta name="description">`) da `PLAN.md` + `PROGRESS.md` + git branch/project; carica via multipart `POST /api/import` con tag `<project>, da leggere, plan`; scarica `/api/version/<versionId>` e verifica **SHA-256 byte-per-byte** (fail esplicito in caso di mismatch).
     - Collegare `--picot` (dopo `/plan`, prima di `--plan-only` e pausa Invio) e `pi-flow picot` standalone.

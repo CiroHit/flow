@@ -86,7 +86,7 @@ async fn full_cycle_completes_all_steps_and_runs_handoff() {
         timeout_sec: 10,
     };
 
-    let outcome = run_workflow(opts, &runner, |_| Ok(()))
+    let outcome = run_workflow(opts, &runner, |_| Box::pin(async { Ok(()) }))
         .await
         .expect("workflow should complete");
 
@@ -130,7 +130,7 @@ async fn stall_guard_triggers_handoff_and_returns_stalled() {
         timeout_sec: 10,
     };
 
-    let err = run_workflow(opts, &runner, |_| Ok(()))
+    let err = run_workflow(opts, &runner, |_| Box::pin(async { Ok(()) }))
         .await
         .expect_err("should stall");
     assert!(matches!(err, FlowError::Stalled));
@@ -161,7 +161,7 @@ async fn max_steps_pauses_cleanly_with_remaining_tasks_and_handoff() {
         timeout_sec: 10,
     };
 
-    let outcome = run_workflow(opts, &runner, |_| Ok(()))
+    let outcome = run_workflow(opts, &runner, |_| Box::pin(async { Ok(()) }))
         .await
         .expect("should pause cleanly");
     assert_eq!(
@@ -193,7 +193,7 @@ async fn plan_only_and_dry_run_never_invoke_step() {
         repo_dir: dir.path().to_path_buf(),
         timeout_sec: 10,
     };
-    let res1 = run_workflow(plan_only_opts, &runner, |_| Ok(()))
+    let res1 = run_workflow(plan_only_opts, &runner, |_| Box::pin(async { Ok(()) }))
         .await
         .expect("plan only");
     assert_eq!(res1, WorkflowOutcome::PlanOnly { remaining: 3 });
@@ -210,7 +210,7 @@ async fn plan_only_and_dry_run_never_invoke_step() {
         repo_dir: dir.path().to_path_buf(),
         timeout_sec: 10,
     };
-    let res2 = run_workflow(dry_opts, &runner, |_| Ok(()))
+    let res2 = run_workflow(dry_opts, &runner, |_| Box::pin(async { Ok(()) }))
         .await
         .expect("dry run");
     assert_eq!(res2, WorkflowOutcome::DryRun { remaining: 3 });
