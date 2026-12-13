@@ -21,6 +21,12 @@ pi-flow "Analizza e sistema la sezione musica di sunflower"
 # Plan only (creates PLAN.md + PROGRESS.md without running steps)
 pi-flow "Obiettivo" --plan-only
 
+# Plan + publish PLAN.md to PicoT (http://platone:3030)
+pi-flow "Obiettivo" --plan-only --picot
+
+# Publish current PLAN.md (+ PROGRESS.md) to PicoT anytime
+pi-flow picot
+
 # Resume existing PLAN.md (skips /plan, runs remaining steps + /handoff)
 pi-flow loop
 pi-flow loop 4            # max 4 steps

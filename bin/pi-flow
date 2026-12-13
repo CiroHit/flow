@@ -8,7 +8,11 @@ PLAN_ONLY=0
 AUTO_YES=0
 COMPLETE_ONLY=0
 RUN_COMPLETE=0
+PUBLISH_PICOT=0
+PICOT_ONLY=0
 GOAL_PARTS=()
+
+SCRIPT_DIR="$(node -e 'const fs=require("fs"),p=require("path");console.log(p.dirname(fs.realpathSync(process.argv[1])))' "${BASH_SOURCE[0]}")"
 
 usage() {
   cat <<'USAGE'
@@ -16,12 +20,14 @@ Usage:
   pi-flow "<goal>" [options]      Plan -> Step Loop -> Handoff (full workflow)
   pi-flow loop [N] [options]      Step Loop -> Handoff on existing PLAN.md
   pi-flow complete                Verify/commit (if needed), push, and deploy
+  pi-flow picot                   Publish current PLAN.md (+ PROGRESS.md) to PicoT
   pi-flow --resume [options]      Alias for 'loop'
 
 Options:
   --yes, -y            Skip confirmation pause after /plan
   --resume             Skip /plan and resume existing PLAN.md
   --plan-only          Run only /plan and stop
+  --picot              Publish generated PLAN.md as HTML to PicoT after /plan
   --complete           Also run /complete (push + deploy) after handoff
   --max-steps <N>      Max micro-tasks per run (default: 10)
   --dry-run            Show remaining tasks in PLAN.md without running pi
@@ -41,6 +47,10 @@ while [ $# -gt 0 ]; do
       ;;
     --plan-only)
       PLAN_ONLY=1
+      shift
+      ;;
+    --picot)
+      PUBLISH_PICOT=1
       shift
       ;;
     --complete)
@@ -65,11 +75,13 @@ while [ $# -gt 0 ]; do
       exit 0
       ;;
     *)
-      if [ "$RESUME" -eq 0 ] && [ "$COMPLETE_ONLY" -eq 0 ] && [ "${#GOAL_PARTS[@]}" -eq 0 ] && [[ "$1" == [lL][oO][oO][pP] || "$1" == [rR][eE][sS][uU][mM][eE] ]]; then
+      if [ "$RESUME" -eq 0 ] && [ "$COMPLETE_ONLY" -eq 0 ] && [ "$PICOT_ONLY" -eq 0 ] && [ "${#GOAL_PARTS[@]}" -eq 0 ] && [[ "$1" == [lL][oO][oO][pP] || "$1" == [rR][eE][sS][uU][mM][eE] ]]; then
         RESUME=1
-      elif [ "$RESUME" -eq 0 ] && [ "$COMPLETE_ONLY" -eq 0 ] && [ "${#GOAL_PARTS[@]}" -eq 0 ] && [[ "$1" == [cC][oO][mM][pP][lL][eE][tT][eE] ]]; then
+      elif [ "$RESUME" -eq 0 ] && [ "$COMPLETE_ONLY" -eq 0 ] && [ "$PICOT_ONLY" -eq 0 ] && [ "${#GOAL_PARTS[@]}" -eq 0 ] && [[ "$1" == [cC][oO][mM][pP][lL][eE][tT][eE] ]]; then
         COMPLETE_ONLY=1
         RUN_COMPLETE=1
+      elif [ "$RESUME" -eq 0 ] && [ "$COMPLETE_ONLY" -eq 0 ] && [ "$PICOT_ONLY" -eq 0 ] && [ "${#GOAL_PARTS[@]}" -eq 0 ] && [[ "$1" == [pP][iI][cC][oO][tT] ]]; then
+        PICOT_ONLY=1
       elif [[ "$1" =~ ^[0-9]+$ ]] && [ "$RESUME" -eq 1 ] && [ "${#GOAL_PARTS[@]}" -eq 0 ]; then
         MAX_STEPS="$1"
       else
@@ -217,6 +229,21 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
+publish_picot() {
+  local helper="${SCRIPT_DIR}/plan-to-picot.mjs"
+  if [ ! -f "$helper" ]; then
+    echo "Error: PicoT publisher helper missing: $helper" >&2
+    exit 1
+  fi
+  echo "--- Publishing $PLAN_FILE to PicoT ---"
+  node "$helper"
+}
+
+if [ "$PICOT_ONLY" -eq 1 ]; then
+  publish_picot
+  exit 0
+fi
+
 if [ "$COMPLETE_ONLY" -eq 1 ]; then
   echo "=== COMPLETE (commit + push + deploy) ==="
   COMPLETE_PROMPT=$(cat "$COMPLETE_PROMPT_FILE")
@@ -248,6 +275,11 @@ if [ "$RESUME" -eq 0 ]; then
     echo "--- Generated $PLAN_FILE ($(count_remaining) tasks) ---"
     grep -E '^[[:space:]]*-[[:space:]]+\[ \]' "$PLAN_FILE" || true
     echo ""
+
+    if [ "$PUBLISH_PICOT" -eq 1 ]; then
+      publish_picot
+      echo ""
+    fi
 
     if [ "$PLAN_ONLY" -eq 1 ]; then
       echo "Plan-only mode: stopping after /plan."

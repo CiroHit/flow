@@ -11,6 +11,7 @@ mkdir -p "$PI_BIN_DIR" "$PI_PROMPTS_DIR" "$LOCAL_BIN_DIR"
 
 ln -sf "${REPO_DIR}/bin/pi-flow" "${PI_BIN_DIR}/pi-flow"
 ln -sf "${REPO_DIR}/bin/pi-loop" "${PI_BIN_DIR}/pi-loop"
+ln -sf "${REPO_DIR}/bin/plan-to-picot.mjs" "${PI_BIN_DIR}/plan-to-picot.mjs"
 ln -sf "${PI_BIN_DIR}/pi-flow" "${LOCAL_BIN_DIR}/pi-flow"
 ln -sf "${PI_BIN_DIR}/pi-loop" "${LOCAL_BIN_DIR}/pi-loop"
 

@@ -32,6 +32,7 @@ cd pi-flow && git pull && ./install.sh
 1. **`[1/3] PLAN`** (`prompts/plan.md`)
    - Analizza il repository in **sola lettura** (nessuna modifica al codice).
    - Genera `PLAN.md` (obiettivo, vincoli, micro-task `- [ ] T1..Tn` da 1–3 file con comando `Verify` reale) e `PROGRESS.md` (`Next task: T1`).
+   - Con **`--picot`** (opzionale), converte immediatamente `PLAN.md` + `PROGRESS.md` in HTML5 self-contained e lo carica su PicoT (`http://platone:3030`) con tag `<progetto>, da leggere, plan`.
    - Di default si ferma su `Press Enter to start step loop (or Ctrl+C to abort)...` per consentire la revisione del piano (saltabile con `--yes`).
 2. **`[2/3] STEP LOOP`** (`prompts/step.md`)
    - Esegue una sessione fresca `pi -p` per ciascun task `- [ ]` in `PLAN.md` fino al completamento o al raggiungimento di `--max-steps` (default `10`).
@@ -57,6 +58,8 @@ Tutte le chiamate usano `pi -p --mode json < /dev/null` filtrato in tempo reale:
 | `pi-flow "<obiettivo>"` | Ciclo completo `PLAN → STEP LOOP → HANDOFF` (con pausa dopo `/plan`) |
 | `pi-flow "<obiettivo>" --yes` (`-y`) | Ciclo completo automatico senza pausa di conferma dopo `/plan` |
 | `pi-flow "<obiettivo>" --plan-only` | Genera solo `PLAN.md` e `PROGRESS.md` e si ferma |
+| `pi-flow picot` | Pubblica su PicoT il `PLAN.md` (+ `PROGRESS.md`) corrente del repository |
+| `--picot` | Combinabile con `pi-flow "<obiettivo>"` (con o senza `--plan-only`) per pubblicare il piano su PicoT subito dopo `/plan` |
 | `pi-flow loop [N]` | Salta `/plan`, riprende `PLAN.md` esistente (max `N` step opzionale) + `HANDOFF` |
 | `pi-flow LOOP` / `pi-flow resume` / `--resume` / `pi-loop` | Alias equivalenti a `pi-flow loop` |
 | `pi-flow complete` | Esegue solo la fase `COMPLETE` (verifica/commit se serve, `git push`, deploy) |
@@ -67,31 +70,46 @@ Tutte le chiamate usano `pi -p --mode json < /dev/null` filtrato in tempo reale:
 
 ---
 
-## 4. Scenari d'uso pratici
+## 4. Esempi pratici per ogni comando
 
-### Scenario A — Fare prima il piano, controllarlo, poi eseguire
 ```bash
 cd /srv/data/Projects/github/gi4nks/sunflower
 
-# 1. Genera solo il piano
-pi-flow "Analizza la sezione Ricette, allinea permessi/validazione/UX a Libri e aggiungi test" --plan-only
+# 1) Ciclo completo con pausa di revisione dopo /plan
+pi-flow "Analizza e sistema la sezione Ricette"
 
-# 2. Controlla PLAN.md (e modificalo se vuoi)
-cat PLAN.md
+# 2) Solo generazione del piano (nessun codice modificato)
+pi-flow "Analizza la sezione Ricette" --plan-only
 
-# 3. Avvia il loop sui task rimasti
+# 3) Piano + pubblicazione immediata su PicoT (coda 'da leggere')
+pi-flow "Analizza la sezione Ricette" --plan-only --picot
+
+# 4) Piano su PicoT + pausa prima di avviare il loop
+pi-flow "Analizza la sezione Ricette" --picot
+
+# 5) Pubblicare su PicoT un PLAN.md già esistente in qualsiasi momento
+pi-flow picot
+
+# 6) Riprendere un PLAN.md esistente (esegue step rimanenti + handoff)
 pi-flow loop
 
-# 4. Push e deploy finale
+# 7) Riprendere limitando a massimo 3 step in questa sessione
+pi-flow loop 3
+
+# 8) Verificare cosa resta da fare senza chiamare il modello
+pi-flow loop --dry-run
+
+# 9) Ciclo completamente automatico senza pause (Plan -> Loop -> Handoff)
+pi-flow "Fix validazione form profilo" --yes
+
+# 10) Ciclo completo automatico + push e deploy finale
+pi-flow "Fix validazione form profilo" --yes --complete
+
+# 11) Solo chiusura finale (verifica/commit se serve, git push, deploy)
 pi-flow complete
 ```
 
-### Scenario B — Tutto automatico end-to-end
-```bash
-pi-flow "Fix validazione form profilo" --yes --complete
-```
-
-### Scenario C — Uso interattivo dentro `pi`
+### Uso interattivo dentro `pi`
 Aprendo `pi` nella cartella del progetto sono disponibili gli stessi prompt come comandi slash:
 - `/plan <obiettivo>` — genera/aggiorna `PLAN.md` e `PROGRESS.md`
 - `/step` — esegue il prossimo micro-task `- [ ]`
