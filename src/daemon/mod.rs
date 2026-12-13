@@ -1,4 +1,5 @@
 pub mod client;
+pub mod ui;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -100,6 +101,7 @@ impl DaemonState {
 
 pub fn build_router(state: DaemonState) -> Router {
     Router::new()
+        .route("/", get(ui::dashboard_handler))
         .route("/health", get(health_handler))
         .route("/runs", post(create_run_handler).get(list_runs_handler))
         .route("/runs/{id}", get(get_run_handler))

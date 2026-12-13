@@ -2,10 +2,11 @@
 
 ## Current State
 - **Plan**: `PLAN.md` (Fase 1–5, 17 micro-task: `T1.1` → `T5.2`)
-- **Next task**: `T5.1` (Dashboard Leggera Web UI `src/daemon/ui.rs`)
+- **Next task**: `T5.2` (Documentazione Finale, Packaging & Smoke Test Reale)
 - **Toolchain verificata**: Mac `rustc 1.99.0` / `cargo 1.99.0`; su `platone` Rust non ancora installato (`rustup` da installare o cross-build release).
 
 ## Session Log
+- **2026-12-13 (T5.1)**: Implementato `src/daemon/ui.rs` (dashboard HTML/CSS/JS servita su `GET /` con `EventSource` SSE, Approve/Cancel, link artifact PicoT), collegato in `src/daemon/mod.rs`, più `tests/ui_route_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (31/31).
 - **2026-12-13 (T4.3)**: Implementati `src/runners/cli.rs` (`GenericCliAdapter` con preset `opencode`, `codex`, `lens`), routing in `src/engine/router.rs`, service files `deploy/pi-flowd.service` e `deploy/com.gi4nks.pi-flowd.plist`, più `tests/cli_adapter_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (30/30). Fase 4 completata.
 - **2026-12-13 (T4.2)**: Implementati `src/daemon/mod.rs` (`axum` HTTP/SSE con `waiting_approval`, `approve`, `cancel`, replay backlog + stream live) e `src/daemon/client.rs`, collegati `daemon start|status`, `status`, `attach`, `approve`, `cancel` in `src/main.rs`, più `tests/daemon_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (29/29).
 - **2026-12-13 (T4.1)**: Implementati `src/store/schema.sql` e `src/store/mod.rs` (`RunStore` SQLite WAL con tabelle `runs`, `phases`, `events`, `artifacts`, paginazione `list_events_since`, `mark_running_interrupted`), più `tests/store_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (28/28).

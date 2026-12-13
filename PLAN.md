@@ -160,7 +160,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
 
 ## Fase 5 — Web UI Opzionale & Release
 
-- [ ] **T5.1 — Dashboard Leggera Web UI (`src/daemon/ui.rs`)**
+- [x] **T5.1 — Dashboard Leggera Web UI (`src/daemon/ui.rs`)**
   - **Scope**: singola pagina HTML/CSS/JS minima embedded nel binario, servita su `GET /` dal daemon `axum`: lista run con stato/progetto, pannello log live collegato a `EventSource('/runs/:id/events')`, bottoni **Approve** e **Cancel**, link diretti agli artifact PicoT. Nessun bundler Node richiesto.
   - **Files**: `src/daemon/ui.rs`, `src/daemon/mod.rs`, `tests/ui_route_test.rs`
   - **Acceptance**: `GET /` risponde `200 OK` `text/html`, contiene i controlli di approvazione/cancellazione e si connette agli endpoint API testati in T4.2.
