@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use crate::config::ResolvedConfig;
 use crate::error::FlowError;
+use crate::ui::color;
 
 #[derive(Debug, Clone)]
 pub struct CheckItem {
@@ -105,10 +106,14 @@ pub async fn run_doctor(cfg: &ResolvedConfig) -> Result<(), FlowError> {
         detail: format!("{picot_health} -> {picot_det}"),
     });
 
-    println!("flow doctor:");
+    println!("{}", color::banner("flow doctor:"));
     for item in &items {
-        let mark = if item.ok { "OK  " } else { "WARN" };
-        println!("  [{mark}] {:<18} {}", item.name, item.detail);
+        let mark = if item.ok {
+            color::ok("[OK  ]")
+        } else {
+            color::warn("[WARN]")
+        };
+        println!("  {mark} {:<18} {}", item.name, item.detail);
     }
 
     if !pi_ok {

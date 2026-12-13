@@ -330,13 +330,37 @@ pub fn render_ui(f: &mut Frame<'_>, state: &TuiState) {
         (state.log_scroll + 1).min(total_logs)
     };
     let start = end.saturating_sub(inner_height.max(1));
-    let log_text = state.logs[start..end].join("\n");
+    let log_lines: Vec<Line> = state.logs[start..end]
+        .iter()
+        .map(|l| {
+            let style = if l.starts_with("===") {
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else if l.starts_with('✓') {
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD)
+            } else if l.starts_with('✗') || l.starts_with("[error]") || l.starts_with("  !") {
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+            } else if l.starts_with("> [") {
+                Style::default().fg(Color::Cyan)
+            } else if l.starts_with("[thinking") {
+                Style::default().fg(Color::DarkGray)
+            } else if l.starts_with("-> ") || l.starts_with("Cato warn") {
+                Style::default().fg(Color::Yellow)
+            } else {
+                Style::default()
+            };
+            Line::from(Span::styled(l.as_str(), style))
+        })
+        .collect();
     let visual_lines: usize = state.logs[start..end]
         .iter()
         .map(|l| l.chars().count().max(1).div_ceil(inner_width as usize))
         .sum();
     let scroll_y = visual_lines.saturating_sub(inner_height) as u16;
-    let logs = Paragraph::new(log_text)
+    let logs = Paragraph::new(log_lines)
         .wrap(Wrap { trim: false })
         .scroll((scroll_y, 0))
         .block(Block::default().borders(Borders::ALL).title("Live Output"));

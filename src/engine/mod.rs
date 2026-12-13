@@ -21,6 +21,7 @@ use crate::integrations::memory::MemoryClient;
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::prompts;
 use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent};
+use crate::ui::color;
 use crate::ui::console::spawn_console_renderer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,7 +198,7 @@ where
     let goal = opts.goal.as_deref().ok_or_else(|| {
         FlowError::Usage("provide a goal or use 'loop' with an existing PLAN.md".into())
     })?;
-    println!("=== [1/3] PLAN ===");
+    println!("{}", color::banner("=== [1/3] PLAN ==="));
     let template = prompts::load_prompt("plan")?;
     let mut prompt = template.replace("$@", goal);
     if let Some(mem) = &ctx_opts.memory_client {
@@ -278,17 +279,26 @@ async fn run_loop_and_handoff(
     let mut stalled = false;
     let mut steps_run = 0;
 
-    println!("=== [2/3] STEP LOOP (max {}) ===", opts.max_steps);
+    println!(
+        "{}",
+        color::banner(&format!("=== [2/3] STEP LOOP (max {}) ===", opts.max_steps))
+    );
     for i in 1..=opts.max_steps {
         let doc = PlanDocument::from_file(plan_path)?;
         let before = doc.count_remaining();
         if before == 0 {
             break;
         }
-        println!("--- Step {i}/{} (remaining: {before}) ---", opts.max_steps);
+        println!(
+            "{}",
+            color::step(&format!(
+                "--- Step {i}/{} (remaining: {before}) ---",
+                opts.max_steps
+            ))
+        );
         let next = doc.next_task();
         if let Some(t) = next {
-            println!("Next: {}", t.raw_line.trim());
+            println!("{} {}", color::step("Next:"), t.raw_line.trim());
         }
 
         let packed = pack_context(&PackRequest {
@@ -322,14 +332,17 @@ async fn run_loop_and_handoff(
         let after = PlanDocument::from_file(plan_path)?.count_remaining();
         if after >= before {
             eprintln!(
-                "Warning: task count did not decrease (before={before}, after={after}). Triggering handoff."
+                "{}",
+                color::warn(&format!(
+                    "Warning: task count did not decrease (before={before}, after={after}). Triggering handoff."
+                ))
             );
             stalled = true;
             break;
         }
     }
 
-    println!("=== [3/3] HANDOFF ===");
+    println!("{}", color::banner("=== [3/3] HANDOFF ==="));
     invoke_phase(
         handoff_runner,
         PhaseKind::Handoff,
@@ -346,15 +359,21 @@ async fn run_loop_and_handoff(
 
     let final_remaining = PlanDocument::from_file(plan_path)?.count_remaining();
     if final_remaining == 0 {
-        println!("Done: all tasks completed and handoff recorded in PROGRESS.md.");
+        println!(
+            "{}",
+            color::ok("Done: all tasks completed and handoff recorded in PROGRESS.md.")
+        );
         if opts.run_complete {
             run_complete_phase(opts, ctx_opts, complete_runner).await?;
             return Ok(WorkflowOutcome::CompletedWithDeploy { steps_run });
         }
     } else {
         println!(
-            "Paused after {} step(s) (remaining: {final_remaining}). Resume with: flow loop",
-            opts.max_steps
+            "{}",
+            color::warn(&format!(
+                "Paused after {} step(s) (remaining: {final_remaining}). Resume with: flow loop",
+                opts.max_steps
+            ))
         );
     }
 
@@ -369,10 +388,16 @@ async fn run_complete_phase(
     ctx_opts: &ContextOptions,
     complete_runner: &dyn PhaseRunner,
 ) -> Result<(), FlowError> {
-    println!("=== COMPLETE (verify + push + deploy) ===");
+    println!(
+        "{}",
+        color::banner("=== COMPLETE (verify + push + deploy) ===")
+    );
     if let Some(cato) = &ctx_opts.cato_gate {
         if let CatoStatus::StaleWarn(msg) = cato.check_freshness(&opts.repo_dir)? {
-            eprintln!("Cato warning (stale docs): {msg}");
+            eprintln!(
+                "{}",
+                color::warn(&format!("Cato warning (stale docs): {msg}"))
+            );
         }
     }
 

@@ -4,6 +4,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::runners::RunEvent;
+use crate::ui::color;
 
 pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -28,14 +29,14 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()
                             println!();
                             in_text = false;
                         }
-                        print!("[thinking");
+                        print!("{}", color::dim("[thinking"));
                         let _ = io::stdout().flush();
                         in_thinking = true;
                         think_count = 0;
                     }
                     think_count += 1;
                     if think_count.is_multiple_of(25) {
-                        print!(".");
+                        print!("{}", color::dim("."));
                         let _ = io::stdout().flush();
                     }
                 }
@@ -52,19 +53,19 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()
                         in_text = false;
                     }
                     match hint {
-                        Some(h) => println!("> [{tool}] ({h})"),
-                        None => println!("> [{tool}]"),
+                        Some(h) => println!("{}", color::tool(&format!("> [{tool}] ({h})"))),
+                        None => println!("{}", color::tool(&format!("> [{tool}]"))),
                     }
                 }
                 RunEvent::ToolEnd { tool, is_error } => {
                     if is_error {
                         end_thinking(&mut in_thinking, &mut think_count);
-                        eprintln!("  ! [{tool}] error");
+                        eprintln!("{}", color::err(&format!("  ! [{tool}] error")));
                     }
                 }
                 RunEvent::Error(msg) => {
                     end_thinking(&mut in_thinking, &mut think_count);
-                    eprintln!("\n[error] {msg}");
+                    eprintln!("\n{}", color::err(&format!("[error] {msg}")));
                 }
                 RunEvent::Info(line) => {
                     end_thinking(&mut in_thinking, &mut think_count);

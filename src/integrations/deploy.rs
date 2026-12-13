@@ -6,6 +6,7 @@ use crate::config::ProjectConfig;
 use crate::error::FlowError;
 use crate::integrations::cato::{CatoGate, CatoStatus};
 use crate::policy::harriet::HarrietPolicyGate;
+use crate::ui::color;
 
 pub fn run_verify_gate(repo_dir: &Path, gate_cmd: &str) -> Result<(), FlowError> {
     let out = Command::new("bash")
@@ -125,29 +126,32 @@ pub async fn execute_complete_pipeline(
     }
 
     if let Some(gate) = &project.verify.gate {
-        println!("> [verify] {gate}");
+        println!("{}", color::tool(&format!("> [verify] {gate}")));
         run_verify_gate(repo_dir, gate)?;
-        println!("✓ verify gate OK");
+        println!("{}", color::ok("✓ verify gate OK"));
     }
 
     if push_enabled {
         let remote = project.git.remote.as_deref().unwrap_or("origin");
         let branch = project.git.branch.as_deref().unwrap_or("main");
-        println!("> [git push] {remote} {branch}");
+        println!(
+            "{}",
+            color::tool(&format!("> [git push] {remote} {branch}"))
+        );
         run_git_push(repo_dir, remote, branch, policy)?;
-        println!("✓ git push OK");
+        println!("{}", color::ok("✓ git push OK"));
     }
 
     if let Some(cmd) = &project.deploy.cmd {
-        println!("> [deploy] {cmd}");
+        println!("{}", color::tool(&format!("> [deploy] {cmd}")));
         run_deploy_cmd(repo_dir, cmd, policy)?;
-        println!("✓ deploy OK");
+        println!("{}", color::ok("✓ deploy OK"));
     }
 
     if let Some(url) = &project.deploy.health_url {
-        println!("> [health] {url}");
+        println!("{}", color::tool(&format!("> [health] {url}")));
         poll_health_url(url, 3, 200).await?;
-        println!("✓ health OK");
+        println!("{}", color::ok("✓ health OK"));
     }
 
     Ok(())
