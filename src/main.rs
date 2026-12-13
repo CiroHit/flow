@@ -3,8 +3,9 @@ use std::env;
 use clap::{Parser, Subcommand};
 
 use pi_flow::config::{default_global_config_path, init_project_config, load_resolved_config};
+use pi_flow::engine::{run_workflow, WorkflowMode, WorkflowOptions};
 use pi_flow::error::{ExitCode, FlowError};
-use pi_flow::prompts;
+use pi_flow::runners::pidev::PiDevAdapter;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -127,15 +128,103 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
         }
         Some(Commands::Doctor) => Err(FlowError::Usage("not implemented yet (T1.5)".into())),
         Some(Commands::Picot) => Err(FlowError::Usage("not implemented yet (T1.5)".into())),
-        Some(Commands::Loop { .. }) | Some(Commands::Complete { .. }) | None => {
-            if !cli.args.is_empty() || cli.resume || cli.dry_run {
-                let _ = prompts::load_prompt("plan")?;
-                return Err(FlowError::Usage("workflow engine coming in T1.4".into()));
+        Some(Commands::Loop {
+            max_steps,
+            complete,
+            dry_run,
+            ..
+        }) => {
+            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            let opts = WorkflowOptions {
+                mode: if dry_run {
+                    WorkflowMode::DryRun
+                } else {
+                    WorkflowMode::LoopOnly
+                },
+                goal: None,
+                plan_only: false,
+                yes: true,
+                publish_picot: false,
+                run_complete: complete,
+                max_steps: max_steps.unwrap_or(resolved.active_profile.max_steps),
+                repo_dir: cwd,
+                timeout_sec: 300,
+            };
+            let runner = PiDevAdapter::default();
+            run_workflow(opts, &runner, |_| Ok(())).await.map(|_| ())
+        }
+        Some(Commands::Complete { .. }) => {
+            let opts = WorkflowOptions {
+                mode: WorkflowMode::CompleteOnly,
+                goal: None,
+                plan_only: false,
+                yes: true,
+                publish_picot: false,
+                run_complete: true,
+                max_steps: 1,
+                repo_dir: cwd,
+                timeout_sec: 300,
+            };
+            let runner = PiDevAdapter::default();
+            run_workflow(opts, &runner, |_| Ok(())).await.map(|_| ())
+        }
+        None => {
+            if cli.args.is_empty() && !cli.resume && !cli.dry_run {
+                use clap::CommandFactory;
+                Cli::command().print_help().map_err(FlowError::Io)?;
+                println!();
+                return Ok(());
             }
-            use clap::CommandFactory;
-            Cli::command().print_help().map_err(FlowError::Io)?;
-            println!();
-            Ok(())
+            let first_lower = cli.args.first().map(|s| s.to_lowercase());
+            if first_lower.as_deref() == Some("picot") && cli.args.len() == 1 {
+                return Err(FlowError::Usage("not implemented yet (T1.5)".into()));
+            }
+            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+
+            let (mode, goal, max_steps) = if first_lower.as_deref() == Some("complete") {
+                (WorkflowMode::CompleteOnly, None, 1)
+            } else if cli.dry_run {
+                let g = if matches!(first_lower.as_deref(), Some("loop" | "resume")) {
+                    None
+                } else {
+                    Some(cli.args.join(" ")).filter(|s| !s.is_empty())
+                };
+                (
+                    WorkflowMode::DryRun,
+                    g,
+                    cli.max_steps.unwrap_or(resolved.active_profile.max_steps),
+                )
+            } else if cli.resume || matches!(first_lower.as_deref(), Some("loop" | "resume")) {
+                let positional_max = cli.args.get(1).and_then(|s| s.parse::<usize>().ok());
+                (
+                    WorkflowMode::LoopOnly,
+                    None,
+                    cli.max_steps
+                        .or(positional_max)
+                        .unwrap_or(resolved.active_profile.max_steps),
+                )
+            } else {
+                let g = cli.args.join(" ");
+                (
+                    WorkflowMode::PlanAndLoop,
+                    if g.is_empty() { None } else { Some(g) },
+                    cli.max_steps.unwrap_or(resolved.active_profile.max_steps),
+                )
+            };
+
+            let opts = WorkflowOptions {
+                mode,
+                goal,
+                plan_only: cli.plan_only,
+                yes: cli.yes,
+                publish_picot: cli.picot || resolved.global.integrations.picot.auto_publish_plan,
+                run_complete: cli.complete,
+                max_steps,
+                repo_dir: cwd,
+                timeout_sec: 300,
+            };
+            let runner = PiDevAdapter::default();
+            run_workflow(opts, &runner, |_| Ok(())).await.map(|_| ())
         }
     }
 }

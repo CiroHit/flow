@@ -55,7 +55,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
   - **Acceptance**: test con eseguibile shell mock che emette eventi NDJSON (`thinking_delta`, `tool_execution_start`, `text_delta`, `error`, non-JSON, exit code 0 e 1) verifica parsing, streaming e propagazione exit code.
   - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test pidev_adapter_test`
 
-- [ ] **T1.4 — Workflow State Machine & Stall Guard**
+- [x] **T1.4 — Workflow State Machine & Stall Guard**
   - **Scope**: implementare `src/engine/mod.rs` con il ciclo `PLAN -> STEP LOOP -> HANDOFF -> COMPLETE`:
     - Rispetta `--dry-run`, `--plan-only`, `--yes/-y`, `--max-steps`, `--complete`, `loop [N]`/`LOOP`/`resume`/`--resume`, `complete`.
     - **Guardia anti-stallo**: prima e dopo ogni `STEP` conta i `- [ ]`; se `after >= before`, interrompe il loop, esegue comunque `HANDOFF` e ritorna errore `Stalled` (exit code `1`).

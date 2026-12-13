@@ -1,0 +1,218 @@
+use std::fs;
+use std::sync::{Arc, Mutex};
+
+use pi_flow::engine::{run_workflow, WorkflowMode, WorkflowOptions, WorkflowOutcome};
+use pi_flow::error::FlowError;
+use pi_flow::runners::{BoxFuture, PhaseKind, PhaseRequest, PhaseResult, PhaseRunner, RunEvent};
+use tempfile::tempdir;
+use tokio::sync::mpsc;
+
+#[derive(Clone)]
+struct MockRunner {
+    calls: Arc<Mutex<Vec<PhaseKind>>>,
+    stall_on_step: Option<usize>,
+    step_counter: Arc<Mutex<usize>>,
+}
+
+impl MockRunner {
+    fn new(stall_on_step: Option<usize>) -> Self {
+        Self {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            stall_on_step,
+            step_counter: Arc::new(Mutex::new(0)),
+        }
+    }
+
+    fn recorded_calls(&self) -> Vec<PhaseKind> {
+        self.calls.lock().expect("lock").clone()
+    }
+}
+
+impl PhaseRunner for MockRunner {
+    fn name(&self) -> &str {
+        "mock"
+    }
+
+    fn run<'a>(
+        &'a self,
+        req: PhaseRequest,
+        events: mpsc::Sender<RunEvent>,
+    ) -> BoxFuture<'a, Result<PhaseResult, FlowError>> {
+        Box::pin(async move {
+            self.calls.lock().expect("lock").push(req.phase);
+            let _ = events.send(RunEvent::TextDelta("ok".into())).await;
+            let plan_path = req.repo_dir.join("PLAN.md");
+
+            match req.phase {
+                PhaseKind::Plan => {
+                    fs::write(
+                        &plan_path,
+                        "## Goal\nTest\n\n- [ ] **T1**: One\n- [ ] **T2**: Two\n- [ ] **T3**: Three\n",
+                    )?;
+                }
+                PhaseKind::Step => {
+                    let mut count = self.step_counter.lock().expect("lock");
+                    *count += 1;
+                    if self.stall_on_step != Some(*count) {
+                        let content = fs::read_to_string(&plan_path)?;
+                        let updated = content.replacen("- [ ] ", "- [x] ", 1);
+                        fs::write(&plan_path, updated)?;
+                    }
+                }
+                PhaseKind::Handoff | PhaseKind::Complete | PhaseKind::Triage => {}
+            }
+
+            Ok(PhaseResult {
+                exit_code: 0,
+                output_text: "ok".into(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn full_cycle_completes_all_steps_and_runs_handoff() {
+    let dir = tempdir().expect("tempdir");
+    let runner = MockRunner::new(None);
+    let opts = WorkflowOptions {
+        mode: WorkflowMode::PlanAndLoop,
+        goal: Some("Build feature".into()),
+        plan_only: false,
+        yes: true,
+        publish_picot: false,
+        run_complete: false,
+        max_steps: 10,
+        repo_dir: dir.path().to_path_buf(),
+        timeout_sec: 10,
+    };
+
+    let outcome = run_workflow(opts, &runner, |_| Ok(()))
+        .await
+        .expect("workflow should complete");
+
+    assert_eq!(
+        outcome,
+        WorkflowOutcome::Completed {
+            steps_run: 3,
+            remaining: 0
+        }
+    );
+    assert_eq!(
+        runner.recorded_calls(),
+        vec![
+            PhaseKind::Plan,
+            PhaseKind::Step,
+            PhaseKind::Step,
+            PhaseKind::Step,
+            PhaseKind::Handoff
+        ]
+    );
+}
+
+#[tokio::test]
+async fn stall_guard_triggers_handoff_and_returns_stalled() {
+    let dir = tempdir().expect("tempdir");
+    fs::write(
+        dir.path().join("PLAN.md"),
+        "- [ ] **T1**: One\n- [ ] **T2**: Two\n",
+    )
+    .expect("write");
+    let runner = MockRunner::new(Some(2));
+    let opts = WorkflowOptions {
+        mode: WorkflowMode::LoopOnly,
+        goal: None,
+        plan_only: false,
+        yes: true,
+        publish_picot: false,
+        run_complete: false,
+        max_steps: 10,
+        repo_dir: dir.path().to_path_buf(),
+        timeout_sec: 10,
+    };
+
+    let err = run_workflow(opts, &runner, |_| Ok(()))
+        .await
+        .expect_err("should stall");
+    assert!(matches!(err, FlowError::Stalled));
+    assert_eq!(
+        runner.recorded_calls(),
+        vec![PhaseKind::Step, PhaseKind::Step, PhaseKind::Handoff]
+    );
+}
+
+#[tokio::test]
+async fn max_steps_pauses_cleanly_with_remaining_tasks_and_handoff() {
+    let dir = tempdir().expect("tempdir");
+    fs::write(
+        dir.path().join("PLAN.md"),
+        "- [ ] **T1**: 1\n- [ ] **T2**: 2\n- [ ] **T3**: 3\n- [ ] **T4**: 4\n",
+    )
+    .expect("write");
+    let runner = MockRunner::new(None);
+    let opts = WorkflowOptions {
+        mode: WorkflowMode::LoopOnly,
+        goal: None,
+        plan_only: false,
+        yes: true,
+        publish_picot: false,
+        run_complete: false,
+        max_steps: 2,
+        repo_dir: dir.path().to_path_buf(),
+        timeout_sec: 10,
+    };
+
+    let outcome = run_workflow(opts, &runner, |_| Ok(()))
+        .await
+        .expect("should pause cleanly");
+    assert_eq!(
+        outcome,
+        WorkflowOutcome::Completed {
+            steps_run: 2,
+            remaining: 2
+        }
+    );
+    assert_eq!(
+        runner.recorded_calls(),
+        vec![PhaseKind::Step, PhaseKind::Step, PhaseKind::Handoff]
+    );
+}
+
+#[tokio::test]
+async fn plan_only_and_dry_run_never_invoke_step() {
+    let dir = tempdir().expect("tempdir");
+    let runner = MockRunner::new(None);
+
+    let plan_only_opts = WorkflowOptions {
+        mode: WorkflowMode::PlanAndLoop,
+        goal: Some("Only plan".into()),
+        plan_only: true,
+        yes: true,
+        publish_picot: false,
+        run_complete: false,
+        max_steps: 10,
+        repo_dir: dir.path().to_path_buf(),
+        timeout_sec: 10,
+    };
+    let res1 = run_workflow(plan_only_opts, &runner, |_| Ok(()))
+        .await
+        .expect("plan only");
+    assert_eq!(res1, WorkflowOutcome::PlanOnly { remaining: 3 });
+    assert_eq!(runner.recorded_calls(), vec![PhaseKind::Plan]);
+
+    let dry_opts = WorkflowOptions {
+        mode: WorkflowMode::DryRun,
+        goal: None,
+        plan_only: false,
+        yes: true,
+        publish_picot: false,
+        run_complete: false,
+        max_steps: 10,
+        repo_dir: dir.path().to_path_buf(),
+        timeout_sec: 10,
+    };
+    let res2 = run_workflow(dry_opts, &runner, |_| Ok(()))
+        .await
+        .expect("dry run");
+    assert_eq!(res2, WorkflowOutcome::DryRun { remaining: 3 });
+    assert_eq!(runner.recorded_calls(), vec![PhaseKind::Plan]);
+}

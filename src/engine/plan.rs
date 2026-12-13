@@ -51,15 +51,16 @@ pub fn parse_plan(md: &str) -> PlanDocument {
             in_goal = heading.eq_ignore_ascii_case("Goal");
             continue;
         }
+        if let Some(task) = parse_task_line(line) {
+            in_goal = false;
+            tasks.push(task);
+            continue;
+        }
         if in_goal {
             if !trimmed.is_empty() && goal.is_none() {
                 goal = Some(trimmed.trim_start_matches(['-', '*']).trim().to_string());
             }
             continue;
-        }
-
-        if let Some(task) = parse_task_line(line) {
-            tasks.push(task);
         }
     }
 
