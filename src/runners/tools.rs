@@ -5,6 +5,7 @@ use std::process::Command;
 use serde_json::{json, Value};
 
 use crate::error::FlowError;
+use crate::policy::harriet::HarrietPolicyGate;
 
 pub fn tool_definitions_json() -> Value {
     json!([
@@ -101,6 +102,15 @@ pub fn safe_resolve_path(repo_dir: &Path, rel: &str) -> Result<PathBuf, FlowErro
 }
 
 pub fn execute_tool(repo_dir: &Path, name: &str, args: &Value) -> Result<String, FlowError> {
+    execute_tool_with_policy(repo_dir, name, args, None)
+}
+
+pub fn execute_tool_with_policy(
+    repo_dir: &Path,
+    name: &str,
+    args: &Value,
+    policy: Option<&HarrietPolicyGate>,
+) -> Result<String, FlowError> {
     match name {
         "read_file" => {
             let rel = args
@@ -136,9 +146,13 @@ pub fn execute_tool(repo_dir: &Path, name: &str, args: &Value) -> Result<String,
                 .get("command")
                 .and_then(Value::as_str)
                 .ok_or_else(|| FlowError::Usage("run_cmd requires 'command'".into()))?;
+            let effective_cmd = match policy {
+                Some(gate) => gate.enforce_bash(repo_dir, cmd)?,
+                None => cmd.to_string(),
+            };
             let out = Command::new("bash")
                 .arg("-c")
-                .arg(cmd)
+                .arg(&effective_cmd)
                 .current_dir(repo_dir)
                 .output()?;
             let stdout = String::from_utf8_lossy(&out.stdout);

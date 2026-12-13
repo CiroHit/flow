@@ -5,7 +5,8 @@ use tokio::sync::mpsc;
 
 use crate::config::ProviderConfig;
 use crate::error::FlowError;
-use crate::runners::tools::{execute_tool, tool_definitions_json};
+use crate::policy::harriet::HarrietPolicyGate;
+use crate::runners::tools::{execute_tool_with_policy, tool_definitions_json};
 use crate::runners::{BoxFuture, PhaseRequest, PhaseResult, PhaseRunner, RunEvent};
 
 #[derive(Debug, Clone)]
@@ -14,6 +15,7 @@ pub struct NativeOpenAiRunner {
     pub provider: ProviderConfig,
     pub max_tool_turns: usize,
     pub api_key: Option<String>,
+    pub policy: Option<HarrietPolicyGate>,
 }
 
 impl NativeOpenAiRunner {
@@ -28,7 +30,13 @@ impl NativeOpenAiRunner {
             provider,
             max_tool_turns: 8,
             api_key,
+            policy: None,
         }
+    }
+
+    pub fn with_policy(mut self, policy: HarrietPolicyGate) -> Self {
+        self.policy = Some(policy);
+        self
     }
 
     async fn post_with_retry(
@@ -169,7 +177,12 @@ impl PhaseRunner for NativeOpenAiRunner {
                         })
                         .await;
 
-                    let (tool_out, is_err) = match execute_tool(&req.repo_dir, name, &parsed_args) {
+                    let (tool_out, is_err) = match execute_tool_with_policy(
+                        &req.repo_dir,
+                        name,
+                        &parsed_args,
+                        self.policy.as_ref(),
+                    ) {
                         Ok(out) => (out, false),
                         Err(e) => (format!("ERROR: {e}"), true),
                     };

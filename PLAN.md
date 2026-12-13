@@ -110,7 +110,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
 
 ## Fase 3 — Harriet Control Plane & Integrazioni Ecosistema
 
-- [ ] **T3.1 — Harriet Policy Gate (`src/policy/harriet.rs`)**
+- [x] **T3.1 — Harriet Policy Gate (`src/policy/harriet.rs`)**
   - **Scope**: wrapper deterministico che invoca `harriet eval --tool <t> --args <a> --event <e>` e parsa il JSON canonico (`decision`, `band`, `actions`, `updatedInput`). Supporta `mode = "enforce"` (blocca su `deny`, applica `updatedInput` su `rewrite`) e `mode = "observe"` (logga soltanto). Integrato in `NativeOpenAiRunner` (`run_cmd`, file write), in `DeployIntegration` (`git push`, `deploy.cmd`) e in `pi-flow doctor` (esegue `harriet doctor`).
   - **Files**: `src/policy/mod.rs`, `src/policy/harriet.rs`, `src/runners/tools.rs`, `src/doctor.rs`, `tests/harriet_policy_test.rs`
   - **Acceptance**: test con script mock `harriet` coprono `allow`, `deny` (blocco + exit non-zero), `rewrite` (comando riscritto eseguito), `observe` (non blocca), e binary mancante (fail-closed se `enabled=true` & `enforce`).

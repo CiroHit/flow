@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::config::ResolvedConfig;
 use crate::error::FlowError;
+use crate::policy::harriet::HarrietPolicyGate;
 use crate::runners::native::NativeOpenAiRunner;
 use crate::runners::pidev::PiDevAdapter;
 use crate::runners::{PhaseKind, PhaseRunner};
@@ -62,7 +63,10 @@ pub fn resolve_runner(spec: &str, cfg: &ResolvedConfig) -> Result<Arc<dyn PhaseR
                     "unknown provider '{prov_name}' in runner spec '{spec}'"
                 ))
             })?;
-        return Ok(Arc::new(NativeOpenAiRunner::new(spec, provider)));
+        let policy = HarrietPolicyGate::from_config(&cfg.global.harriet);
+        return Ok(Arc::new(
+            NativeOpenAiRunner::new(spec, provider).with_policy(policy),
+        ));
     }
     Err(FlowError::Config(format!(
         "unsupported runner spec: '{spec}'"
