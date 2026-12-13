@@ -1,0 +1,170 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::routing::post;
+use axum::{Json, Router};
+use pi_flow::config::ProviderConfig;
+use pi_flow::error::FlowError;
+use pi_flow::runners::native::NativeOpenAiRunner;
+use pi_flow::runners::tools::safe_resolve_path;
+use pi_flow::runners::{PhaseKind, PhaseRequest, PhaseRunner};
+use serde_json::{json, Value};
+use tempfile::tempdir;
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+
+#[derive(Clone)]
+struct MockServerState {
+    turn: Arc<AtomicUsize>,
+    mode: MockMode,
+}
+
+#[derive(Clone, Copy)]
+enum MockMode {
+    Direct,
+    ToolThenFinal,
+    InfiniteLoop,
+}
+
+async fn chat_completions(
+    State(state): State<MockServerState>,
+    Json(_body): Json<Value>,
+) -> Json<Value> {
+    let t = state.turn.fetch_add(1, Ordering::SeqCst);
+    match state.mode {
+        MockMode::Direct => Json(json!({
+            "choices": [{
+                "message": { "role": "assistant", "content": "Direct answer OK" }
+            }]
+        })),
+        MockMode::ToolThenFinal => {
+            if t == 0 {
+                Json(json!({
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{
+                                "id": "call_1",
+                                "type": "function",
+                                "function": { "name": "git_status", "arguments": "{}" }
+                            }]
+                        }
+                    }]
+                }))
+            } else {
+                Json(json!({
+                    "choices": [{
+                        "message": { "role": "assistant", "content": "Checked status OK" }
+                    }]
+                }))
+            }
+        }
+        MockMode::InfiniteLoop => Json(json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "call_loop",
+                        "type": "function",
+                        "function": { "name": "list_files", "arguments": "{\"path\":\".\"}" }
+                    }]
+                }
+            }]
+        })),
+    }
+}
+
+async fn spawn_mock_openai(mode: MockMode) -> String {
+    let state = MockServerState {
+        turn: Arc::new(AtomicUsize::new(0)),
+        mode,
+    };
+    let app = Router::new()
+        .route("/chat/completions", post(chat_completions))
+        .with_state(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
+    let dir = tempdir().expect("tempdir");
+
+    // 1. Direct response
+    let url1 = spawn_mock_openai(MockMode::Direct).await;
+    let mut cfg1 = ProviderConfig::default_parmenide();
+    cfg1.base_url = url1;
+    let runner1 = NativeOpenAiRunner::new("native:mock", cfg1);
+    let (tx1, _rx1) = mpsc::channel(16);
+    let res1 = runner1
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Handoff,
+                prompt: "summarize".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                timeout_sec: 5,
+            },
+            tx1,
+        )
+        .await
+        .expect("direct should succeed");
+    assert_eq!(res1.output_text, "Direct answer OK");
+
+    // 2. Tool call -> second turn -> final
+    let url2 = spawn_mock_openai(MockMode::ToolThenFinal).await;
+    let mut cfg2 = ProviderConfig::default_parmenide();
+    cfg2.base_url = url2;
+    let runner2 = NativeOpenAiRunner::new("native:mock", cfg2);
+    let (tx2, _rx2) = mpsc::channel(16);
+    let res2 = runner2
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Triage,
+                prompt: "check".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                timeout_sec: 5,
+            },
+            tx2,
+        )
+        .await
+        .expect("tool loop should succeed");
+    assert_eq!(res2.output_text, "Checked status OK");
+
+    // 3. Infinite loop stops at max_tool_turns
+    let url3 = spawn_mock_openai(MockMode::InfiniteLoop).await;
+    let mut cfg3 = ProviderConfig::default_parmenide();
+    cfg3.base_url = url3;
+    let mut runner3 = NativeOpenAiRunner::new("native:mock", cfg3);
+    runner3.max_tool_turns = 2;
+    let (tx3, _rx3) = mpsc::channel(16);
+    let err3 = runner3
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "loop".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                timeout_sec: 5,
+            },
+            tx3,
+        )
+        .await
+        .expect_err("should hit max_tool_turns");
+    assert!(matches!(err3, FlowError::Runner(m) if m.contains("max_tool_turns")));
+}
+
+#[test]
+fn rejects_path_traversal_outside_repo() {
+    let dir = tempdir().expect("tempdir");
+    let err = safe_resolve_path(dir.path(), "../../etc/passwd").expect_err("must reject");
+    assert!(matches!(err, FlowError::PolicyDenied(_)));
+}

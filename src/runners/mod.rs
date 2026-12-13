@@ -1,4 +1,6 @@
+pub mod native;
 pub mod pidev;
+pub mod tools;
 
 use std::future::Future;
 use std::path::PathBuf;

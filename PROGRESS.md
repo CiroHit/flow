@@ -2,10 +2,11 @@
 
 ## Current State
 - **Plan**: `PLAN.md` (Fase 1–5, 17 micro-task: `T1.1` → `T5.2`)
-- **Next task**: `T2.3` (Native OpenAI-Compatible Runner `src/runners/native.rs`)
+- **Next task**: `T2.4` (Phase Routing & Gate Fase 2)
 - **Toolchain verificata**: Mac `rustc 1.99.0` / `cargo 1.99.0`; su `platone` Rust non ancora installato (`rustup` da installare o cross-build release).
 
 ## Session Log
+- **2026-12-13 (T2.3)**: Implementati `src/runners/tools.rs` (5 tool sicuri con controllo path traversal) e `src/runners/native.rs` (`NativeOpenAiRunner` con retry/backoff, `reasoning_effort`, tool loop limitato da `max_tool_turns`), più `tests/native_runner_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (20/20).
 - **2026-12-13 (T2.2)**: Implementato `src/context/packer.rs` (stima token conservativa, preservazione `PLAN.md` task + `PROGRESS.md` tail, file slicing su budget, warning `max_files_per_step`) + `tests/packer_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (18/18).
 - **2026-12-13 (T2.1)**: Implementati `src/context/skills.rs` (scan frontmatter YAML, ranking + `pinned_skills`, staging symlink in `TempDir`) e supporto `--no-skills --skill <dir>` in `PiDevAdapter`, più `tests/skills_test.rs`. Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (17/17).
 - **2026-12-13 (T1.6)**: Aggiunto `tests/cli_e2e_test.rs` (parità CLI v1: `--help`, `init`, `config show`, `--plan-only`, `loop`/`LOOP --dry-run`, `loop`, `complete`). Verificato `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (16/16) e `cargo build --release`. Fase 1 completata.

@@ -1,0 +1,198 @@
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
+
+use crate::config::ProviderConfig;
+use crate::error::FlowError;
+use crate::runners::tools::{execute_tool, tool_definitions_json};
+use crate::runners::{BoxFuture, PhaseRequest, PhaseResult, PhaseRunner, RunEvent};
+
+#[derive(Debug, Clone)]
+pub struct NativeOpenAiRunner {
+    pub name_label: String,
+    pub provider: ProviderConfig,
+    pub max_tool_turns: usize,
+    pub api_key: Option<String>,
+}
+
+impl NativeOpenAiRunner {
+    pub fn new(name_label: impl Into<String>, provider: ProviderConfig) -> Self {
+        let api_key = provider
+            .api_key_env
+            .as_deref()
+            .and_then(|k| std::env::var(k).ok())
+            .filter(|v| !v.is_empty());
+        Self {
+            name_label: name_label.into(),
+            provider,
+            max_tool_turns: 8,
+            api_key,
+        }
+    }
+
+    async fn post_with_retry(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+        body: &Value,
+    ) -> Result<Value, FlowError> {
+        let mut attempt = 0u32;
+        loop {
+            let mut req = client.post(url).json(body);
+            if let Some(key) = &self.api_key {
+                req = req.bearer_auth(key);
+            }
+            let res = req.send().await;
+            match res {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        return resp.json::<Value>().await.map_err(|e| {
+                            FlowError::Runner(format!("invalid JSON from provider: {e}"))
+                        });
+                    }
+                    let txt = resp.text().await.unwrap_or_default();
+                    let retryable = status.as_u16() == 429 || status.is_server_error();
+                    if retryable && attempt < 2 {
+                        attempt += 1;
+                        tokio::time::sleep(Duration::from_millis(200 * u64::from(attempt))).await;
+                        continue;
+                    }
+                    return Err(FlowError::Runner(format!(
+                        "provider HTTP {}: {}",
+                        status.as_u16(),
+                        txt
+                    )));
+                }
+                Err(e) => {
+                    if attempt < 2 {
+                        attempt += 1;
+                        tokio::time::sleep(Duration::from_millis(200 * u64::from(attempt))).await;
+                        continue;
+                    }
+                    return Err(FlowError::Runner(format!("provider request failed: {e}")));
+                }
+            }
+        }
+    }
+}
+
+impl PhaseRunner for NativeOpenAiRunner {
+    fn name(&self) -> &str {
+        &self.name_label
+    }
+
+    fn run<'a>(
+        &'a self,
+        req: PhaseRequest,
+        events: mpsc::Sender<RunEvent>,
+    ) -> BoxFuture<'a, Result<PhaseResult, FlowError>> {
+        Box::pin(async move {
+            let timeout =
+                Duration::from_secs(self.provider.timeout_sec.max(req.timeout_sec).max(1));
+            let client = reqwest::Client::builder()
+                .timeout(timeout)
+                .build()
+                .map_err(|e| FlowError::Runner(format!("http client init: {e}")))?;
+
+            let url = format!(
+                "{}/chat/completions",
+                self.provider.base_url.trim_end_matches('/')
+            );
+
+            let mut messages = vec![json!({
+                "role": "user",
+                "content": req.prompt
+            })];
+            let tools = tool_definitions_json();
+            let mut final_text = String::new();
+
+            for _turn in 0..self.max_tool_turns {
+                let body = json!({
+                    "model": self.provider.model,
+                    "messages": messages,
+                    "temperature": self.provider.temperature,
+                    "top_p": self.provider.top_p,
+                    "max_tokens": self.provider.max_tokens,
+                    "reasoning_effort": self.provider.reasoning_effort,
+                    "tools": tools
+                });
+
+                let resp = self.post_with_retry(&client, &url, &body).await?;
+                let choice = resp
+                    .get("choices")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .ok_or_else(|| FlowError::Runner("provider response missing choices".into()))?;
+                let msg = choice
+                    .get("message")
+                    .ok_or_else(|| FlowError::Runner("provider choice missing message".into()))?;
+
+                if let Some(content) = msg.get("content").and_then(Value::as_str) {
+                    if !content.is_empty() {
+                        final_text.push_str(content);
+                        let _ = events.send(RunEvent::TextDelta(content.to_string())).await;
+                    }
+                }
+
+                let tool_calls = msg
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+
+                if tool_calls.is_empty() {
+                    return Ok(PhaseResult {
+                        exit_code: 0,
+                        output_text: final_text,
+                    });
+                }
+
+                messages.push(msg.clone());
+
+                for tc in tool_calls {
+                    let id = tc.get("id").and_then(Value::as_str).unwrap_or("call_0");
+                    let func = tc.get("function").unwrap_or(&Value::Null);
+                    let name = func.get("name").and_then(Value::as_str).unwrap_or("");
+                    let raw_args = func
+                        .get("arguments")
+                        .and_then(Value::as_str)
+                        .unwrap_or("{}");
+                    let parsed_args: Value =
+                        serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
+
+                    let _ = events
+                        .send(RunEvent::ToolStart {
+                            tool: name.to_string(),
+                            hint: None,
+                        })
+                        .await;
+
+                    let (tool_out, is_err) = match execute_tool(&req.repo_dir, name, &parsed_args) {
+                        Ok(out) => (out, false),
+                        Err(e) => (format!("ERROR: {e}"), true),
+                    };
+
+                    let _ = events
+                        .send(RunEvent::ToolEnd {
+                            tool: name.to_string(),
+                            is_error: is_err,
+                        })
+                        .await;
+
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": id,
+                        "content": tool_out
+                    }));
+                }
+            }
+
+            Err(FlowError::Runner(format!(
+                "native runner exceeded max_tool_turns ({})",
+                self.max_tool_turns
+            )))
+        })
+    }
+}

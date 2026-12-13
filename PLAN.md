@@ -94,7 +94,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
   - **Acceptance**: test con file grandi verifica che il prompt assemblato non superi mai `max_prompt_tokens` e preservi sempre `PLAN.md` task corrente + `PROGRESS.md` tail.
   - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test packer_test`
 
-- [ ] **T2.3 — Native OpenAI-Compatible Runner (`src/runners/native.rs`)**
+- [x] **T2.3 — Native OpenAI-Compatible Runner (`src/runners/native.rs`)**
   - **Scope**: client Rust verso endpoint OpenAI-compatible (`POST /chat/completions`) con supporto `temperature`, `top_p`, `max_tokens`, `reasoning_effort`, timeout configurabile e retry con backoff su 429/5xx. Tool loop deterministico con massimo `max_tool_turns` e 5 tool sicuri controllati: `read_file`, `list_files`, `git_status`, `git_diff`, `run_cmd` (con path traversal check: mai fuori repo root).
   - **Files**: `src/runners/native.rs`, `src/runners/tools.rs`, `tests/native_runner_test.rs`
   - **Acceptance**: test con mock OpenAI server verifica: (a) risposta diretta, (b) tool call `git_status` -> seconda turn -> risposta finale, (c) blocco path traversal (`../../etc/passwd`), (d) limite `max_tool_turns` anti-loop infinito.
