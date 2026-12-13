@@ -3,9 +3,12 @@ use std::env;
 use clap::{Parser, Subcommand};
 
 use pi_flow::config::{
-    default_global_config_path, init_project_config, load_resolved_config, ResolvedConfig,
+    default_global_config_path, expand_tilde, init_project_config, load_resolved_config,
+    ResolvedConfig,
 };
 use pi_flow::context::skills::default_skills_root;
+use pi_flow::daemon::client::DaemonClient;
+use pi_flow::daemon::serve_daemon;
 use pi_flow::doctor::run_doctor;
 use pi_flow::engine::router::PhaseRouter;
 use pi_flow::engine::{run_workflow_with_router, ContextOptions, WorkflowMode, WorkflowOptions};
@@ -92,6 +95,27 @@ pub enum Commands {
     },
     /// Check dependencies, providers, Harriet, and integrations
     Doctor,
+    /// Manage background daemon (pi-flowd)
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonAction,
+    },
+    /// Show recent runs or a specific run status
+    Status { run_id: Option<String> },
+    /// Stream events from a daemon run
+    Attach { run_id: String },
+    /// Approve a run waiting after /plan
+    Approve { run_id: String },
+    /// Cancel a running daemon run
+    Cancel { run_id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DaemonAction {
+    /// Start pi-flowd in foreground
+    Start,
+    /// Check daemon health
+    Status,
 }
 
 #[derive(Debug, Subcommand)]
@@ -135,6 +159,70 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
         Some(Commands::Doctor) => {
             let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
             run_doctor(&resolved).await
+        }
+        Some(Commands::Daemon { action }) => {
+            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            match action {
+                DaemonAction::Start => {
+                    let db = expand_tilde(&resolved.global.daemon.db_path);
+                    serve_daemon(&resolved.global.daemon.bind, &db).await
+                }
+                DaemonAction::Status => {
+                    let client = DaemonClient::new(&resolved.global.daemon.bind)?;
+                    if client.is_healthy().await {
+                        println!("pi-flowd is running at {}", client.base_url);
+                        Ok(())
+                    } else {
+                        Err(FlowError::Runner(format!(
+                            "pi-flowd is not running at {}",
+                            client.base_url
+                        )))
+                    }
+                }
+            }
+        }
+        Some(Commands::Status { run_id }) => {
+            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            let client = DaemonClient::new(&resolved.global.daemon.bind)?;
+            if let Some(id) = run_id {
+                let d = client.get_run(&id).await?;
+                println!(
+                    "{} [{}] {} — {:?}",
+                    d.run.id, d.run.status, d.run.project, d.run.goal
+                );
+            } else {
+                for r in client.list_runs().await? {
+                    println!("{} [{}] {} — {:?}", r.id, r.status, r.project, r.goal);
+                }
+            }
+            Ok(())
+        }
+        Some(Commands::Attach { run_id }) => {
+            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            let client = DaemonClient::new(&resolved.global.daemon.bind)?;
+            let resp = reqwest::get(format!("{}/runs/{run_id}/events", client.base_url))
+                .await
+                .map_err(|e| FlowError::Runner(format!("attach SSE: {e}")))?;
+            let text = resp
+                .text()
+                .await
+                .map_err(|e| FlowError::Runner(format!("attach read: {e}")))?;
+            println!("{text}");
+            Ok(())
+        }
+        Some(Commands::Approve { run_id }) => {
+            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            let client = DaemonClient::new(&resolved.global.daemon.bind)?;
+            let _ = client.approve(&run_id).await?;
+            println!("Approved run {run_id}");
+            Ok(())
+        }
+        Some(Commands::Cancel { run_id }) => {
+            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            let client = DaemonClient::new(&resolved.global.daemon.bind)?;
+            let _ = client.cancel(&run_id).await?;
+            println!("Cancelled run {run_id}");
+            Ok(())
         }
         Some(Commands::Picot) => {
             let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;

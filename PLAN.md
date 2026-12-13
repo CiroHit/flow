@@ -140,7 +140,7 @@ Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a
   - **Acceptance**: test verifica migrazioni idempotenti, inserimento/lettura run + paginazione eventi `seq > last_seq`, recovery run `running` marcati `interrupted` al riavvio del daemon.
   - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test store_test`
 
-- [ ] **T4.2 — Daemon HTTP/SSE & Client CLI (`src/daemon/mod.rs`)**
+- [x] **T4.2 — Daemon HTTP/SSE & Client CLI (`src/daemon/mod.rs`)**
   - **Scope**:
     - Server `axum` su loopback HTTP (`127.0.0.1:4711`) + Unix socket (`daemon.sock`): `GET /health`, `POST /runs`, `GET /runs`, `GET /runs/:id`, `GET /runs/:id/events` (SSE con replay da `Last-Event-ID`), `POST /runs/:id/approve`, `POST /runs/:id/cancel`.
     - Subcomandi CLI: `pi-flow daemon start|stop|status`, `pi-flow status [run-id]`, `pi-flow attach <run-id>`, `pi-flow approve <run-id>`, `pi-flow cancel <run-id>`, flag `--local` per bypassare il daemon.
