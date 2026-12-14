@@ -14,6 +14,7 @@ async fn streams_ndjson_events_and_handles_non_json_lines() {
     fs::write(
         &script,
         r#"#!/usr/bin/env bash
+echo '{"type":"turn_start"}'
 echo '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"..."}}'
 echo '{"type":"tool_execution_start","toolName":"read","args":{"path":"src/main.rs"}}'
 echo '{"type":"tool_execution_end","toolName":"read","isError":false}'
@@ -54,6 +55,7 @@ echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","del
     while let Ok(ev) = rx.try_recv() {
         events.push(ev);
     }
+    assert!(events.contains(&RunEvent::TurnStart));
     assert!(events.contains(&RunEvent::Thinking));
     assert!(events.contains(&RunEvent::ToolStart {
         tool: "read".into(),

@@ -306,7 +306,30 @@ async fn execute_workflow(
     let proj_name = resolved.project_name.clone();
     let router = PhaseRouter::from_config(resolved)?;
     let ctx_opts = context_options_from(resolved);
-    run_workflow_with_router(opts, ctx_opts, &router, move |dir| {
+
+    let mode_label = match opts.mode {
+        WorkflowMode::PlanAndLoop => "plan_and_loop",
+        WorkflowMode::LoopOnly => "loop",
+        WorkflowMode::CompleteOnly => "complete",
+        WorkflowMode::DryRun => "dry_run",
+    };
+    let db_path = expand_tilde(&resolved.global.state.db_path);
+    let store = RunStore::open(&db_path).ok();
+    let run_id = store
+        .as_ref()
+        .and_then(|s| {
+            s.create_run(
+                &proj_name,
+                &opts.repo_dir.display().to_string(),
+                opts.goal.as_deref(),
+                mode_label,
+                "running",
+            )
+            .ok()
+        })
+        .map(|r| r.id);
+
+    let res = run_workflow_with_router(opts, ctx_opts, &router, move |dir| {
         let url = picot_url.clone();
         let proj = proj_name.clone();
         Box::pin(async move {
@@ -321,8 +344,18 @@ async fn execute_workflow(
             Ok(())
         })
     })
-    .await
-    .map(|_| ())
+    .await;
+
+    if let (Some(s), Some(id)) = (store.as_ref(), run_id.as_deref()) {
+        let final_status = match &res {
+            Ok(_) => "completed",
+            Err(FlowError::Stalled) => "stalled",
+            Err(_) => "failed",
+        };
+        let _ = s.update_run_status(id, final_status);
+    }
+
+    res.map(|_| ())
 }
 
 fn provider_timeout_sec(cfg: &ResolvedConfig) -> u64 {

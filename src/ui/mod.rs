@@ -1,3 +1,55 @@
 pub mod color;
 pub mod console;
 pub mod tui;
+
+use std::time::Duration;
+
+use chrono::Local;
+
+pub fn now_timestamp() -> String {
+    Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+pub fn format_duration(d: Duration) -> String {
+    let secs = d.as_secs_f64();
+    if secs < 60.0 {
+        format!("{secs:.1}s")
+    } else {
+        let total = d.as_secs();
+        let hours = total / 3600;
+        let mins = (total % 3600) / 60;
+        let rem_secs = total % 60;
+        if hours > 0 {
+            format!("{hours}h {mins:02}m {rem_secs:02}s")
+        } else {
+            format!("{mins}m {rem_secs:02}s")
+        }
+    }
+}
+
+pub fn format_turn_banner(prev_elapsed: Option<Duration>) -> String {
+    let ts = now_timestamp();
+    match prev_elapsed {
+        Some(d) => format!("• turn started [{ts}] (prev turn: {})", format_duration(d)),
+        None => format!("• turn started [{ts}]"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_durations_and_turn_banners() {
+        assert_eq!(format_duration(Duration::from_millis(1250)), "1.2s");
+        assert_eq!(format_duration(Duration::from_secs(95)), "1m 35s");
+        assert_eq!(format_duration(Duration::from_secs(3665)), "1h 01m 05s");
+
+        let first = format_turn_banner(None);
+        assert!(first.starts_with("• turn started ["));
+        assert!(!first.contains("prev turn:"));
+
+        let next = format_turn_banner(Some(Duration::from_secs(12)));
+        assert!(next.contains("(prev turn: 12.0s)"));
+    }
+}

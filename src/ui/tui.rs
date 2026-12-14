@@ -1,6 +1,6 @@
 use std::io::{self, Stdout};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use crossterm::execute;
@@ -68,6 +68,7 @@ pub struct TuiState {
     pub status: String,
     pub running: bool,
     thinking_active: bool,
+    last_turn_at: Option<Instant>,
 }
 
 impl TuiState {
@@ -89,6 +90,7 @@ impl TuiState {
             status: "Idle".to_string(),
             running: false,
             thinking_active: false,
+            last_turn_at: None,
         };
         s.refresh_plan();
         s
@@ -144,6 +146,12 @@ impl TuiState {
 
     pub fn push_event(&mut self, ev: RunEvent) {
         match ev {
+            RunEvent::TurnStart => {
+                let now = Instant::now();
+                let prev = self.last_turn_at.map(|t| now.saturating_duration_since(t));
+                self.last_turn_at = Some(now);
+                self.push_log(crate::ui::format_turn_banner(prev));
+            }
             RunEvent::Thinking => {
                 if !self.thinking_active {
                     self.logs.push("[thinking...".to_string());

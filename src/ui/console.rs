@@ -1,16 +1,18 @@
 use std::io::{self, Write};
+use std::time::Instant;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::runners::RunEvent;
-use crate::ui::color;
+use crate::ui::{color, format_turn_banner};
 
 pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut in_thinking = false;
         let mut think_count: usize = 0;
         let mut in_text = false;
+        let mut last_turn_at: Option<Instant> = None;
 
         let end_thinking = |in_thinking: &mut bool, think_count: &mut usize| {
             if *in_thinking {
@@ -23,6 +25,17 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()
 
         while let Some(ev) = rx.recv().await {
             match ev {
+                RunEvent::TurnStart => {
+                    end_thinking(&mut in_thinking, &mut think_count);
+                    if in_text {
+                        println!();
+                        in_text = false;
+                    }
+                    let now = Instant::now();
+                    let prev = last_turn_at.map(|t| now.saturating_duration_since(t));
+                    last_turn_at = Some(now);
+                    println!("{}", color::dim(&format_turn_banner(prev)));
+                }
                 RunEvent::Thinking => {
                     if !in_thinking {
                         if in_text {

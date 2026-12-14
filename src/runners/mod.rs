@@ -49,6 +49,7 @@ pub struct PhaseRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum RunEvent {
+    TurnStart,
     Thinking,
     ToolStart { tool: String, hint: Option<String> },
     ToolEnd { tool: String, is_error: bool },

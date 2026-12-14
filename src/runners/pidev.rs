@@ -148,7 +148,7 @@ pub fn parse_ndjson_line(line: &str) -> Option<RunEvent> {
 
     let ev_type = val.get("type").and_then(Value::as_str).unwrap_or("");
     match ev_type {
-        "turn_start" => Some(RunEvent::Info("• turn started".to_string())),
+        "turn_start" => Some(RunEvent::TurnStart),
         "message_update" => {
             let ame = val.get("assistantMessageEvent")?;
             let sub = ame.get("type").and_then(Value::as_str).unwrap_or("");
@@ -207,7 +207,16 @@ pub fn parse_ndjson_line(line: &str) -> Option<RunEvent> {
 
 fn extract_tool_hint(args: Option<&Value>) -> Option<String> {
     let obj = args?.as_object()?;
-    for key in ["path", "file", "command", "pattern", "query"] {
+    for key in [
+        "path",
+        "file_path",
+        "target_file",
+        "Path",
+        "file",
+        "command",
+        "pattern",
+        "query",
+    ] {
         if let Some(v) = obj.get(key) {
             if let Some(s) = v.as_str() {
                 let cleaned = s.replace('\n', " ");

@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
@@ -21,8 +22,8 @@ use crate::integrations::memory::MemoryClient;
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::prompts;
 use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent};
-use crate::ui::color;
 use crate::ui::console::spawn_console_renderer;
+use crate::ui::{color, format_duration, now_timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowMode {
@@ -198,7 +199,11 @@ where
     let goal = opts.goal.as_deref().ok_or_else(|| {
         FlowError::Usage("provide a goal or use 'loop' with an existing PLAN.md".into())
     })?;
-    println!("{}", color::banner("=== [1/3] PLAN ==="));
+    println!(
+        "{}",
+        color::banner(&format!("=== [1/3] PLAN [{}] ===", now_timestamp()))
+    );
+    let plan_started = Instant::now();
     let template = prompts::load_prompt("plan")?;
     let mut prompt = template.replace("$@", goal);
     if let Some(mem) = &ctx_opts.memory_client {
@@ -219,6 +224,13 @@ where
     )
     .await?;
     drop(staged_dir);
+    println!(
+        "{}",
+        color::dim(&format!(
+            "✓ PLAN finished in {}",
+            format_duration(plan_started.elapsed())
+        ))
+    );
 
     if !plan_path.is_file() {
         return Err(FlowError::Runner(
@@ -278,10 +290,15 @@ async fn run_loop_and_handoff(
     let handoff_prompt = prompts::load_prompt("handoff")?;
     let mut stalled = false;
     let mut steps_run = 0;
+    let mut prev_step_elapsed: Option<Duration> = None;
 
     println!(
         "{}",
-        color::banner(&format!("=== [2/3] STEP LOOP (max {}) ===", opts.max_steps))
+        color::banner(&format!(
+            "=== [2/3] STEP LOOP (max {}) [{}] ===",
+            opts.max_steps,
+            now_timestamp()
+        ))
     );
     for i in 1..=opts.max_steps {
         let doc = PlanDocument::from_file(plan_path)?;
@@ -289,11 +306,16 @@ async fn run_loop_and_handoff(
         if before == 0 {
             break;
         }
+        let step_started = Instant::now();
+        let prev_note = prev_step_elapsed
+            .map(|d| format!(" | prev step: {}", format_duration(d)))
+            .unwrap_or_default();
         println!(
             "{}",
             color::step(&format!(
-                "--- Step {i}/{} (remaining: {before}) ---",
-                opts.max_steps
+                "--- Step {i}/{} (remaining: {before}) [{}]{prev_note} ---",
+                opts.max_steps,
+                now_timestamp()
             ))
         );
         let next = doc.next_task();
@@ -327,7 +349,16 @@ async fn run_loop_and_handoff(
         )
         .await?;
         drop(staged_dir);
+        let step_elapsed = step_started.elapsed();
+        prev_step_elapsed = Some(step_elapsed);
         steps_run += 1;
+        println!(
+            "{}",
+            color::dim(&format!(
+                "✓ Step {i} finished in {}",
+                format_duration(step_elapsed)
+            ))
+        );
 
         let after = PlanDocument::from_file(plan_path)?.count_remaining();
         if after >= before {
@@ -342,7 +373,17 @@ async fn run_loop_and_handoff(
         }
     }
 
-    println!("{}", color::banner("=== [3/3] HANDOFF ==="));
+    let handoff_prev = prev_step_elapsed
+        .map(|d| format!(" (prev step: {})", format_duration(d)))
+        .unwrap_or_default();
+    println!(
+        "{}",
+        color::banner(&format!(
+            "=== [3/3] HANDOFF [{}]{handoff_prev} ===",
+            now_timestamp()
+        ))
+    );
+    let handoff_started = Instant::now();
     invoke_phase(
         handoff_runner,
         PhaseKind::Handoff,
@@ -352,6 +393,13 @@ async fn run_loop_and_handoff(
         true,
     )
     .await?;
+    println!(
+        "{}",
+        color::dim(&format!(
+            "✓ HANDOFF finished in {}",
+            format_duration(handoff_started.elapsed())
+        ))
+    );
 
     if stalled {
         return Err(FlowError::Stalled);
@@ -390,8 +438,12 @@ async fn run_complete_phase(
 ) -> Result<(), FlowError> {
     println!(
         "{}",
-        color::banner("=== COMPLETE (verify + push + deploy) ===")
+        color::banner(&format!(
+            "=== COMPLETE (verify + push + deploy) [{}] ===",
+            now_timestamp()
+        ))
     );
+    let complete_started = Instant::now();
     if let Some(cato) = &ctx_opts.cato_gate {
         if let CatoStatus::StaleWarn(msg) = cato.check_freshness(&opts.repo_dir)? {
             eprintln!(
@@ -441,6 +493,14 @@ async fn run_complete_phase(
         );
         mem.record_summary(&ctx_opts.project_name, &summary).await;
     }
+
+    println!(
+        "{}",
+        color::dim(&format!(
+            "✓ COMPLETE finished in {}",
+            format_duration(complete_started.elapsed())
+        ))
+    );
 
     Ok(())
 }
