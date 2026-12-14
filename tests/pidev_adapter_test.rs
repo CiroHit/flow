@@ -11,17 +11,20 @@ use tokio::sync::mpsc;
 async fn streams_ndjson_events_and_handles_non_json_lines() {
     let dir = tempdir().expect("tempdir");
     let script = dir.path().join("mock-pi.sh");
+    let dir_path = dir.path().display().to_string();
     fs::write(
         &script,
-        r#"#!/usr/bin/env bash
-echo '{"type":"turn_start"}'
-echo '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"..."}}'
-echo '{"type":"tool_execution_start","toolName":"read","args":{"path":"src/main.rs"}}'
-echo '{"type":"tool_execution_end","toolName":"read","isError":false}'
+        format!(
+            r#"#!/usr/bin/env bash
+echo '{{"type":"turn_start"}}'
+echo '{{"type":"message_update","assistantMessageEvent":{{"type":"thinking_delta","delta":"..."}}}}'
+echo '{{"type":"tool_execution_start","toolName":"read","args":{{"path":"{dir_path}/src/main.rs"}}}}'
+echo '{{"type":"tool_execution_end","toolName":"read","isError":false}}'
 echo 'plain debug line'
-echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Hello "}}'
-echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"world"}}'
-"#,
+echo '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":"Hello "}}}}'
+echo '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":"world"}}}}'
+"#
+        ),
     )
     .expect("write script");
     let mut perms = fs::metadata(&script).expect("meta").permissions();

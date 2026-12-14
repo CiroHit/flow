@@ -100,7 +100,7 @@ impl PhaseRunner for PiDevAdapter {
                     if trimmed.is_empty() {
                         continue;
                     }
-                    if let Some(ev) = parse_ndjson_line(trimmed) {
+                    if let Some(ev) = parse_ndjson_line_with_repo(trimmed, Some(&req.repo_dir)) {
                         if let RunEvent::TextDelta(ref delta) = ev {
                             output_text.push_str(delta);
                         }
@@ -144,6 +144,13 @@ impl PhaseRunner for PiDevAdapter {
 }
 
 pub fn parse_ndjson_line(line: &str) -> Option<RunEvent> {
+    parse_ndjson_line_with_repo(line, None)
+}
+
+pub fn parse_ndjson_line_with_repo(
+    line: &str,
+    repo_dir: Option<&std::path::Path>,
+) -> Option<RunEvent> {
     let val: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(_) => return Some(RunEvent::Info(line.to_string())),
@@ -183,7 +190,7 @@ pub fn parse_ndjson_line(line: &str) -> Option<RunEvent> {
                 .and_then(Value::as_str)
                 .unwrap_or("tool")
                 .to_string();
-            let hint = extract_tool_hint(val.get("args"));
+            let hint = extract_tool_hint(val.get("args"), repo_dir);
             Some(RunEvent::ToolStart { tool, hint })
         }
         "tool_execution_end" => {
@@ -208,8 +215,16 @@ pub fn parse_ndjson_line(line: &str) -> Option<RunEvent> {
     }
 }
 
-fn extract_tool_hint(args: Option<&Value>) -> Option<String> {
+fn extract_tool_hint(args: Option<&Value>, repo_dir: Option<&std::path::Path>) -> Option<String> {
     let obj = args?.as_object()?;
+    let repo_str = repo_dir.map(|p| p.display().to_string());
+    let repo_prefix = repo_str
+        .as_deref()
+        .map(|s| format!("{}/", s.trim_end_matches('/')));
+    let cd_prefix = repo_str
+        .as_deref()
+        .map(|s| format!("cd {} && ", s.trim_end_matches('/')));
+
     for key in [
         "path",
         "file_path",
@@ -222,11 +237,24 @@ fn extract_tool_hint(args: Option<&Value>) -> Option<String> {
     ] {
         if let Some(v) = obj.get(key) {
             if let Some(s) = v.as_str() {
-                let cleaned = s.replace('\n', " ");
-                let truncated: String = cleaned.chars().take(60).collect();
-                if !truncated.is_empty() {
-                    return Some(truncated);
+                let mut cleaned = s.split_whitespace().collect::<Vec<_>>().join(" ");
+                if let Some(cd) = &cd_prefix {
+                    if let Some(rest) = cleaned.strip_prefix(cd.as_str()) {
+                        cleaned = rest.to_string();
+                    }
                 }
+                if let Some(prefix) = &repo_prefix {
+                    cleaned = cleaned.replace(prefix.as_str(), "");
+                }
+                let chars: Vec<char> = cleaned.chars().collect();
+                if chars.is_empty() {
+                    continue;
+                }
+                if chars.len() > 120 {
+                    let truncated: String = chars[..117].iter().collect();
+                    return Some(format!("{truncated}..."));
+                }
+                return Some(cleaned);
             }
         }
     }
