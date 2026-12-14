@@ -10,24 +10,15 @@ fn routes_phases_to_configured_runners() {
         project: ProjectConfig::default(),
         active_profile_name: "local-fast".into(),
         active_profile: Config::default().profiles["local-fast"].clone(),
-        project_name: "sunflower".into(),
+        project_name: "my-app".into(),
     };
 
     let router = PhaseRouter::from_config(&cfg).expect("router");
     assert_eq!(router.for_phase(PhaseKind::Plan).name(), "pi-dev");
     assert_eq!(router.for_phase(PhaseKind::Step).name(), "pi-dev");
-    assert_eq!(
-        router.for_phase(PhaseKind::Triage).name(),
-        "native:parmenide"
-    );
-    assert_eq!(
-        router.for_phase(PhaseKind::Handoff).name(),
-        "native:parmenide"
-    );
-    assert_eq!(
-        router.for_phase(PhaseKind::Complete).name(),
-        "native:parmenide"
-    );
+    assert_eq!(router.for_phase(PhaseKind::Triage).name(), "native:local");
+    assert_eq!(router.for_phase(PhaseKind::Handoff).name(), "native:local");
+    assert_eq!(router.for_phase(PhaseKind::Complete).name(), "native:local");
 }
 
 #[test]
@@ -37,7 +28,7 @@ fn rejects_unknown_provider_in_profile() {
         project: ProjectConfig::default(),
         active_profile_name: "local-fast".into(),
         active_profile: Config::default().profiles["local-fast"].clone(),
-        project_name: "sunflower".into(),
+        project_name: "my-app".into(),
     };
     cfg.active_profile.handoff_runner = "native:missing".into();
 
@@ -55,7 +46,7 @@ fn routes_agy_profile_to_agy_cli_adapter() {
         active_profile: global.profiles["agy"].clone(),
         global,
         project: ProjectConfig::default(),
-        project_name: "sunflower".into(),
+        project_name: "my-app".into(),
     };
 
     let router = PhaseRouter::from_config(&cfg).expect("agy router");

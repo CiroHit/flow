@@ -1,82 +1,78 @@
-# Manuale d'uso `flow` v0.3.0 (Lean Async Local-AI Orchestrator)
+# `flow` User Manual (`pi-flow`)
 
-`flow` è il **binario unico Rust** (`CLI + TUI`) pensato per usare modelli locali (es. `Qwen4-35B-A3B` su `parmenide`) o agenti esterni (`pi`, `agy`, `codex`, `opencode`) come operai asincroni su branch Git isolate, con verifica deterministica e deploy automatico.
+`flow` is a **single-binary Rust orchestrator** (`CLI + TUI`) designed to run local LLMs (OpenAI-compatible endpoints) or external coding agents (`pi`, `agy`, `codex`, `opencode`) asynchronously on isolated Git branches, with deterministic verification and deploy pipelines.
 
 ---
 
-## 1. Installazione e aggiornamento
+## 1. Installation
 
 ```bash
-git clone http://platone:3000/gianluca/pi-flow.git
+git clone https://github.com/gi4nks/pi-flow.git
 cd pi-flow
-make install
+make check && make install
+flow --version
 ```
 
-Installa `~/.local/bin/flow` (verifica con `flow --version` e `flow doctor`).
+`make install` installs the binary to `~/.local/bin/flow`.
 
 ---
 
-## 2. Profili e Runner Agnostici (`pi` opzionale, preset `agy`)
+## 2. Global and Project Configuration
 
-In `~/.config/flow/config.toml` (o `.flow.toml` per progetto via `profile = "..."`):
-- **`local-fast` (default)**: usa `pi-dev` per `plan` e `step` con `step_thinking = "minimal"`.
-- **`agy`**: usa `agy -p "{prompt}" --mode accept-edits` per `plan`, `step`, `triage` e `handoff`.
-- **Altri runner supportati**: `opencode`, `codex`, `lens`, `native:<provider>`.
-
----
-
-## 3. Flusso Git Isolato & Protocollo Crash-Safe
-
-1. **`PLAN`**: con `git.auto_branch = true` (default) crea e attiva la branch `flow/<slug>-<YYYYMMDD>` a partire da `git.branch` (`main`), così `main` non viene mai toccato durante lo sviluppo.
-2. **`STEP LOOP`**:
-   - **Pre-Step Recovery**: se un run precedente è stato interrotto a metà step, mantiene i file sporchi come ripresa senza fare commit parziali; se invece `PLAN.md` aveva già spuntato `[x]` l'ultimo task senza commit, lo riconcilia prima di passare al successivo.
-   - **Post-Step Commit**: dopo ogni task verificato (`after < before`), committa le sole modifiche al codice (`feat(flow): <Tn> — <titolo>`) escludendo `PLAN.md` e `PROGRESS.md`.
-   - **Skip `HANDOFF` LLM**: quando tutti i task sono `[x]`, `flow` salta il handoff LLM.
-
----
-
-## 4. Pipeline `complete` Configurabile & Merge
-
-In `<repo>/.flow.toml`:
+- **`flow setup`** creates the global configuration file (`~/.config/flow/config.toml` on Linux, `~/Library/Application Support/flow/config.toml` on macOS) with default `[providers]`, `[profiles]`, `[harriet]`, and `[integrations]`.
+- **`flow init`** creates `.flow.toml` in the current repository:
 
 ```toml
+project = "my-app"
+profile = "local-fast"   # or "agy", etc.
+pinned_skills = []
+
+[verify]
+gate = "npm run type-check && npm run lint && npm run test"
+
 [git]
-remote = "gitea"
+remote = "origin"
 branch = "main"
 auto_branch = true
 branch_prefix = "flow/"
 auto_commit_step = true
-merge_strategy = "no-ff"   # "no-ff" | "squash" | "ff-only"
+merge_strategy = "no-ff" # "no-ff" | "squash" | "ff-only"
 
 [complete]
 steps = ["verify", "commit", "merge", "push", "deploy", "health"]
+
+[deploy]
+# cmd = "./scripts/deploy.sh"
+# health_url = "http://localhost:3000/api/health"
 ```
 
-- Se `verify` fallisce, `flow complete` si ferma subito **prima** di toccare `main`.
-- `merge` fa checkout su `git.branch`, unisce la branch `flow/*` secondo `merge_strategy` e cancella la branch locale di lavoro.
+---
+
+## 3. Core Workflow (`PLAN -> STEP LOOP -> COMPLETE`)
+
+1. **Git Branching**: `flow "<goal>"` creates `flow/<slug>-<date>` when `auto_branch = true`.
+2. **`[1/3] PLAN`**: creates `PLAN.md` (3–8 micro-tasks) and `PROGRESS.md`.
+3. **`[2/3] STEP LOOP`**: runs one micro-task per fresh context turn, verifies, and commits atomically (`feat(flow): <Tn> — <title>`) excluding `PLAN.md` and `PROGRESS.md`.
+4. **`[3/3] COMPLETE`**: runs `[complete].steps` deterministically. If `verify` fails, `flow complete` aborts **before** touching `main`.
+
+### Crash-Safe Recovery (`flow loop`)
+- **Interrupted mid-step** (dirty tree, task still `[ ]`): `flow` warns and retries the pending task without committing partial work.
+- **Interrupted after `[x]` before commit**: `flow` detects the missing commit in `git log` and reconciles it before moving on.
 
 ---
 
-## 5. Default Lean (`cato` e `sapiens` opt-in)
+## 4. Commands Reference
 
-- **`harriet`**: attivo di default (`enforce`).
-- **`picot`**: on-demand con `--picot` o `flow picot`.
-- **`cato`**: spento di default (`integrations.cato.enabled = false`).
-- **`sapiens`**: spento di default (`integrations.memory.sapiens_url = ""`).
-
----
-
-## 6. Riferimento Comandi
-
-| Comando | Effetto |
+| Command | Effect |
 |---|---|
-| `flow setup [--force]` | Crea `~/.config/flow/config.toml` con i default v0.3.0 |
-| `flow init [--force]` | Crea `.flow.toml` nella root del repository |
-| `flow config show` | Stampa la configurazione risolta (global + project) |
-| `flow doctor` | Verifica `pi`, `harriet`, provider LLM e PicoT |
-| `flow "<obiettivo>" [--profile agy]` | Branch `flow/*` → `PLAN` → `STEP LOOP` (auto-commit) |
-| `flow loop [N]` / `--resume` | Riprende `PLAN.md` esistente con recovery crash-safe |
-| `flow complete` | Esegue `[complete].steps` (`verify`, `commit`, `merge`, `push`, `deploy`, `health`) |
-| `flow analyze "<query>" [--picot] [--out file.md] [--profile nome]` | Analisi read-only (`read,grep,find,ls`, nessun branch/PLAN) + comandi `flow` pronti |
-| `flow craft "<idea>" [--profile nome]` | Chiarificatore interattivo 1-shot (domande sul codice reale → sintesi obiettivo → lancio opzionale) |
-| `flow history` | Mostra gli ultimi run salvati in SQLite (`~/.local/state/flow/runs.db`) |
+| `flow setup [--force]` | Create global `config.toml` |
+| `flow init [--force]` | Create `.flow.toml` in current repository |
+| `flow config show` | Print resolved configuration (global + project) |
+| `flow doctor` | Check `pi`, `harriet`, LLM providers, and integrations |
+| `flow craft "<idea>" [--profile name]` | 1-shot read-only Q&A to refine a rough idea into a `flow` goal |
+| `flow "<goal>" [--profile name]` | Branch `flow/*` → `PLAN` → `STEP LOOP` (auto-commit) |
+| `flow loop [N]` / `--resume` | Resume existing `PLAN.md` with crash-safe recovery |
+| `flow complete` | Run `[complete].steps` (`verify`, `commit`, `merge`, `push`, `deploy`, `health`) |
+| `flow analyze "<query>" [--picot] [--out file.md] [--profile name]` | Read-only analysis (`read,grep,find,ls`) + ready-to-run `flow` commands |
+| `flow history` | Show recent runs stored in SQLite (`~/.local/state/flow/runs.db`) |
+| `flow tui` | Launch interactive terminal UI |

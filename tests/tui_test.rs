@@ -16,7 +16,7 @@ fn tui_renders_plan_tasks_logs_and_view_modes() {
     .expect("write plan");
 
     let mut state = TuiState::new(
-        "sunflower".into(),
+        "my-app".into(),
         "main".into(),
         "local-fast".into(),
         dir.path().to_path_buf(),
@@ -45,7 +45,7 @@ fn tui_renders_plan_tasks_logs_and_view_modes() {
         .iter()
         .map(|c| c.symbol())
         .collect();
-    assert!(buf_str.contains("sunflower"));
+    assert!(buf_str.contains("my-app"));
     assert!(buf_str.contains("Pending item"));
     assert!(buf_str.contains("src/b.rs"));
     assert!(buf_str.contains("[thinking..."));
@@ -53,7 +53,7 @@ fn tui_renders_plan_tasks_logs_and_view_modes() {
 
     // Verify Thinking alone advances log_scroll and renders immediately
     let mut thinking_only = TuiState::new(
-        "sunflower".into(),
+        "my-app".into(),
         "main".into(),
         "local-fast".into(),
         dir.path().to_path_buf(),

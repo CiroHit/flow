@@ -12,13 +12,7 @@ fn store_migrations_events_pagination_and_interrupted_recovery() {
     let store = RunStore::open(&db_path).expect("open 2");
 
     let run = store
-        .create_run(
-            "sunflower",
-            "/tmp/sunflower",
-            Some("Fix bug"),
-            "full",
-            "running",
-        )
+        .create_run("my-app", "/tmp/my-app", Some("Fix bug"), "full", "running")
         .expect("create run");
     let phase_id = store
         .record_phase_start(&run.id, "plan", "pi-dev")
@@ -46,7 +40,7 @@ fn store_migrations_events_pagination_and_interrupted_recovery() {
         .add_artifact(
             &run.id,
             "picot",
-            "http://platone:3030/document/abc",
+            "http://localhost:3030/document/abc",
             Some("deadbeef"),
         )
         .expect("artifact");

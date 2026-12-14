@@ -82,17 +82,17 @@ async fn uploads_html_with_tags_and_verifies_sha256() {
     .expect("write plan");
 
     let (base_url, state) = start_mock_picot(false).await;
-    let res = publish_plan_to_picot(dir.path(), &base_url, "sunflower")
+    let res = publish_plan_to_picot(dir.path(), &base_url, "my-app")
         .await
         .expect("publish should succeed");
 
     assert_eq!(res.document_id, "doc-123");
     assert_eq!(res.version_id, "ver-456");
     assert_eq!(res.status, "imported");
-    assert_eq!(res.tags, "sunflower, da leggere, plan");
+    assert_eq!(res.tags, "my-app, da leggere, plan");
     assert_eq!(
         state.uploaded_tags.lock().expect("lock").as_str(),
-        "sunflower, da leggere, plan"
+        "my-app, da leggere, plan"
     );
 
     let html = String::from_utf8(state.uploaded_bytes.lock().expect("lock").clone()).expect("utf8");
@@ -106,7 +106,7 @@ async fn fails_explicitly_on_sha256_mismatch() {
     fs::write(dir.path().join("PLAN.md"), "- [ ] **T1**: Task\n").expect("write");
 
     let (base_url, _) = start_mock_picot(true).await;
-    let err = publish_plan_to_picot(dir.path(), &base_url, "sunflower")
+    let err = publish_plan_to_picot(dir.path(), &base_url, "my-app")
         .await
         .expect_err("should fail on hash mismatch");
 
@@ -123,17 +123,17 @@ async fn publish_analysis_uploads_escaped_html_with_analysis_tag() {
     let res = publish_analysis_to_picot(
         dir.path(),
         &base_url,
-        "sunflower",
+        "my-app",
         "analizza <script>alert(1)</script> architettura",
         "# Report\n\n- **punto 1**\n- `flow \"test\"`\n\n1. primo step\n\n```bash\nflow \"ok\"\n```\n",
     )
     .await
     .expect("analysis publish should succeed");
 
-    assert_eq!(res.tags, "sunflower, da leggere, analysis");
+    assert_eq!(res.tags, "my-app, da leggere, analysis");
     assert_eq!(
         state.uploaded_tags.lock().expect("lock").as_str(),
-        "sunflower, da leggere, analysis"
+        "my-app, da leggere, analysis"
     );
     let html = String::from_utf8(state.uploaded_bytes.lock().expect("lock").clone()).expect("utf8");
     assert!(html.contains("<!doctype html>"));

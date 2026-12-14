@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
-const PICOT_URL = (process.env.PICOT_URL || "http://platone:3030").replace(/\/+$/, "");
+const PICOT_URL = (process.env.PICOT_URL || "http://localhost:3030").replace(/\/+$/, "");
 
 function parseArgs(argv) {
   const opts = { noUpload: false, out: undefined };

@@ -2,3 +2,5 @@
 *.log
 target/
 dist/
+PLAN.md
+PROGRESS.md

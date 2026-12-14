@@ -52,7 +52,7 @@ async fn fetches_ph_and_sapiens_with_char_budget_and_graceful_offline() {
     };
 
     let ctx = client
-        .fetch_context("sunflower", "fix vinyl")
+        .fetch_context("my-app", "fix vinyl")
         .await
         .expect("should return context");
     assert!(ctx.chars().count() <= 300);
@@ -66,5 +66,5 @@ async fn fetches_ph_and_sapiens_with_char_budget_and_graceful_offline() {
         max_chars: 300,
         timeout_sec: 1,
     };
-    assert!(offline.fetch_context("sunflower", "fix").await.is_none());
+    assert!(offline.fetch_context("my-app", "fix").await.is_none());
 }

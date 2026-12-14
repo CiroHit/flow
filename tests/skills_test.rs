@@ -8,16 +8,16 @@ fn selects_pinned_and_top_relevant_skills_from_thirty_plus_and_stages_symlinks()
     let dir = tempdir().expect("tempdir");
     for i in 1..=30 {
         let name = match i {
-            5 => "sunflower-blueprint".to_string(),
-            12 => "platone-fast-deploy".to_string(),
+            5 => "app-blueprint".to_string(),
+            12 => "fast-deploy".to_string(),
             21 => "tdd".to_string(),
             _ => format!("generic-skill-{i:02}"),
         };
         let skill_dir = dir.path().join(&name);
         fs::create_dir_all(&skill_dir).expect("mkdir");
         let desc = match name.as_str() {
-            "sunflower-blueprint" => "Architecture and UI patterns for sunflower Next.js app",
-            "platone-fast-deploy" => "Zero-rebuild Node.js deploy on platone",
+            "app-blueprint" => "Architecture and UI patterns for my-app Next.js app",
+            "fast-deploy" => "Zero-rebuild Node.js deploy helper",
             "tdd" => "Test-driven development red-green-refactor loop",
             _ => "Unrelated miscellaneous helper skill",
         };
@@ -33,14 +33,14 @@ fn selects_pinned_and_top_relevant_skills_from_thirty_plus_and_stages_symlinks()
 
     let selected = select_skills(
         &scanned,
-        "Fix sunflower Next.js deploy and add test-driven coverage",
-        &["platone-fast-deploy".to_string()],
+        "Fix my-app Next.js deploy and add test-driven coverage",
+        &["fast-deploy".to_string()],
         3,
     );
 
     assert_eq!(selected.len(), 3);
-    assert_eq!(selected[0].name, "platone-fast-deploy");
-    assert!(selected.iter().any(|s| s.name == "sunflower-blueprint"));
+    assert_eq!(selected[0].name, "fast-deploy");
+    assert!(selected.iter().any(|s| s.name == "app-blueprint"));
 
     let staged = stage_selected_skills(&selected)
         .expect("stage")

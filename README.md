@@ -1,43 +1,45 @@
 # flow (`pi-flow`)
 
-Deterministic Rust orchestrator (`CLI` + `TUI`) for asynchronous local-AI coding workflows (`PLAN -> STEP LOOP -> COMPLETE`), designed for smaller context-window models (e.g. `Qwen4-35B-A3B` on `parmenide` at 128K) and agnostic across coding agents (`pi-dev`, `agy`, `codex`, `opencode`, or `native:<provider>`).
+Deterministic Rust orchestrator (`CLI` + `TUI`) for asynchronous local-AI coding workflows (`PLAN -> STEP LOOP -> COMPLETE`), designed for smaller context-window models (e.g. 128K local OpenAI-compatible servers) and agnostic across coding agents (`pi-dev`, `agy`, `codex`, `opencode`, or `native:<provider>`).
 
-## Highlights (v0.3.0)
+## Highlights
 
-- **Lean defaults**: `cato` (`enabled = false`) and `sapiens` (`sapiens_url = ""`) are opt-in; LLM `HANDOFF` is skipped automatically when all tasks in `PLAN.md` are already `[x]`.
-- **Agnostic runners**: built-in `local-fast` (`pi-dev` with `step_thinking = "minimal"`) and `agy` (`agy -p "{prompt}" --mode accept-edits`) profiles.
-- **Isolated Git branch workflow & crash-safe commits**:
-  - `PLAN` creates `flow/<slug>-<YYYYMMDD>` from `main` (`git.auto_branch = true`).
-  - Each verified step creates an atomic commit `feat(flow): <Tn> — <title>` excluding `PLAN.md`/`PROGRESS.md`, with pre-step crash recovery.
-- **Configurable `complete` pipeline**: `[complete].steps = ["verify", "commit", "merge", "push", "deploy", "health"]` with `[git].merge_strategy = "no-ff" | "squash" | "ff-only"`. Never touches `main` if `verify` fails.
+- **Isolated Git workflow**: `flow "<goal>"` creates `flow/<slug>-<date>`, commits each verified step atomically (excluding `PLAN.md` and `PROGRESS.md`), and merges cleanly on `flow complete`.
+- **Crash-safe recovery**: `flow loop` reconciles interrupted commits/dirty trees automatically.
+- **Interactive idea refiner**: `flow craft "<idea>"` inspects the codebase read-only, asks 3–5 concrete questions, synthesizes a sharp goal, and optionally starts `flow`.
+- **Read-only analyzer**: `flow analyze "<query>"` inspects the repo with `--tools read,grep,find,ls` and can export Markdown (`--out`) or HTML (`--picot`).
+- **Deterministic complete pipeline**: configurable `[complete].steps` (`verify -> commit -> merge -> push -> deploy -> health`) with fail-closed abort before merge if verification fails.
+- **Runner agnostic**: switch between `local-fast` (`pi-dev`), `agy`, or any `native:<provider>` OpenAI-compatible endpoint.
 
 ## Install
 
 ```bash
-git clone http://platone:3000/gianluca/pi-flow.git
+git clone https://github.com/gi4nks/pi-flow.git
 cd pi-flow
-make install
+make check && make install
+flow --version
 ```
 
-Installs `~/.local/bin/flow`.
+Requires Rust toolchain (`cargo`), `git`, and at least one configured runner (`pi`, `agy`, or an OpenAI-compatible endpoint in `~/.config/flow/config.toml`).
 
-## Usage
+## Quick Start
 
 ```bash
-flow setup                    # Create default ~/.config/flow/config.toml
+flow setup                    # Create default global config.toml
 flow init                     # Create .flow.toml in current repository
 flow config show              # Inspect resolved config
-flow doctor                   # Check dependencies, Harriet, providers, and PicoT
+flow doctor                   # Check dependencies, providers, and integrations
+flow craft "Export recipes"   # Interactive 1-shot Q&A to refine a rough idea into a flow goal
 flow "Implement feature X"    # Create branch, /plan -> /step loop (auto-commit per step)
 flow "Implement feature X" --profile agy
 flow loop                     # Resume existing PLAN.md
 flow complete                 # Run [complete].steps (verify -> commit -> merge -> push -> deploy -> health)
 flow analyze "Review auth"    # Strict read-only analysis (--picot, --out <file.md>, --profile <name>)
-flow craft "Export recipes"   # Interactive 1-shot Q&A to refine a rough idea into a flow goal
 flow history                  # Show recent runs recorded in SQLite
 ```
 
 ## Documentation & Semantic Versioning
 
-- See [docs/MANUAL.md](docs/MANUAL.md) for the complete user manual (Italian).
+- See [docs/manual.md](docs/manual.md) for the complete user manual.
 - See [CHANGELOG.md](CHANGELOG.md) for release history (`make version`, `make release-dry-run`, `make release-patch|minor|major|auto`, `make package`).
+- Licensed under [MIT](LICENSE).

@@ -33,9 +33,9 @@ fn project_config_overrides_global_profile_and_settings() {
 [profiles.custom]
 plan_runner = "pi-dev"
 step_runner = "pi-dev"
-triage_runner = "native:parmenide"
-handoff_runner = "native:parmenide"
-complete_runner = "native:parmenide"
+triage_runner = "native:local"
+handoff_runner = "native:local"
+complete_runner = "native:local"
 max_skills_per_step = 2
 max_files_per_step = 2
 max_steps = 5
@@ -46,9 +46,9 @@ max_steps = 5
     fs::write(
         dir.path().join(".flow.toml"),
         r#"
-project = "sunflower"
+project = "my-app"
 profile = "custom"
-pinned_skills = ["sunflower-blueprint"]
+pinned_skills = ["app-blueprint"]
 
 [verify]
 gate = "npm test"
@@ -57,10 +57,10 @@ gate = "npm test"
     .expect("write project");
 
     let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("should load");
-    assert_eq!(resolved.project_name, "sunflower");
+    assert_eq!(resolved.project_name, "my-app");
     assert_eq!(resolved.active_profile_name, "custom");
     assert_eq!(resolved.active_profile.max_steps, 5);
-    assert_eq!(resolved.project.pinned_skills, vec!["sunflower-blueprint"]);
+    assert_eq!(resolved.project.pinned_skills, vec!["app-blueprint"]);
     assert_eq!(resolved.project.verify.gate.as_deref(), Some("npm test"));
 }
 

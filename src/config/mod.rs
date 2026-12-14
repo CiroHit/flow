@@ -19,7 +19,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         let mut providers = HashMap::new();
-        providers.insert("parmenide".to_string(), ProviderConfig::default_parmenide());
+        providers.insert("local".to_string(), ProviderConfig::default_local());
 
         let mut profiles = HashMap::new();
         profiles.insert("local-fast".to_string(), ProfileConfig::default());
@@ -30,7 +30,7 @@ impl Default for Config {
                 step_runner: "agy".to_string(),
                 triage_runner: "agy".to_string(),
                 handoff_runner: "agy".to_string(),
-                complete_runner: "native:parmenide".to_string(),
+                complete_runner: "native:local".to_string(),
                 step_thinking: "minimal".to_string(),
                 ..ProfileConfig::default()
             },
@@ -79,17 +79,17 @@ pub struct ProviderConfig {
 
 impl Default for ProviderConfig {
     fn default() -> Self {
-        Self::default_parmenide()
+        Self::default_local()
     }
 }
 
 impl ProviderConfig {
-    pub fn default_parmenide() -> Self {
+    pub fn default_local() -> Self {
         Self {
             kind: "openai-compat".to_string(),
-            base_url: "http://192.168.1.106:8002/v1".to_string(),
-            model: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M".to_string(),
-            api_key_env: Some("GLB_OMLX_API_KEY".to_string()),
+            base_url: "http://localhost:8000/v1".to_string(),
+            model: "local-model".to_string(),
+            api_key_env: Some("OPENAI_API_KEY".to_string()),
             context_window: 131_072,
             max_prompt_tokens: 28_000,
             temperature: 0.6,
@@ -120,9 +120,9 @@ impl Default for ProfileConfig {
         Self {
             plan_runner: "pi-dev".to_string(),
             step_runner: "pi-dev".to_string(),
-            triage_runner: "native:parmenide".to_string(),
-            handoff_runner: "native:parmenide".to_string(),
-            complete_runner: "native:parmenide".to_string(),
+            triage_runner: "native:local".to_string(),
+            handoff_runner: "native:local".to_string(),
+            complete_runner: "native:local".to_string(),
             max_skills_per_step: 3,
             max_files_per_step: 3,
             max_steps: 10,
@@ -167,7 +167,7 @@ pub struct PicotConfig {
 impl Default for PicotConfig {
     fn default() -> Self {
         Self {
-            url: "http://platone:3030".to_string(),
+            url: "http://localhost:3030".to_string(),
             auto_publish_plan: false,
         }
     }

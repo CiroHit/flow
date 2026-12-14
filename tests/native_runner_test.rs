@@ -99,7 +99,7 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
 
     // 1. Direct response
     let url1 = spawn_mock_openai(MockMode::Direct).await;
-    let mut cfg1 = ProviderConfig::default_parmenide();
+    let mut cfg1 = ProviderConfig::default_local();
     cfg1.base_url = url1;
     let runner1 = NativeOpenAiRunner::new("native:mock", cfg1);
     let (tx1, _rx1) = mpsc::channel(16);
@@ -125,7 +125,7 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
 
     // 2. Tool call -> second turn -> final
     let url2 = spawn_mock_openai(MockMode::ToolThenFinal).await;
-    let mut cfg2 = ProviderConfig::default_parmenide();
+    let mut cfg2 = ProviderConfig::default_local();
     cfg2.base_url = url2;
     let runner2 = NativeOpenAiRunner::new("native:mock", cfg2);
     let (tx2, _rx2) = mpsc::channel(16);
@@ -151,7 +151,7 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
 
     // 3. Infinite loop stops at max_tool_turns
     let url3 = spawn_mock_openai(MockMode::InfiniteLoop).await;
-    let mut cfg3 = ProviderConfig::default_parmenide();
+    let mut cfg3 = ProviderConfig::default_local();
     cfg3.base_url = url3;
     let mut runner3 = NativeOpenAiRunner::new("native:mock", cfg3);
     runner3.max_tool_turns = 2;
