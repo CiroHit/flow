@@ -38,7 +38,12 @@ impl MemoryClient {
             }
         }
 
-        if let Some(url) = &self.sapiens_url {
+        if let Some(url) = self
+            .sapiens_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             if let Some(sap_text) = self.query_sapiens(url, &query).await {
                 if !sap_text.trim().is_empty() {
                     snippets.push(format!("[sapiens]\n{sap_text}"));
@@ -56,7 +61,12 @@ impl MemoryClient {
     }
 
     pub async fn record_summary(&self, project: &str, summary: &str) {
-        let Some(url) = &self.sapiens_url else {
+        let Some(url) = self
+            .sapiens_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             return;
         };
         let Ok(client) = reqwest::Client::builder()
