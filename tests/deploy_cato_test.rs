@@ -8,6 +8,8 @@ use pi_flow::config::ProjectConfig;
 use pi_flow::error::FlowError;
 use pi_flow::integrations::cato::{CatoGate, CatoStatus};
 use pi_flow::integrations::deploy::{execute_complete_pipeline, poll_health_url};
+use pi_flow::integrations::git::{current_branch, ensure_workflow_branch};
+use std::process::Command;
 use tempfile::tempdir;
 use tokio::net::TcpListener;
 
@@ -97,4 +99,82 @@ async fn health_poll_succeeds_on_200_and_fails_on_500() {
         .await
         .expect_err("500 must fail");
     assert!(matches!(err, FlowError::Integration("health", _)));
+}
+
+#[tokio::test]
+async fn complete_pipeline_commits_and_merges_and_aborts_before_merge_on_verify_fail() {
+    let dir = tempdir().expect("tempdir");
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["init", "-b", "main"])
+        .status()
+        .expect("git init")
+        .success());
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["config", "user.email", "t@example.com"])
+        .status()
+        .expect("email")
+        .success());
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["config", "user.name", "T"])
+        .status()
+        .expect("name")
+        .success());
+    fs::write(dir.path().join("README.md"), "base\n").expect("write");
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["add", "README.md"])
+        .status()
+        .expect("add")
+        .success());
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["commit", "-m", "chore: base"])
+        .status()
+        .expect("commit")
+        .success());
+
+    let branch = ensure_workflow_branch(dir.path(), "Complete Test", "main", "flow/")
+        .expect("branch")
+        .expect("created");
+    fs::write(dir.path().join("feature.txt"), "ok\n").expect("write feature");
+
+    let cato = CatoGate {
+        enabled: false,
+        binary: "cato".into(),
+        block_on_stale: false,
+    };
+
+    // Failing verify must abort before commit/merge and stay on workflow branch
+    let mut bad_project = ProjectConfig::default();
+    bad_project.verify.gate = Some("exit 1".into());
+    bad_project.complete.steps = vec!["verify".into(), "commit".into(), "merge".into()];
+    let err = execute_complete_pipeline(dir.path(), &bad_project, &cato, None, false)
+        .await
+        .expect_err("verify fail must abort");
+    assert!(matches!(err, FlowError::Integration("verify", _)));
+    assert_eq!(
+        current_branch(dir.path()).expect("cur").as_deref(),
+        Some(branch.as_str())
+    );
+
+    // Passing verify runs commit + merge into main
+    let mut good_project = ProjectConfig::default();
+    good_project.verify.gate = Some("true".into());
+    good_project.complete.steps = vec!["verify".into(), "commit".into(), "merge".into()];
+    execute_complete_pipeline(dir.path(), &good_project, &cato, None, false)
+        .await
+        .expect("complete should succeed");
+    assert_eq!(
+        current_branch(dir.path()).expect("main").as_deref(),
+        Some("main")
+    );
+    assert!(dir.path().join("feature.txt").is_file());
 }

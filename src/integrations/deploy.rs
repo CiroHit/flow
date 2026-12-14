@@ -2,9 +2,10 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::config::ProjectConfig;
+use crate::config::{CompleteConfig, ProjectConfig};
 use crate::error::FlowError;
 use crate::integrations::cato::{CatoGate, CatoStatus};
+use crate::integrations::git::{commit_code_changes, is_git_repo, merge_workflow_branch};
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::ui::color;
 
@@ -125,33 +126,91 @@ pub async fn execute_complete_pipeline(
         eprintln!("Cato warning (stale docs): {msg}");
     }
 
-    if let Some(gate) = &project.verify.gate {
-        println!("{}", color::tool(&format!("> [verify] {gate}")));
-        run_verify_gate(repo_dir, gate)?;
-        println!("{}", color::ok("✓ verify gate OK"));
-    }
+    let steps = if project.complete.steps.is_empty() {
+        CompleteConfig::default().steps
+    } else {
+        project.complete.steps.clone()
+    };
 
-    if push_enabled {
-        let remote = project.git.remote.as_deref().unwrap_or("origin");
-        let branch = project.git.branch.as_deref().unwrap_or("main");
-        println!(
-            "{}",
-            color::tool(&format!("> [git push] {remote} {branch}"))
-        );
-        run_git_push(repo_dir, remote, branch, policy)?;
-        println!("{}", color::ok("✓ git push OK"));
-    }
-
-    if let Some(cmd) = &project.deploy.cmd {
-        println!("{}", color::tool(&format!("> [deploy] {cmd}")));
-        run_deploy_cmd(repo_dir, cmd, policy)?;
-        println!("{}", color::ok("✓ deploy OK"));
-    }
-
-    if let Some(url) = &project.deploy.health_url {
-        println!("{}", color::tool(&format!("> [health] {url}")));
-        poll_health_url(url, 3, 200).await?;
-        println!("{}", color::ok("✓ health OK"));
+    for step in &steps {
+        match step.as_str() {
+            "verify" => {
+                if let Some(gate) = &project.verify.gate {
+                    println!("{}", color::tool(&format!("> [verify] {gate}")));
+                    run_verify_gate(repo_dir, gate)?;
+                    println!("{}", color::ok("✓ verify gate OK"));
+                }
+            }
+            "commit" => {
+                if is_git_repo(repo_dir) {
+                    println!("{}", color::tool("> [commit] staging remaining changes"));
+                    if let Some(sha) =
+                        commit_code_changes(repo_dir, "chore(flow): complete remaining changes")?
+                    {
+                        println!("{}", color::ok(&format!("✓ commit OK ({sha})")));
+                    } else {
+                        println!("{}", color::dim("✓ commit skipped (clean working tree)"));
+                    }
+                }
+            }
+            "merge" => {
+                if is_git_repo(repo_dir) {
+                    let base_branch = project.git.branch.as_deref().unwrap_or("main");
+                    let strategy = project.git.merge_strategy.as_str();
+                    println!(
+                        "{}",
+                        color::tool(&format!("> [merge] into {base_branch} ({strategy})"))
+                    );
+                    if let Some(merged) = merge_workflow_branch(
+                        repo_dir,
+                        base_branch,
+                        &project.git.branch_prefix,
+                        strategy,
+                    )? {
+                        println!(
+                            "{}",
+                            color::ok(&format!("✓ merged {merged} -> {base_branch} ({strategy})"))
+                        );
+                    } else {
+                        println!(
+                            "{}",
+                            color::dim("✓ merge skipped (not on a workflow branch)")
+                        );
+                    }
+                }
+            }
+            "push" => {
+                if push_enabled {
+                    let remote = project.git.remote.as_deref().unwrap_or("origin");
+                    let branch = project.git.branch.as_deref().unwrap_or("main");
+                    println!(
+                        "{}",
+                        color::tool(&format!("> [git push] {remote} {branch}"))
+                    );
+                    run_git_push(repo_dir, remote, branch, policy)?;
+                    println!("{}", color::ok("✓ git push OK"));
+                }
+            }
+            "deploy" => {
+                if let Some(cmd) = &project.deploy.cmd {
+                    println!("{}", color::tool(&format!("> [deploy] {cmd}")));
+                    run_deploy_cmd(repo_dir, cmd, policy)?;
+                    println!("{}", color::ok("✓ deploy OK"));
+                }
+            }
+            "health" => {
+                if let Some(url) = &project.deploy.health_url {
+                    println!("{}", color::tool(&format!("> [health] {url}")));
+                    poll_health_url(url, 3, 200).await?;
+                    println!("{}", color::ok("✓ health OK"));
+                }
+            }
+            other => {
+                return Err(FlowError::Config(format!(
+                    "unknown complete step '{other}'"
+                )));
+            }
+        }
     }
 
     Ok(())
