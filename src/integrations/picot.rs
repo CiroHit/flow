@@ -227,6 +227,219 @@ pub async fn publish_plan_to_picot(
     upload_html_to_picot(picot_url, &filename, &tags, &html).await
 }
 
+fn render_inline_segment(text: &str) -> String {
+    let escaped = escape_html(text);
+    // Replace **bold** first, then *italic*
+    let mut out = String::with_capacity(escaped.len());
+    let mut rest = escaped.as_str();
+    while let Some(start) = rest.find("**") {
+        out.push_str(&render_italic(&rest[..start]));
+        let after_start = &rest[start + 2..];
+        if let Some(end) = after_start.find("**") {
+            out.push_str("<strong>");
+            out.push_str(&render_italic(&after_start[..end]));
+            out.push_str("</strong>");
+            rest = &after_start[end + 2..];
+        } else {
+            out.push_str("**");
+            rest = after_start;
+        }
+    }
+    out.push_str(&render_italic(rest));
+    out
+}
+
+fn render_italic(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('*') {
+        let after_start = &rest[start + 1..];
+        if let Some(end) = after_start.find('*') {
+            if end > 0 {
+                out.push_str(&rest[..start]);
+                out.push_str("<em>");
+                out.push_str(&after_start[..end]);
+                out.push_str("</em>");
+                rest = &after_start[end + 1..];
+                continue;
+            }
+        }
+        out.push_str(&rest[..=start]);
+        rest = after_start;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn render_inline(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('`') {
+        out.push_str(&render_inline_segment(&rest[..start]));
+        let after_start = &rest[start + 1..];
+        if let Some(end) = after_start.find('`') {
+            out.push_str("<code>");
+            out.push_str(&escape_html(&after_start[..end]));
+            out.push_str("</code>");
+            rest = &after_start[end + 1..];
+        } else {
+            out.push('`');
+            rest = after_start;
+        }
+    }
+    out.push_str(&render_inline_segment(rest));
+    out
+}
+
+fn parse_ordered_item(trimmed: &str) -> Option<&str> {
+    let dot = trimmed.find(". ")?;
+    let prefix = &trimmed[..dot];
+    if !prefix.is_empty() && prefix.chars().all(|c| c.is_ascii_digit()) {
+        Some(trimmed[dot + 2..].trim())
+    } else {
+        None
+    }
+}
+
+pub fn markdown_to_html(md: &str) -> String {
+    #[derive(PartialEq)]
+    enum ListKind {
+        None,
+        Unordered,
+        Ordered,
+    }
+
+    let mut out = String::new();
+    let mut in_code = false;
+    let mut list_kind = ListKind::None;
+    let mut para_buf: Vec<String> = Vec::new();
+
+    let flush_para = |out: &mut String, buf: &mut Vec<String>| {
+        if !buf.is_empty() {
+            out.push_str("<p>");
+            out.push_str(&render_inline(&buf.join(" ")));
+            out.push_str("</p>\n");
+            buf.clear();
+        }
+    };
+
+    let close_list = |out: &mut String, kind: &mut ListKind| match kind {
+        ListKind::Unordered => {
+            out.push_str("</ul>\n");
+            *kind = ListKind::None;
+        }
+        ListKind::Ordered => {
+            out.push_str("</ol>\n");
+            *kind = ListKind::None;
+        }
+        ListKind::None => {}
+    };
+
+    for raw_line in md.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+
+        if trimmed.starts_with("```") {
+            flush_para(&mut out, &mut para_buf);
+            close_list(&mut out, &mut list_kind);
+            if in_code {
+                out.push_str("</code></pre>\n");
+                in_code = false;
+            } else {
+                out.push_str("<pre><code>");
+                in_code = true;
+            }
+            continue;
+        }
+
+        if in_code {
+            out.push_str(&escape_html(line));
+            out.push('\n');
+            continue;
+        }
+
+        if trimmed.is_empty() {
+            flush_para(&mut out, &mut para_buf);
+            close_list(&mut out, &mut list_kind);
+            continue;
+        }
+
+        if trimmed == "---" || trimmed == "***" {
+            flush_para(&mut out, &mut para_buf);
+            close_list(&mut out, &mut list_kind);
+            out.push_str("<hr />\n");
+            continue;
+        }
+
+        if let Some(heading) = trimmed
+            .strip_prefix("#### ")
+            .map(|t| ("h4", t))
+            .or_else(|| trimmed.strip_prefix("### ").map(|t| ("h3", t)))
+            .or_else(|| trimmed.strip_prefix("## ").map(|t| ("h2", t)))
+            .or_else(|| trimmed.strip_prefix("# ").map(|t| ("h1", t)))
+        {
+            flush_para(&mut out, &mut para_buf);
+            close_list(&mut out, &mut list_kind);
+            out.push_str(&format!(
+                "<{}>{}</{}>\n",
+                heading.0,
+                render_inline(heading.1.trim()),
+                heading.0
+            ));
+            continue;
+        }
+
+        if let Some(quote) = trimmed.strip_prefix("> ") {
+            flush_para(&mut out, &mut para_buf);
+            close_list(&mut out, &mut list_kind);
+            out.push_str(&format!(
+                "<blockquote>{}</blockquote>\n",
+                render_inline(quote.trim())
+            ));
+            continue;
+        }
+
+        if let Some(item) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
+            flush_para(&mut out, &mut para_buf);
+            if list_kind == ListKind::Ordered {
+                close_list(&mut out, &mut list_kind);
+            }
+            if list_kind == ListKind::None {
+                out.push_str("<ul>\n");
+                list_kind = ListKind::Unordered;
+            }
+            out.push_str(&format!("  <li>{}</li>\n", render_inline(item.trim())));
+            continue;
+        }
+
+        if let Some(item) = parse_ordered_item(trimmed) {
+            flush_para(&mut out, &mut para_buf);
+            if list_kind == ListKind::Unordered {
+                close_list(&mut out, &mut list_kind);
+            }
+            if list_kind == ListKind::None {
+                out.push_str("<ol>\n");
+                list_kind = ListKind::Ordered;
+            }
+            out.push_str(&format!("  <li>{}</li>\n", render_inline(item)));
+            continue;
+        }
+
+        close_list(&mut out, &mut list_kind);
+        para_buf.push(trimmed.to_string());
+    }
+
+    flush_para(&mut out, &mut para_buf);
+    close_list(&mut out, &mut list_kind);
+    if in_code {
+        out.push_str("</code></pre>\n");
+    }
+    out
+}
+
 pub fn render_analysis_html(
     project_name: &str,
     branch: &str,
@@ -236,7 +449,7 @@ pub fn render_analysis_html(
     let esc_proj = escape_html(project_name);
     let esc_branch = escape_html(branch);
     let esc_query = escape_html(query);
-    let esc_report = escape_html(markdown_report);
+    let rendered_report = markdown_to_html(markdown_report);
 
     format!(
         r#"<!doctype html>
@@ -246,15 +459,25 @@ pub fn render_analysis_html(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{esc_proj} — Analysis Report</title>
   <style>
-    :root {{ --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --border: #334155; }}
-    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 2rem 1rem; line-height: 1.6; }}
-    .container {{ max-width: 900px; margin: 0 auto; }}
+    :root {{ --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --border: #334155; --code-bg: #0b1220; }}
+    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 2rem 1rem; line-height: 1.65; }}
+    .container {{ max-width: 920px; margin: 0 auto; }}
     header {{ background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1.5rem; margin-bottom: 1.5rem; }}
-    h1 {{ margin: 0 0 0.5rem 0; font-size: 1.5rem; color: var(--accent); }}
+    header h1 {{ margin: 0 0 0.5rem 0; font-size: 1.5rem; color: var(--accent); }}
     .meta {{ color: var(--muted); font-size: 0.9rem; }}
     .query-box {{ background: var(--card); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1.5rem; }}
-    .report-box {{ background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1.5rem; }}
-    pre {{ white-space: pre-wrap; word-wrap: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.9rem; margin: 0; color: var(--text); }}
+    .report-box {{ background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1.5rem 1.75rem; }}
+    .report-box h1 {{ font-size: 1.45rem; color: var(--accent); margin: 0 0 0.75rem 0; }}
+    .report-box h2 {{ font-size: 1.2rem; color: #e2e8f0; border-bottom: 1px solid var(--border); padding-bottom: 0.35rem; margin: 1.5rem 0 0.75rem 0; }}
+    .report-box h3 {{ font-size: 1.05rem; color: #cbd5e1; margin: 1.15rem 0 0.5rem 0; }}
+    .report-box p {{ margin: 0.6rem 0; }}
+    .report-box ul, .report-box ol {{ margin: 0.5rem 0 0.9rem 0; padding-left: 1.5rem; }}
+    .report-box li {{ margin: 0.35rem 0; }}
+    .report-box hr {{ border: 0; border-top: 1px solid var(--border); margin: 1.25rem 0; }}
+    .report-box blockquote {{ border-left: 3px solid var(--accent); margin: 0.8rem 0; padding: 0.25rem 0.9rem; color: var(--muted); }}
+    code {{ font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.88em; background: var(--code-bg); padding: 0.15rem 0.38rem; border-radius: 5px; color: #7dd3fc; }}
+    pre {{ background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; overflow-x: auto; margin: 0.9rem 0; }}
+    pre code {{ background: transparent; padding: 0; color: var(--text); font-size: 0.88rem; }}
   </style>
 </head>
 <body>
@@ -267,7 +490,7 @@ pub fn render_analysis_html(
       <strong>Query:</strong> {esc_query}
     </div>
     <div class="report-box">
-      <pre>{esc_report}</pre>
+      {rendered_report}
     </div>
   </div>
 </body>

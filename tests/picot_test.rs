@@ -125,7 +125,7 @@ async fn publish_analysis_uploads_escaped_html_with_analysis_tag() {
         &base_url,
         "sunflower",
         "analizza <script>alert(1)</script> architettura",
-        "# Report\n\n- punto 1\n- `flow \"test\"`\n",
+        "# Report\n\n- **punto 1**\n- `flow \"test\"`\n\n1. primo step\n\n```bash\nflow \"ok\"\n```\n",
     )
     .await
     .expect("analysis publish should succeed");
@@ -139,5 +139,9 @@ async fn publish_analysis_uploads_escaped_html_with_analysis_tag() {
     assert!(html.contains("<!doctype html>"));
     assert!(!html.contains("<script>"));
     assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
-    assert!(html.contains("# Report"));
+    assert!(html.contains("<h1>Report</h1>"));
+    assert!(html.contains("<li><strong>punto 1</strong></li>"));
+    assert!(html.contains("<code>flow &quot;test&quot;</code>"));
+    assert!(html.contains("<ol>\n  <li>primo step</li>\n</ol>"));
+    assert!(html.contains("<pre><code>flow &quot;ok&quot;\n</code></pre>"));
 }
