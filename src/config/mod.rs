@@ -284,6 +284,16 @@ pub fn expand_tilde(input: &str) -> PathBuf {
     PathBuf::from(input)
 }
 
+pub fn global_config_root() -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    dirs::home_dir().map(|h| h.join(".config"))
+}
+
 pub fn default_global_config_path() -> Option<PathBuf> {
     for var in ["FLOW_CONFIG", "PI_FLOW_CONFIG"] {
         if let Ok(p) = std::env::var(var) {
@@ -292,7 +302,7 @@ pub fn default_global_config_path() -> Option<PathBuf> {
             }
         }
     }
-    dirs::config_dir().map(|d| {
+    global_config_root().map(|d| {
         let primary = d.join("flow").join("config.toml");
         if primary.is_file() {
             return primary;

@@ -19,7 +19,7 @@ flow --version
 
 ## 2. Global and Project Configuration
 
-- **`flow setup`** creates the global configuration file (`~/.config/flow/config.toml` on Linux, `~/Library/Application Support/flow/config.toml` on macOS) with default `[providers]`, `[profiles]`, `[harriet]`, and `[integrations]`.
+- **`flow setup`** creates `~/.config/flow/config.toml` (honoring `XDG_CONFIG_HOME` if set) with default `[providers]`, `[profiles]`, `[harriet]`, and `[integrations]`.
 - **`flow init`** creates `.flow.toml` in the current repository:
 
 ```toml
