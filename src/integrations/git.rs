@@ -124,16 +124,14 @@ pub fn commit_code_changes(repo_dir: &Path, message: &str) -> Result<Option<Stri
     if !has_dirty_code_changes(repo_dir)? {
         return Ok(None);
     }
-    let (ok, _, err) = run_git(
-        repo_dir,
-        &["add", "-A", "--", ".", ":!PLAN.md", ":!PROGRESS.md"],
-    )?;
+    let (ok, _, err) = run_git(repo_dir, &["add", "-A"])?;
     if !ok {
         return Err(FlowError::Integration(
             "git",
             format!("git add failed: {err}"),
         ));
     }
+    let _ = run_git(repo_dir, &["reset", "-q", "--", "PLAN.md", "PROGRESS.md"]);
 
     let (nothing_staged, _, _) = run_git(repo_dir, &["diff", "--cached", "--quiet"])?;
     if nothing_staged {

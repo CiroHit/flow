@@ -114,4 +114,14 @@ fn creates_workflow_branch_commits_excluding_plan_and_merges_no_ff_and_squash() 
         Some("main")
     );
     assert!(dir.path().join("b.rs").is_file());
+
+    // Regression: commit_code_changes succeeds when .gitignore ignores PLAN.md and PROGRESS.md
+    fs::write(dir.path().join(".gitignore"), "PLAN.md\nPROGRESS.md\n").expect("gitignore");
+    fs::write(dir.path().join("PLAN.md"), "# Plan\n").expect("plan");
+    fs::write(dir.path().join("PROGRESS.md"), "# Progress\n").expect("prog");
+    fs::write(dir.path().join("c.rs"), "pub fn c() {}\n").expect("c");
+    let sha_c = commit_code_changes(dir.path(), "feat(flow): T2 — c")
+        .expect("commit with gitignored plan")
+        .expect("sha_c");
+    assert!(!sha_c.is_empty());
 }
