@@ -7,8 +7,8 @@
 ## 1. Installation
 
 ```bash
-git clone https://github.com/gi4nks/pi-flow.git
-cd pi-flow
+git clone https://github.com/gi4nks/flow.git
+cd flow
 make check && make install
 flow --version
 ```

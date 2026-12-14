@@ -3,7 +3,7 @@ name = "pi-flow"
 version = "0.5.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/gi4nks/pi-flow"
+repository = "https://github.com/gi4nks/flow"
 description = "Deterministic Rust orchestrator and TUI for local LLM coding workflows"
 
 [[bin]]
