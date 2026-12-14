@@ -656,6 +656,7 @@ async fn invoke_phase(
         disable_default_skills,
         disable_extensions,
         disable_mcp,
+        tools_allowlist: None,
         thinking,
         timeout_sec: opts.timeout_sec,
     };

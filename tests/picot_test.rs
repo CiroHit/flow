@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use pi_flow::error::FlowError;
-use pi_flow::integrations::picot::publish_plan_to_picot;
+use pi_flow::integrations::picot::{publish_analysis_to_picot, publish_plan_to_picot};
 use serde_json::json;
 use tempfile::tempdir;
 use tokio::net::TcpListener;
@@ -113,4 +113,31 @@ async fn fails_explicitly_on_sha256_mismatch() {
     assert!(
         matches!(err, FlowError::Integration("picot", msg) if msg.contains("SHA-256 mismatch"))
     );
+}
+
+#[tokio::test]
+async fn publish_analysis_uploads_escaped_html_with_analysis_tag() {
+    let dir = tempdir().expect("tempdir");
+    let (base_url, state) = start_mock_picot(false).await;
+
+    let res = publish_analysis_to_picot(
+        dir.path(),
+        &base_url,
+        "sunflower",
+        "analizza <script>alert(1)</script> architettura",
+        "# Report\n\n- punto 1\n- `flow \"test\"`\n",
+    )
+    .await
+    .expect("analysis publish should succeed");
+
+    assert_eq!(res.tags, "sunflower, da leggere, analysis");
+    assert_eq!(
+        state.uploaded_tags.lock().expect("lock").as_str(),
+        "sunflower, da leggere, analysis"
+    );
+    let html = String::from_utf8(state.uploaded_bytes.lock().expect("lock").clone()).expect("utf8");
+    assert!(html.contains("<!doctype html>"));
+    assert!(!html.contains("<script>"));
+    assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(html.contains("# Report"));
 }

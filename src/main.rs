@@ -13,9 +13,12 @@ use pi_flow::engine::{run_workflow_with_router, ContextOptions, WorkflowMode, Wo
 use pi_flow::error::{ExitCode, FlowError};
 use pi_flow::integrations::cato::CatoGate;
 use pi_flow::integrations::memory::MemoryClient;
-use pi_flow::integrations::picot::publish_plan_to_picot;
+use pi_flow::integrations::picot::{publish_analysis_to_picot, publish_plan_to_picot};
 use pi_flow::policy::harriet::HarrietPolicyGate;
+use pi_flow::prompts::load_prompt;
+use pi_flow::runners::{PhaseKind, PhaseRequest};
 use pi_flow::store::RunStore;
+use pi_flow::ui::console::spawn_console_renderer;
 use pi_flow::ui::tui::run_tui;
 
 #[derive(Debug, Parser)]
@@ -97,6 +100,20 @@ pub enum Commands {
     Doctor,
     /// Show recent runs from local SQLite store
     History,
+    /// Run a strict read-only analysis of the current project
+    Analyze {
+        /// Analysis question or focus area
+        query: String,
+        /// Publish the analysis report as HTML to PicoT
+        #[arg(long)]
+        picot: bool,
+        /// Write the Markdown report to a local file
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Override profile name (e.g. local-fast, agy)
+        #[arg(long)]
+        profile: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -165,6 +182,85 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                     println!("{} [{}] {} — {:?}", r.id, r.status, r.project, r.goal);
                 }
             }
+            Ok(())
+        }
+        Some(Commands::Analyze {
+            query,
+            picot,
+            out,
+            profile,
+        }) => {
+            let mut resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            if let Some(prof_name) = profile {
+                let prof = resolved
+                    .global
+                    .profiles
+                    .get(&prof_name)
+                    .cloned()
+                    .ok_or_else(|| {
+                        FlowError::Config(format!("unknown profile '{prof_name}' in config"))
+                    })?;
+                resolved.active_profile_name = prof_name;
+                resolved.active_profile = prof;
+            }
+            let router = PhaseRouter::from_config(&resolved)?;
+            let template = load_prompt("analyze")?;
+            let prompt = template.replace("$@", &query);
+            let (tx, rx) = tokio::sync::mpsc::channel(256);
+            let render_handle = spawn_console_renderer(rx);
+
+            println!(
+                "=== ANALYZE (read-only | profile: {}) ===",
+                resolved.active_profile_name
+            );
+            let result = router
+                .for_phase(PhaseKind::Plan)
+                .run(
+                    PhaseRequest {
+                        phase: PhaseKind::Plan,
+                        prompt,
+                        repo_dir: cwd.clone(),
+                        skills_dir: None,
+                        disable_default_skills: true,
+                        disable_extensions: true,
+                        disable_mcp: true,
+                        tools_allowlist: Some("read,grep,find,ls".to_string()),
+                        thinking: Some("low".to_string()),
+                        timeout_sec: provider_timeout_sec(&resolved),
+                    },
+                    tx,
+                )
+                .await?;
+
+            let _ = render_handle.await;
+
+            if !result.output_text.trim().is_empty() {
+                println!("\n{}", result.output_text.trim());
+            }
+
+            if let Some(path) = out {
+                std::fs::write(&path, &result.output_text)?;
+                println!("\nSaved analysis to {}", path.display());
+            }
+
+            if picot {
+                let res = publish_analysis_to_picot(
+                    &cwd,
+                    &resolved.global.integrations.picot.url,
+                    &resolved.project_name,
+                    &query,
+                    &result.output_text,
+                )
+                .await?;
+                println!("\nPicoT Analysis URL: {}", res.document_url);
+                println!(
+                    "Tags: {} ({}, sha256={} verified)",
+                    res.tags,
+                    res.status,
+                    &res.sha256[..12.min(res.sha256.len())]
+                );
+            }
+
             Ok(())
         }
         Some(Commands::Picot) => {

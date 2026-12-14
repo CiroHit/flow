@@ -63,6 +63,9 @@ impl PhaseRunner for PiDevAdapter {
             if req.disable_mcp {
                 cmd.arg("--no-mcp");
             }
+            if let Some(tools) = &req.tools_allowlist {
+                cmd.arg("--tools").arg(tools);
+            }
             if let Some(thinking) = &req.thinking {
                 cmd.arg("--thinking").arg(thinking);
             }

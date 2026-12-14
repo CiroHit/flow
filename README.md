@@ -32,6 +32,7 @@ flow "Implement feature X"    # Create branch, /plan -> /step loop (auto-commit 
 flow "Implement feature X" --profile agy
 flow loop                     # Resume existing PLAN.md
 flow complete                 # Run [complete].steps (verify -> commit -> merge -> push -> deploy -> health)
+flow analyze "Review auth"    # Strict read-only analysis (--picot, --out <file.md>, --profile <name>)
 flow history                  # Show recent runs recorded in SQLite
 ```
 

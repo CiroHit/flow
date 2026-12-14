@@ -222,10 +222,82 @@ pub async fn publish_plan_to_picot(
 
     let branch = detect_git_branch(repo_dir);
     let html = render_plan_html(project_name, &branch, &plan, progress_raw.as_deref());
-    let bytes = html.into_bytes();
-    let local_sha = sha256_hex(&bytes);
     let tags = format!("{project_name}, da leggere, plan");
     let filename = format!("{project_name}-plan.html");
+    upload_html_to_picot(picot_url, &filename, &tags, &html).await
+}
+
+pub fn render_analysis_html(
+    project_name: &str,
+    branch: &str,
+    query: &str,
+    markdown_report: &str,
+) -> String {
+    let esc_proj = escape_html(project_name);
+    let esc_branch = escape_html(branch);
+    let esc_query = escape_html(query);
+    let esc_report = escape_html(markdown_report);
+
+    format!(
+        r#"<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{esc_proj} — Analysis Report</title>
+  <style>
+    :root {{ --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --border: #334155; }}
+    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 2rem 1rem; line-height: 1.6; }}
+    .container {{ max-width: 900px; margin: 0 auto; }}
+    header {{ background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1.5rem; margin-bottom: 1.5rem; }}
+    h1 {{ margin: 0 0 0.5rem 0; font-size: 1.5rem; color: var(--accent); }}
+    .meta {{ color: var(--muted); font-size: 0.9rem; }}
+    .query-box {{ background: var(--card); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1.5rem; }}
+    .report-box {{ background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1.5rem; }}
+    pre {{ white-space: pre-wrap; word-wrap: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.9rem; margin: 0; color: var(--text); }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>{esc_proj} — Analisi</h1>
+      <div class="meta">Branch: <strong>{esc_branch}</strong> | Generato da <code>flow analyze</code></div>
+    </header>
+    <div class="query-box">
+      <strong>Query:</strong> {esc_query}
+    </div>
+    <div class="report-box">
+      <pre>{esc_report}</pre>
+    </div>
+  </div>
+</body>
+</html>
+"#
+    )
+}
+
+pub async fn publish_analysis_to_picot(
+    repo_dir: &Path,
+    picot_url: &str,
+    project_name: &str,
+    query: &str,
+    markdown_report: &str,
+) -> Result<PicotPublishResult, FlowError> {
+    let branch = detect_git_branch(repo_dir);
+    let html = render_analysis_html(project_name, &branch, query, markdown_report);
+    let tags = format!("{project_name}, da leggere, analysis");
+    let filename = format!("{project_name}-analysis.html");
+    upload_html_to_picot(picot_url, &filename, &tags, &html).await
+}
+
+pub async fn upload_html_to_picot(
+    picot_url: &str,
+    filename: &str,
+    tags: &str,
+    html: &str,
+) -> Result<PicotPublishResult, FlowError> {
+    let bytes = html.as_bytes().to_vec();
+    let local_sha = sha256_hex(&bytes);
     let base = picot_url.trim_end_matches('/');
 
     let client = reqwest::Client::builder()
@@ -234,10 +306,12 @@ pub async fn publish_plan_to_picot(
         .map_err(|e| FlowError::Integration("picot", format!("http client init: {e}")))?;
 
     let part = Part::bytes(bytes)
-        .file_name(filename)
+        .file_name(filename.to_string())
         .mime_str("text/html")
         .map_err(|e| FlowError::Integration("picot", format!("mime error: {e}")))?;
-    let form = Form::new().part("file", part).text("tags", tags.clone());
+    let form = Form::new()
+        .part("file", part)
+        .text("tags", tags.to_string());
 
     let res = client
         .post(format!("{base}/api/import"))
@@ -309,7 +383,7 @@ pub async fn publish_plan_to_picot(
         document_id,
         version_id,
         status,
-        tags,
+        tags: tags.to_string(),
         sha256: local_sha,
     })
 }

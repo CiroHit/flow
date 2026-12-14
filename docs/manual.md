@@ -77,4 +77,5 @@ steps = ["verify", "commit", "merge", "push", "deploy", "health"]
 | `flow "<obiettivo>" [--profile agy]` | Branch `flow/*` → `PLAN` → `STEP LOOP` (auto-commit) |
 | `flow loop [N]` / `--resume` | Riprende `PLAN.md` esistente con recovery crash-safe |
 | `flow complete` | Esegue `[complete].steps` (`verify`, `commit`, `merge`, `push`, `deploy`, `health`) |
+| `flow analyze "<query>" [--picot] [--out file.md] [--profile nome]` | Analisi read-only (`read,grep,find,ls`, nessun branch/PLAN) + comandi `flow` pronti |
 | `flow history` | Mostra gli ultimi run salvati in SQLite (`~/.local/state/flow/runs.db`) |

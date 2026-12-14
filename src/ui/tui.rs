@@ -879,6 +879,7 @@ async fn run_phase_to_tui(
                 disable_default_skills,
                 disable_extensions,
                 disable_mcp,
+                tools_allowlist: None,
                 thinking,
                 timeout_sec,
             },

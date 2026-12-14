@@ -44,6 +44,7 @@ echo '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","d
                 disable_default_skills: false,
                 disable_extensions: false,
                 disable_mcp: false,
+                tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 10,
             },
@@ -101,6 +102,7 @@ exit 7
                 disable_default_skills: false,
                 disable_extensions: false,
                 disable_mcp: false,
+                tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 10,
             },
@@ -117,4 +119,55 @@ exit 7
         }
     }
     assert!(saw_error);
+}
+
+#[tokio::test]
+async fn pidev_adapter_passes_tools_allowlist_flag() {
+    let dir = tempdir().expect("tempdir");
+    let args_file = dir.path().join("args.txt");
+    let script = dir.path().join("pi-mock");
+    fs::write(
+        &script,
+        format!(
+            r#"#!/usr/bin/env bash
+printf '%s\n' "$@" > "{}"
+echo '{{"type":"agent_end","messages":[]}}'
+"#,
+            args_file.display()
+        ),
+    )
+    .expect("write script");
+    let mut perms = fs::metadata(&script).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script, perms).expect("chmod");
+
+    let adapter = PiDevAdapter::new(&script);
+    let (tx, _rx) = mpsc::channel(16);
+
+    adapter
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Plan,
+                prompt: "analyze".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: true,
+                disable_extensions: true,
+                disable_mcp: true,
+                tools_allowlist: Some("read,grep,find,ls".into()),
+                thinking: Some("low".into()),
+                timeout_sec: 10,
+            },
+            tx,
+        )
+        .await
+        .expect("should succeed");
+
+    let recorded = fs::read_to_string(&args_file).expect("read args");
+    let lines: Vec<&str> = recorded.lines().collect();
+    let pos = lines
+        .iter()
+        .position(|&l| l == "--tools")
+        .expect("--tools flag missing");
+    assert_eq!(lines.get(pos + 1).copied(), Some("read,grep,find,ls"));
 }
