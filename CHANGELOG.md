@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.5.0] (2026-12-14)
+
+* 1c7d1e7 feat(ui): colorize and format PLAN task lists and Next lines
+
+
 ## [0.4.0] (2026-12-14)
 
 * 1fde327 feat(ui): format and colorize streamed LLM Markdown output
