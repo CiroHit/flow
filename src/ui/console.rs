@@ -69,6 +69,24 @@ fn parse_numbered_prefix(line: &str) -> Option<(&str, &str)> {
     }
 }
 
+pub fn format_task_line(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let (badge, rest) = if let Some(r) = trimmed.strip_prefix("- [x] ") {
+        (color::ok("[x]"), r)
+    } else if let Some(r) = trimmed.strip_prefix("- [X] ") {
+        (color::ok("[x]"), r)
+    } else if let Some(r) = trimmed.strip_prefix("- [ ] ") {
+        (color::warn("[ ]"), r)
+    } else {
+        return format_inline_md(trimmed);
+    };
+
+    let mut formatted = format_inline_md(rest);
+    formatted = formatted.replace("Files:", &color::tool("Files:"));
+    formatted = formatted.replace("Verify:", &color::tool("Verify:"));
+    format!("  {badge} {formatted}")
+}
+
 pub fn format_markdown_line(line: &str, in_code_block: &mut bool) -> String {
     let clean = line.trim_end_matches('\r');
     let trimmed = clean.trim();
@@ -255,5 +273,13 @@ mod tests {
         assert!(format_markdown_line("let x = 1;", &mut in_code).contains("let x = 1;"));
         assert!(format_markdown_line("```", &mut in_code).contains("```"));
         assert!(!in_code);
+
+        let task = format_task_line(
+            "- [ ] **T1**: Add feature | Files: `src/a.rs` | Verify: `cargo test`",
+        );
+        assert!(task.contains("[ ]"));
+        assert!(task.contains("T1"));
+        assert!(task.contains("Files:"));
+        assert!(task.contains("`src/a.rs`"));
     }
 }

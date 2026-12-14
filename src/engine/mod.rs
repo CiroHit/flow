@@ -26,7 +26,7 @@ use crate::integrations::memory::MemoryClient;
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::prompts;
 use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent};
-use crate::ui::console::spawn_console_renderer;
+use crate::ui::console::{format_task_line, spawn_console_renderer};
 use crate::ui::{
     color, format_duration, format_phase_banner, format_subphase_banner, now_timestamp,
 };
@@ -189,7 +189,11 @@ fn handle_dry_run(opts: &WorkflowOptions, plan_path: &Path) -> Result<WorkflowOu
         opts.max_steps
     );
     if let Some(next) = doc.next_task() {
-        println!("Next: {}", next.raw_line.trim());
+        println!(
+            "{} {}",
+            color::step("Next:"),
+            format_task_line(&next.raw_line)
+        );
     }
     Ok(WorkflowOutcome::DryRun { remaining })
 }
@@ -277,7 +281,7 @@ where
         )))
     );
     for task in doc.tasks.iter().filter(|t| !t.done) {
-        println!("{}", task.raw_line);
+        println!("{}", format_task_line(&task.raw_line));
     }
     println!();
 
@@ -292,7 +296,10 @@ where
     }
 
     if !opts.yes {
-        print!("Press Enter to start step loop (or Ctrl+C to abort)... ");
+        print!(
+            "{}",
+            color::warn("Press Enter to start step loop (or Ctrl+C to abort)... ")
+        );
         let _ = io::stdout().flush();
         let mut buf = String::new();
         io::stdin().read_line(&mut buf)?;
@@ -385,7 +392,7 @@ async fn run_loop_and_handoff(
             )))
         );
         if let Some(t) = next {
-            println!("{} {}", color::step("Next:"), t.raw_line.trim());
+            println!("{} {}", color::step("Next:"), format_task_line(&t.raw_line));
         }
 
         let packed = pack_context(&PackRequest {
