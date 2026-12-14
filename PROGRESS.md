@@ -2,12 +2,15 @@
 
 Current plan: `flow` v0.3.0 — Lean Async Local-AI Orchestrator, Git Branch Workflow & Agnostic Runners (see `PLAN.md`).
 
-Next task: T5
+Next task: T6
+
+## T5 — Versione `0.3.0`, `README.md` e `docs/MANUAL.md`
+- **Verify**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (36/36 passed).
+- **Files**: `Cargo.toml`, `README.md`, `docs/MANUAL.md`.
 
 ## T4 — Pipeline `complete` configurabile (`verify`, `commit`, `merge`, `push`, `deploy`, `health`)
-- **Verify**: `cargo test --test deploy_cato_test`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (36/36 passed).
+- **Verify**: `cargo test --test deploy_cato_test`, `cargo test` (36/36 passed).
 - **Files**: `src/integrations/deploy.rs`, `tests/deploy_cato_test.rs`.
-- **Notes**: `execute_complete_pipeline` iterates `project.complete.steps`, supports `commit` and `merge` (`no-ff` | `squash` | `ff-only`), and aborts before `commit`/`merge` if `verify` fails.
 
 ## T3 — Cablare branch, protocollo crash-safe, `step_thinking` e skip `HANDOFF` LLM in `engine`
 - **Verify**: `cargo test --test engine_test`, `cargo test` (35/35 passed).

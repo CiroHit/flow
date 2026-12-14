@@ -1,6 +1,15 @@
 # flow (`pi-flow`)
 
-Deterministic Rust orchestrator & interactive TUI (`flow tui`) for local LLM coding workflows (`PLAN -> STEP -> VERIFY -> HANDOFF -> COMPLETE`), designed for smaller context-window models (Qwen 4 / LocalAI / oMLX) with Harriet policy guardrails, selective skill loading, and ecosystem integrations.
+Deterministic Rust orchestrator (`CLI` + `TUI`) for asynchronous local-AI coding workflows (`PLAN -> STEP LOOP -> COMPLETE`), designed for smaller context-window models (e.g. `Qwen4-35B-A3B` on `parmenide` at 128K) and agnostic across coding agents (`pi-dev`, `agy`, `codex`, `opencode`, or `native:<provider>`).
+
+## Highlights (v0.3.0)
+
+- **Lean defaults**: `cato` (`enabled = false`) and `sapiens` (`sapiens_url = ""`) are opt-in; LLM `HANDOFF` is skipped automatically when all tasks in `PLAN.md` are already `[x]`.
+- **Agnostic runners**: built-in `local-fast` (`pi-dev` with `step_thinking = "minimal"`) and `agy` (`agy -p "{prompt}" --mode accept-edits`) profiles.
+- **Isolated Git branch workflow & crash-safe commits**:
+  - `PLAN` creates `flow/<slug>-<YYYYMMDD>` from `main` (`git.auto_branch = true`).
+  - Each verified step creates an atomic commit `feat(flow): <Tn> — <title>` excluding `PLAN.md`/`PROGRESS.md`, with pre-step crash recovery.
+- **Configurable `complete` pipeline**: `[complete].steps = ["verify", "commit", "merge", "push", "deploy", "health"]` with `[git].merge_strategy = "no-ff" | "squash" | "ff-only"`. Never touches `main` if `verify` fails.
 
 ## Install
 
@@ -10,42 +19,23 @@ cd pi-flow
 make install
 ```
 
-Installs the single `flow` binary into `~/.local/bin/flow`.
+Installs `~/.local/bin/flow`.
 
 ## Usage
 
 ```bash
-# Create default global config (~/.config/flow/config.toml)
-flow setup
-
-# Initialize project overrides (.flow.toml)
-flow init
-
-# Check dependencies, Harriet, providers, and PicoT
-flow doctor
-
-# Launch interactive Terminal UI (TUI)
-flow tui
-
-# Full cycle: /plan -> confirmation -> /step loop -> /handoff
-flow "Analizza e sistema la sezione musica di sunflower"
-
-# Plan only + publish HTML to PicoT
-flow "Obiettivo" --plan-only --picot
-
-# Resume existing PLAN.md (skips /plan, runs remaining steps + /handoff)
-flow loop
-flow loop 4            # max 4 steps
-flow --resume          # alias
-
-# Verify/commit (if needed), git push, and deploy
-flow complete
-
-# Show recent runs recorded in SQLite
-flow history
+flow setup                    # Create default ~/.config/flow/config.toml
+flow init                     # Create .flow.toml in current repository
+flow config show              # Inspect resolved config
+flow doctor                   # Check dependencies, Harriet, providers, and PicoT
+flow "Implement feature X"    # Create branch, /plan -> /step loop (auto-commit per step)
+flow "Implement feature X" --profile agy
+flow loop                     # Resume existing PLAN.md
+flow complete                 # Run [complete].steps (verify -> commit -> merge -> push -> deploy -> health)
+flow history                  # Show recent runs recorded in SQLite
 ```
 
 ## Documentation & Semantic Versioning
 
-- See [docs/manual.md](docs/manual.md) for the complete user manual (Italian).
-- See [CHANGELOG.md](CHANGELOG.md) for release history (`SemVer` managed via `make version`, `make release-dry-run`, `make release-patch|minor|major|auto`, `make package`).
+- See [docs/MANUAL.md](docs/MANUAL.md) for the complete user manual (Italian).
+- See [CHANGELOG.md](CHANGELOG.md) for release history (`make version`, `make release-dry-run`, `make release-patch|minor|major|auto`, `make package`).
