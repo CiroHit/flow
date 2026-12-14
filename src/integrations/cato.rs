@@ -29,7 +29,7 @@ impl CatoGate {
     }
 
     pub fn check_freshness(&self, repo_dir: &Path) -> Result<CatoStatus, FlowError> {
-        if !self.enabled {
+        if !self.enabled || !repo_dir.join(".agent-config.json").exists() {
             return Ok(CatoStatus::Disabled);
         }
 

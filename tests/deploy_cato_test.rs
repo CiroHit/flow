@@ -50,6 +50,12 @@ fn cato_stale_blocks_only_when_configured() {
         binary: mock_cato.clone(),
         block_on_stale: false,
     };
+    assert_eq!(
+        warn_gate.check_freshness(dir.path()).expect("unconfigured"),
+        CatoStatus::Disabled
+    );
+
+    fs::write(dir.path().join(".agent-config.json"), "{}").expect("write config");
     assert!(matches!(
         warn_gate.check_freshness(dir.path()).expect("warn"),
         CatoStatus::StaleWarn(_)
