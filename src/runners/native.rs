@@ -97,10 +97,12 @@ impl PhaseRunner for NativeOpenAiRunner {
         events: mpsc::Sender<RunEvent>,
     ) -> BoxFuture<'a, Result<PhaseResult, FlowError>> {
         Box::pin(async move {
-            let timeout =
-                Duration::from_secs(self.provider.timeout_sec.max(req.timeout_sec).max(1));
-            let client = reqwest::Client::builder()
-                .timeout(timeout)
+            let raw_timeout = self.provider.timeout_sec.max(req.timeout_sec);
+            let mut builder = reqwest::Client::builder();
+            if raw_timeout > 0 {
+                builder = builder.timeout(Duration::from_secs(raw_timeout));
+            }
+            let client = builder
                 .build()
                 .map_err(|e| FlowError::Runner(format!("http client init: {e}")))?;
 
