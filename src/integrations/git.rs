@@ -1,0 +1,236 @@
+use std::path::Path;
+use std::process::Command;
+
+use chrono::Local;
+
+use crate::error::FlowError;
+
+fn run_git(repo_dir: &Path, args: &[&str]) -> Result<(bool, String, String), FlowError> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(args)
+        .output()
+        .map_err(|e| FlowError::Integration("git", format!("failed to invoke git: {e}")))?;
+    Ok((
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        String::from_utf8_lossy(&out.stderr).trim().to_string(),
+    ))
+}
+
+pub fn is_git_repo(repo_dir: &Path) -> bool {
+    run_git(repo_dir, &["rev-parse", "--is-inside-work-tree"])
+        .is_ok_and(|(ok, out, _)| ok && out == "true")
+}
+
+pub fn current_branch(repo_dir: &Path) -> Result<Option<String>, FlowError> {
+    if !is_git_repo(repo_dir) {
+        return Ok(None);
+    }
+    let (ok, out, err) = run_git(repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    if !ok || out.is_empty() || out == "HEAD" {
+        if !ok && !err.is_empty() {
+            return Err(FlowError::Integration("git", err));
+        }
+        return Ok(None);
+    }
+    Ok(Some(out))
+}
+
+pub fn slugify_goal(goal: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for c in goal.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+        if slug.len() >= 32 {
+            break;
+        }
+    }
+    let trimmed = slug.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "task".to_string()
+    } else {
+        trimmed
+    }
+}
+
+pub fn ensure_workflow_branch(
+    repo_dir: &Path,
+    goal: &str,
+    base_branch: &str,
+    prefix: &str,
+) -> Result<Option<String>, FlowError> {
+    let Some(cur) = current_branch(repo_dir)? else {
+        return Ok(None);
+    };
+    if cur.starts_with(prefix) {
+        return Ok(Some(cur));
+    }
+    if cur != base_branch {
+        return Ok(None);
+    }
+
+    let date = Local::now().format("%Y%m%d").to_string();
+    let slug = slugify_goal(goal);
+    let target = format!("{prefix}{slug}-{date}");
+
+    let (exists, _, _) = run_git(
+        repo_dir,
+        &["rev-parse", "--verify", &format!("refs/heads/{target}")],
+    )?;
+    let (ok, _, err) = if exists {
+        run_git(repo_dir, &["checkout", &target])?
+    } else {
+        run_git(repo_dir, &["checkout", "-b", &target])?
+    };
+    if !ok {
+        return Err(FlowError::Integration(
+            "git",
+            format!("failed to switch to branch {target}: {err}"),
+        ));
+    }
+    Ok(Some(target))
+}
+
+pub fn has_dirty_code_changes(repo_dir: &Path) -> Result<bool, FlowError> {
+    if !is_git_repo(repo_dir) {
+        return Ok(false);
+    }
+    let (ok, out, err) = run_git(repo_dir, &["status", "--porcelain"])?;
+    if !ok {
+        return Err(FlowError::Integration("git", err));
+    }
+    for line in out.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path = line.get(3..).unwrap_or("").trim();
+        if path != "PLAN.md" && path != "PROGRESS.md" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub fn commit_code_changes(repo_dir: &Path, message: &str) -> Result<Option<String>, FlowError> {
+    if !has_dirty_code_changes(repo_dir)? {
+        return Ok(None);
+    }
+    let (ok, _, err) = run_git(
+        repo_dir,
+        &["add", "-A", "--", ".", ":!PLAN.md", ":!PROGRESS.md"],
+    )?;
+    if !ok {
+        return Err(FlowError::Integration(
+            "git",
+            format!("git add failed: {err}"),
+        ));
+    }
+
+    let (nothing_staged, _, _) = run_git(repo_dir, &["diff", "--cached", "--quiet"])?;
+    if nothing_staged {
+        return Ok(None);
+    }
+
+    let (ok, _, err) = run_git(repo_dir, &["commit", "-m", message])?;
+    if !ok {
+        return Err(FlowError::Integration(
+            "git",
+            format!("git commit failed: {err}"),
+        ));
+    }
+    let (_, sha, _) = run_git(repo_dir, &["rev-parse", "--short", "HEAD"])?;
+    Ok(Some(sha))
+}
+
+pub fn last_commit_subjects(repo_dir: &Path, count: usize) -> Vec<String> {
+    if !is_git_repo(repo_dir) {
+        return Vec::new();
+    }
+    let n = format!("-n{count}");
+    match run_git(repo_dir, &["log", &n, "--format=%s"]) {
+        Ok((true, out, _)) => out
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn merge_workflow_branch(
+    repo_dir: &Path,
+    base_branch: &str,
+    prefix: &str,
+    strategy: &str,
+) -> Result<Option<String>, FlowError> {
+    let Some(cur) = current_branch(repo_dir)? else {
+        return Ok(None);
+    };
+    if cur == base_branch || !cur.starts_with(prefix) {
+        return Ok(None);
+    }
+
+    let (ok, _, err) = run_git(repo_dir, &["checkout", base_branch])?;
+    if !ok {
+        return Err(FlowError::Integration(
+            "git",
+            format!("failed to checkout {base_branch}: {err}"),
+        ));
+    }
+
+    match strategy {
+        "squash" => {
+            let (ok, _, err) = run_git(repo_dir, &["merge", "--squash", &cur])?;
+            if !ok {
+                return Err(FlowError::Integration(
+                    "git",
+                    format!("git merge --squash {cur} failed: {err}"),
+                ));
+            }
+            let (nothing_staged, _, _) = run_git(repo_dir, &["diff", "--cached", "--quiet"])?;
+            if !nothing_staged {
+                let msg = format!("feat(flow): merge {cur}");
+                let (ok, _, err) = run_git(repo_dir, &["commit", "-m", &msg])?;
+                if !ok {
+                    return Err(FlowError::Integration(
+                        "git",
+                        format!("git commit after squash failed: {err}"),
+                    ));
+                }
+            }
+            let _ = run_git(repo_dir, &["branch", "-D", &cur]);
+        }
+        "ff-only" => {
+            let (ok, _, err) = run_git(repo_dir, &["merge", "--ff-only", &cur])?;
+            if !ok {
+                return Err(FlowError::Integration(
+                    "git",
+                    format!("git merge --ff-only {cur} failed: {err}"),
+                ));
+            }
+            let _ = run_git(repo_dir, &["branch", "-d", &cur]);
+        }
+        _ => {
+            let msg = format!("Merge branch '{cur}' into {base_branch}");
+            let (ok, _, err) = run_git(repo_dir, &["merge", "--no-ff", &cur, "-m", &msg])?;
+            if !ok {
+                return Err(FlowError::Integration(
+                    "git",
+                    format!("git merge --no-ff {cur} failed: {err}"),
+                ));
+            }
+            let _ = run_git(repo_dir, &["branch", "-d", &cur]);
+        }
+    }
+
+    Ok(Some(cur))
+}

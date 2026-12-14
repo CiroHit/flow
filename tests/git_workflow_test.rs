@@ -1,0 +1,117 @@
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use pi_flow::integrations::git::{
+    commit_code_changes, current_branch, ensure_workflow_branch, has_dirty_code_changes,
+    last_commit_subjects, merge_workflow_branch,
+};
+use tempfile::tempdir;
+
+fn init_git(dir: &Path) {
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["init", "-b", "main"])
+        .status()
+        .expect("git init")
+        .success());
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["config", "user.email", "test@example.com"])
+        .status()
+        .expect("git email")
+        .success());
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["config", "user.name", "Test"])
+        .status()
+        .expect("git name")
+        .success());
+    fs::write(dir.join("README.md"), "init\n").expect("write");
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["add", "README.md"])
+        .status()
+        .expect("add")
+        .success());
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["commit", "-m", "chore: initial"])
+        .status()
+        .expect("commit")
+        .success());
+}
+
+#[test]
+fn creates_workflow_branch_commits_excluding_plan_and_merges_no_ff_and_squash() {
+    let dir = tempdir().expect("tempdir");
+    init_git(dir.path());
+
+    let branch = ensure_workflow_branch(dir.path(), "Add Custom Theme!", "main", "flow/")
+        .expect("branch")
+        .expect("created");
+    assert!(branch.starts_with("flow/add-custom-theme-"));
+    assert_eq!(
+        current_branch(dir.path()).expect("cur").as_deref(),
+        Some(branch.as_str())
+    );
+    // Idempotent when already on flow/* branch
+    assert_eq!(
+        ensure_workflow_branch(dir.path(), "Other", "main", "flow/")
+            .expect("idempotent")
+            .as_deref(),
+        Some(branch.as_str())
+    );
+
+    // PLAN.md / PROGRESS.md alone do not count as dirty code changes
+    fs::write(dir.path().join("PLAN.md"), "# Plan\n").expect("plan");
+    fs::write(dir.path().join("PROGRESS.md"), "# Progress\n").expect("prog");
+    assert!(!has_dirty_code_changes(dir.path()).expect("dirty check"));
+    assert!(commit_code_changes(dir.path(), "noop")
+        .expect("noop")
+        .is_none());
+
+    // Code file gets committed while PLAN.md/PROGRESS.md stay untracked
+    fs::write(dir.path().join("app.rs"), "fn main() {}\n").expect("app");
+    assert!(has_dirty_code_changes(dir.path()).expect("dirty"));
+    let sha = commit_code_changes(dir.path(), "feat(flow): T1 — add app")
+        .expect("commit")
+        .expect("sha");
+    assert!(!sha.is_empty());
+    assert!(!has_dirty_code_changes(dir.path()).expect("clean code"));
+    assert!(last_commit_subjects(dir.path(), 3)
+        .iter()
+        .any(|s| s == "feat(flow): T1 — add app"));
+
+    // Merge --no-ff back to main and delete workflow branch
+    let merged = merge_workflow_branch(dir.path(), "main", "flow/", "no-ff")
+        .expect("merge")
+        .expect("merged branch");
+    assert_eq!(merged, branch);
+    assert_eq!(
+        current_branch(dir.path()).expect("main").as_deref(),
+        Some("main")
+    );
+    assert!(dir.path().join("app.rs").is_file());
+
+    // Now test squash strategy
+    let branch2 = ensure_workflow_branch(dir.path(), "Squash Feature", "main", "flow/")
+        .expect("branch2")
+        .expect("created2");
+    fs::write(dir.path().join("b.rs"), "pub fn b() {}\n").expect("b");
+    commit_code_changes(dir.path(), "feat(flow): T1 — b").expect("commit b");
+    let merged2 = merge_workflow_branch(dir.path(), "main", "flow/", "squash")
+        .expect("squash")
+        .expect("merged2");
+    assert_eq!(merged2, branch2);
+    assert_eq!(
+        current_branch(dir.path()).expect("main2").as_deref(),
+        Some("main")
+    );
+    assert!(dir.path().join("b.rs").is_file());
+}
