@@ -1,17 +1,17 @@
-Sei in modalità **SOLA LETTURA** (`read`, `grep`, `find`, `ls`). NON modificare file.
+You are in **READ-ONLY** mode (`read`, `grep`, `find`, `ls`). Do NOT modify any file.
 
-Devi sintetizzare l'idea originale dell'utente, il contesto raccolto e le risposte date in **un singolo obiettivo chiaro e auto-contenuto** da passare al comando `flow "<obiettivo>"`.
+Synthesize the user's original idea, the gathered context, and the user's answers into **one single clear, self-contained goal** ready for `flow "<goal>"`.
 
-Idea originale:
+Original idea:
 $IDEA
 
-Contesto e domande:
+Context and questions:
 $QUESTIONS
 
-Risposte utente:
+User answers:
 $ANSWERS
 
-Regole rigide per l'output:
-- Rispondi **SOLO** con il testo dell'obiettivo finale su una singola riga (niente markdown, niente virgolette esterne, niente prefisso `flow`, niente spiegazioni prima o dopo).
-- Includi i file/moduli reali coinvolti, il comportamento atteso (UI/API/validazione/edge case decisi) e la verifica richiesta (es. test unitari/UI).
-- Mantienilo conciso ma completo (indicativamente 180–450 caratteri), così la fase `PLAN` possa generare micro-task precisi al primo colpo.
+Strict output rules:
+- Reply in English with **ONLY** the final goal text on a single line (no markdown, no outer quotes, no `flow` prefix, no extra explanation before or after).
+- Include the real files/modules involved, expected behavior (UI/API/validation/edge cases decided), and verification (e.g. unit/UI tests).
+- Keep it concise yet complete (around 180–450 characters) so `PLAN` can produce accurate micro-tasks on the first try.

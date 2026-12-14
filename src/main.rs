@@ -20,6 +20,7 @@ use pi_flow::runners::{PhaseKind, PhaseRequest};
 use pi_flow::store::RunStore;
 use pi_flow::ui::console::spawn_console_renderer;
 use pi_flow::ui::tui::run_tui;
+use pi_flow::ui::{color, format_duration, format_phase_banner, format_subphase_banner};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -204,20 +205,34 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             let template = load_prompt("analyze")?;
             let prompt = template.replace("$@", &query);
 
+            let started = std::time::Instant::now();
             println!(
-                "=== ANALYZE (read-only | profile: {}) ===",
-                resolved.active_profile_name
+                "{}",
+                color::banner(&format_phase_banner(
+                    "ANALYZE",
+                    Some(&format!(
+                        "read-only | profile: {}",
+                        resolved.active_profile_name
+                    ))
+                ))
             );
             let output_text =
                 run_readonly_prompt(&router, &cwd, prompt, provider_timeout_sec(&resolved)).await?;
 
-            if !output_text.trim().is_empty() {
-                println!("\n{}", output_text.trim());
-            }
+            println!(
+                "\n{}",
+                color::dim(&format!(
+                    "✓ ANALYZE finished in {}",
+                    format_duration(started.elapsed())
+                ))
+            );
 
             if let Some(path) = out {
                 std::fs::write(&path, &output_text)?;
-                println!("\nSaved analysis to {}", path.display());
+                println!(
+                    "{}",
+                    color::ok(&format!("✓ Saved analysis to {}", path.display()))
+                );
             }
 
             if picot {
@@ -229,12 +244,18 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                     &output_text,
                 )
                 .await?;
-                println!("\nPicoT Analysis URL: {}", res.document_url);
                 println!(
-                    "Tags: {} ({}, sha256={} verified)",
-                    res.tags,
-                    res.status,
-                    &res.sha256[..12.min(res.sha256.len())]
+                    "{}",
+                    color::ok(&format!("✓ PicoT Analysis URL: {}", res.document_url))
+                );
+                println!(
+                    "{}",
+                    color::dim(&format!(
+                        "  Tags: {} ({}, sha256={} verified)",
+                        res.tags,
+                        res.status,
+                        &res.sha256[..12.min(res.sha256.len())]
+                    ))
                 );
             }
 
@@ -248,25 +269,43 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             let router = PhaseRouter::from_config(&resolved)?;
             let timeout_sec = provider_timeout_sec(&resolved);
 
+            let q_started = std::time::Instant::now();
             println!(
-                "=== CRAFT [1/2] Analisi & Domande (read-only | profile: {}) ===",
-                resolved.active_profile_name
+                "{}",
+                color::banner(&format_phase_banner(
+                    "CRAFT [1/2] Context & Questions",
+                    Some(&format!(
+                        "read-only | profile: {}",
+                        resolved.active_profile_name
+                    ))
+                ))
             );
             let q_prompt = load_prompt("craft_questions")?.replace("$@", &idea);
             let questions = run_readonly_prompt(&router, &cwd, q_prompt, timeout_sec).await?;
-            println!("\n{}\n", questions.trim());
+            println!(
+                "\n{}",
+                color::dim(&format!(
+                    "✓ Questions ready in {}",
+                    format_duration(q_started.elapsed())
+                ))
+            );
 
-            print!("Risposte (es. \"1A, 2B\" o Invio per le opzioni consigliate): ");
+            println!("{}", color::step(&format_subphase_banner("Your Answers")));
+            print!("Answers (e.g. \"1A, 2B\" or Enter for recommended): ");
             io::stdout().flush().map_err(FlowError::Io)?;
             let mut answers = String::new();
             io::stdin().read_line(&mut answers).map_err(FlowError::Io)?;
             let answers = if answers.trim().is_empty() {
-                "Accetta tutte le opzioni consigliate (A).".to_string()
+                "Accept all recommended options (A).".to_string()
             } else {
                 answers.trim().to_string()
             };
 
-            println!("\n=== CRAFT [2/2] Sintesi Obiettivo ===");
+            let s_started = std::time::Instant::now();
+            println!(
+                "{}",
+                color::banner(&format_phase_banner("CRAFT [2/2] Goal Synthesis", None))
+            );
             let s_prompt = load_prompt("craft_synthesize")?
                 .replace("$IDEA", &idea)
                 .replace("$QUESTIONS", questions.trim())
@@ -278,14 +317,22 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                     "craft did not produce a non-empty goal".into(),
                 ));
             }
+            println!(
+                "\n{}",
+                color::dim(&format!(
+                    "✓ Synthesized in {}",
+                    format_duration(s_started.elapsed())
+                ))
+            );
 
-            println!("\nObiettivo pronto:\n  flow \"{goal}\"\n");
-            print!("Avvio subito questo workflow? [y/N]: ");
+            println!("{}", color::step(&format_subphase_banner("Ready Goal")));
+            println!("  flow \"{goal}\"\n");
+            print!("Start this workflow now? [y/N]: ");
             io::stdout().flush().map_err(FlowError::Io)?;
             let mut confirm = String::new();
             io::stdin().read_line(&mut confirm).map_err(FlowError::Io)?;
             let c = confirm.trim().to_lowercase();
-            if matches!(c.as_str(), "y" | "yes" | "s" | "si") {
+            if matches!(c.as_str(), "y" | "yes") {
                 let opts = WorkflowOptions {
                     mode: WorkflowMode::PlanAndLoop,
                     goal: Some(goal),

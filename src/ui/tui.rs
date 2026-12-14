@@ -84,7 +84,7 @@ impl TuiState {
             view_mode: TuiViewMode::Tasks,
             input_mode: TuiInputMode::Normal,
             goal_input: String::new(),
-            logs: vec!["flow TUI pronta. Premi [p] Plan, [l] Loop, [s] Step, [c] Complete, [o] PicoT, [r] History, [q] Quit.".to_string()],
+            logs: vec!["flow TUI ready. Press [p] Plan, [l] Loop, [s] Step, [c] Complete, [o] PicoT, [r] History, [q] Quit.".to_string()],
             log_scroll: 0,
             auto_follow: true,
             status: "Idle".to_string(),
@@ -254,7 +254,7 @@ pub fn render_ui(f: &mut Frame<'_>, state: &TuiState) {
             .split(main_cols[0]);
 
         let items: Vec<ListItem> = if state.tasks.is_empty() {
-            vec![ListItem::new("Nessun PLAN.md (premi [p] per creare)")]
+            vec![ListItem::new("No PLAN.md found (press [p] to create)")]
         } else {
             state
                 .tasks
@@ -299,14 +299,14 @@ pub fn render_ui(f: &mut Frame<'_>, state: &TuiState) {
                 let verify = t.verify.as_deref().unwrap_or("-");
                 format!("Files: {files}\nVerify: {verify}")
             })
-            .unwrap_or_else(|| "Nessun task selezionato".to_string());
+            .unwrap_or_else(|| "No task selected".to_string());
         let detail = Paragraph::new(detail_txt)
             .wrap(Wrap { trim: true })
-            .block(Block::default().borders(Borders::ALL).title("Dettaglio"));
+            .block(Block::default().borders(Borders::ALL).title("Details"));
         f.render_widget(detail, left_rows[1]);
     } else {
         let items: Vec<ListItem> = if state.history.is_empty() {
-            vec![ListItem::new("Nessun run registrato in SQLite.")]
+            vec![ListItem::new("No runs recorded in SQLite.")]
         } else {
             state
                 .history
@@ -375,7 +375,7 @@ pub fn render_ui(f: &mut Frame<'_>, state: &TuiState) {
     f.render_widget(logs, main_cols[1]);
 
     if state.input_mode == TuiInputMode::PlanGoalInput {
-        let input = Paragraph::new(format!("Obiettivo: {}_", state.goal_input)).block(
+        let input = Paragraph::new(format!("Goal: {}_", state.goal_input)).block(
             Block::default()
                 .borders(Borders::ALL)
                 .title("Nuovo /plan (Invio per avviare, Esc per annullare)"),
@@ -635,7 +635,7 @@ async fn execute_tui_action(
         TuiAction::Plan(goal) => {
             let _ = tx
                 .send(TuiMsg::Runner(RunEvent::Info(format!(
-                    "-> Avvio PLAN con {}...",
+                    "-> Starting PLAN with {}...",
                     router.for_phase(PhaseKind::Plan).name()
                 ))))
                 .await;
@@ -675,7 +675,7 @@ async fn execute_tui_action(
                 let _ = st.update_run_status(id, if out.is_ok() { "completed" } else { "failed" });
             }
             out?;
-            Ok("Piano generato in PLAN.md".to_string())
+            Ok("Plan generated in PLAN.md".to_string())
         }
         TuiAction::SingleStep | TuiAction::Loop => {
             let max_steps = if matches!(action, TuiAction::SingleStep) {
@@ -754,7 +754,7 @@ async fn execute_tui_action(
             let _ = tx.send(TuiMsg::Status("Running: HANDOFF".into())).await;
             let _ = tx
                 .send(TuiMsg::Runner(RunEvent::Info(format!(
-                    "-> Avvio HANDOFF con {}...",
+                    "-> Starting HANDOFF with {}...",
                     router.for_phase(PhaseKind::Handoff).name()
                 ))))
                 .await;

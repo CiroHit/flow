@@ -27,7 +27,9 @@ use crate::policy::harriet::HarrietPolicyGate;
 use crate::prompts;
 use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent};
 use crate::ui::console::spawn_console_renderer;
-use crate::ui::{color, format_duration, now_timestamp};
+use crate::ui::{
+    color, format_duration, format_phase_banner, format_subphase_banner, now_timestamp,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowMode {
@@ -223,7 +225,7 @@ where
     }
     println!(
         "{}",
-        color::banner(&format!("=== [1/3] PLAN [{}] ===", now_timestamp()))
+        color::banner(&format_phase_banner("[1/3] PLAN", None))
     );
     let plan_started = Instant::now();
     let template = prompts::load_prompt("plan")?;
@@ -268,7 +270,12 @@ where
         ));
     }
 
-    println!("\n--- Generated PLAN.md ({remaining} tasks) ---");
+    println!(
+        "{}",
+        color::step(&format_subphase_banner(&format!(
+            "Generated PLAN.md ({remaining} tasks)"
+        )))
+    );
     for task in doc.tasks.iter().filter(|t| !t.done) {
         println!("{}", task.raw_line);
     }
@@ -317,10 +324,9 @@ async fn run_loop_and_handoff(
 
     println!(
         "{}",
-        color::banner(&format!(
-            "=== [2/3] STEP LOOP (max {}) [{}] ===",
-            opts.max_steps,
-            now_timestamp()
+        color::banner(&format_phase_banner(
+            &format!("[2/3] STEP LOOP (max {})", opts.max_steps),
+            None
         ))
     );
     for i in 1..=opts.max_steps {
@@ -372,11 +378,11 @@ async fn run_loop_and_handoff(
             .unwrap_or_default();
         println!(
             "{}",
-            color::step(&format!(
-                "--- Step {i}/{} (remaining: {before}) [{}]{prev_note} ---",
+            color::step(&format_subphase_banner(&format!(
+                "Step {i}/{} (remaining: {before}) [{}]{prev_note}",
                 opts.max_steps,
                 now_timestamp()
-            ))
+            )))
         );
         if let Some(t) = next {
             println!("{} {}", color::step("Next:"), t.raw_line.trim());
@@ -466,20 +472,18 @@ async fn run_loop_and_handoff(
     if !stalled && remaining_before_handoff == 0 {
         println!(
             "{}",
-            color::banner(&format!(
-                "=== [3/3] HANDOFF (skipped — all tasks completed) [{}] ===",
-                now_timestamp()
+            color::banner(&format_phase_banner(
+                "[3/3] HANDOFF",
+                Some("skipped — all tasks completed")
             ))
         );
     } else {
-        let handoff_prev = prev_step_elapsed
-            .map(|d| format!(" (prev step: {})", format_duration(d)))
-            .unwrap_or_default();
+        let handoff_prev = prev_step_elapsed.map(|d| format!("prev step: {}", format_duration(d)));
         println!(
             "{}",
-            color::banner(&format!(
-                "=== [3/3] HANDOFF [{}]{handoff_prev} ===",
-                now_timestamp()
+            color::banner(&format_phase_banner(
+                "[3/3] HANDOFF",
+                handoff_prev.as_deref()
             ))
         );
         let handoff_started = Instant::now();
@@ -539,9 +543,9 @@ async fn run_complete_phase(
 ) -> Result<(), FlowError> {
     println!(
         "{}",
-        color::banner(&format!(
-            "=== COMPLETE (verify + push + deploy) [{}] ===",
-            now_timestamp()
+        color::banner(&format_phase_banner(
+            "COMPLETE",
+            Some("verify + commit + merge + push + deploy + health")
         ))
     );
     let complete_started = Instant::now();

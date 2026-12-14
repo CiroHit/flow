@@ -35,6 +35,19 @@ pub fn format_turn_banner(prev_elapsed: Option<Duration>) -> String {
     }
 }
 
+const BANNER_RULE: &str =
+    "────────────────────────────────────────────────────────────────────────";
+
+pub fn format_phase_banner(title: &str, detail: Option<&str>) -> String {
+    let ts = now_timestamp();
+    let suffix = detail.map(|d| format!(" | {d}")).unwrap_or_default();
+    format!("\n{BANNER_RULE}\n▶ {title} [{ts}]{suffix}\n{BANNER_RULE}")
+}
+
+pub fn format_subphase_banner(title: &str) -> String {
+    format!("\n── ▶ {title} ──")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,5 +64,10 @@ mod tests {
 
         let next = format_turn_banner(Some(Duration::from_secs(12)));
         assert!(next.contains("(prev turn: 12.0s)"));
+
+        let phase = format_phase_banner("[1/3] PLAN", Some("prev: 10.0s"));
+        assert!(phase.contains("▶ [1/3] PLAN ["));
+        assert!(phase.contains("| prev: 10.0s"));
+        assert!(phase.contains("────"));
     }
 }

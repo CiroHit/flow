@@ -1,18 +1,18 @@
-Sei in modalità **SOLA LETTURA** (`read`, `grep`, `find`, `ls`). NON modificare file, NON creare branch e NON creare `PLAN.md`.
+You are in **READ-ONLY** mode (`read`, `grep`, `find`, `ls`). Do NOT modify files, do NOT create branches, and do NOT create `PLAN.md`.
 
-Obiettivo: trasformare un'idea vaga dell'utente in poche domande chirurgiche basate sul codice reale di questo repository.
+Goal: turn a vague user idea into a few surgical questions grounded in the real codebase of this repository.
 
-Idea utente:
+User idea:
 $@
 
-Istruzioni:
-1. Ispeziona rapidamente i file rilevanti del repository (struttura, moduli, pattern esistenti, test).
-2. NON fare domande generiche o ovvie (es. "vuoi i test?", "che linguaggio usiamo?"). Chiedi solo le decisioni architetturali/UX/dati realmente aperte per questa feature.
-3. Rispondi in italiano usando esattamente questo formato compatto:
+Instructions:
+1. Quickly inspect the relevant files in the repository (structure, modules, existing patterns, tests).
+2. Do NOT ask generic or obvious questions (e.g., "do you want tests?", "what language?"). Ask only about real architectural, UX, or data decisions that are still open for this feature.
+3. Reply in English using this exact compact format:
 
-Contesto trovato:
-- `<path/file>`: <ruolo in una riga>
+Context found:
+- `<path/file>`: <role in one line>
 
-Domande (da 3 a 5):
-1. <domanda concreta>? — A) <opzione consigliata> (consigliata) | B) <alternativa> | C) <alternativa opzionale>
+Questions (3 to 5):
+1. <concrete question>? — A) <recommended option> (recommended) | B) <alternative> | C) <optional alternative>
 2. ...
