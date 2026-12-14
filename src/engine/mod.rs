@@ -556,7 +556,8 @@ async fn run_complete_phase(
 
     let has_declarative_pipeline = ctx_opts.project_config.verify.gate.is_some()
         || ctx_opts.project_config.deploy.cmd.is_some()
-        || ctx_opts.project_config.deploy.health_url.is_some();
+        || ctx_opts.project_config.deploy.health_url.is_some()
+        || ctx_opts.project_config.git.remote.is_some();
 
     if has_declarative_pipeline {
         let cato_noop = CatoGate {

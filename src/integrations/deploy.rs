@@ -180,7 +180,7 @@ pub async fn execute_complete_pipeline(
                 }
             }
             "push" => {
-                if push_enabled {
+                if push_enabled && is_git_repo(repo_dir) {
                     let remote = project.git.remote.as_deref().unwrap_or("origin");
                     let branch = project.git.branch.as_deref().unwrap_or("main");
                     println!(
