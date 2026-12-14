@@ -390,5 +390,6 @@ fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
         harriet_gate: Some(HarrietPolicyGate::from_config(&cfg.global.harriet)),
         project_config: cfg.project.clone(),
         project_name: cfg.project_name.clone(),
+        step_thinking: cfg.active_profile.step_thinking.clone(),
     }
 }

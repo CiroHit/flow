@@ -71,7 +71,7 @@ impl PhaseRunner for MockRunner {
 }
 
 #[tokio::test]
-async fn full_cycle_completes_all_steps_and_runs_handoff() {
+async fn full_cycle_completes_all_steps_and_skips_llm_handoff() {
     let dir = tempdir().expect("tempdir");
     let runner = MockRunner::new(None);
     let opts = WorkflowOptions {
@@ -104,7 +104,6 @@ async fn full_cycle_completes_all_steps_and_runs_handoff() {
             PhaseKind::Step,
             PhaseKind::Step,
             PhaseKind::Step,
-            PhaseKind::Handoff
         ]
     );
 }

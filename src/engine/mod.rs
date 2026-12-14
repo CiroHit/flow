@@ -18,6 +18,10 @@ use crate::engine::router::PhaseRouter;
 use crate::error::FlowError;
 use crate::integrations::cato::{CatoGate, CatoStatus};
 use crate::integrations::deploy::execute_complete_pipeline;
+use crate::integrations::git::{
+    commit_code_changes, ensure_workflow_branch, has_dirty_code_changes, is_git_repo,
+    last_commit_subjects,
+};
 use crate::integrations::memory::MemoryClient;
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::prompts;
@@ -58,6 +62,7 @@ pub struct ContextOptions {
     pub harriet_gate: Option<HarrietPolicyGate>,
     pub project_config: ProjectConfig,
     pub project_name: String,
+    pub step_thinking: String,
 }
 
 impl Default for ContextOptions {
@@ -73,6 +78,7 @@ impl Default for ContextOptions {
             harriet_gate: None,
             project_config: ProjectConfig::default(),
             project_name: "project".to_string(),
+            step_thinking: "minimal".to_string(),
         }
     }
 }
@@ -199,6 +205,22 @@ where
     let goal = opts.goal.as_deref().ok_or_else(|| {
         FlowError::Usage("provide a goal or use 'loop' with an existing PLAN.md".into())
     })?;
+    if ctx_opts.project_config.git.auto_branch && is_git_repo(&opts.repo_dir) {
+        let base_branch = ctx_opts
+            .project_config
+            .git
+            .branch
+            .as_deref()
+            .unwrap_or("main");
+        if let Some(branch) = ensure_workflow_branch(
+            &opts.repo_dir,
+            goal,
+            base_branch,
+            &ctx_opts.project_config.git.branch_prefix,
+        )? {
+            println!("{}", color::ok(&format!("✓ Workflow branch: {branch}")));
+        }
+    }
     println!(
         "{}",
         color::banner(&format!("=== [1/3] PLAN [{}] ===", now_timestamp()))
@@ -221,6 +243,7 @@ where
         opts,
         skills_path,
         disable_defaults,
+        &ctx_opts.step_thinking,
     )
     .await?;
     drop(staged_dir);
@@ -307,6 +330,43 @@ async fn run_loop_and_handoff(
             break;
         }
         let step_started = Instant::now();
+        let next = doc.next_task();
+        if ctx_opts.project_config.git.auto_commit_step
+            && is_git_repo(&opts.repo_dir)
+            && has_dirty_code_changes(&opts.repo_dir)?
+        {
+            let subjects = last_commit_subjects(&opts.repo_dir, 5);
+            if let Some(last_done) = doc.tasks.iter().rev().find(|t| t.done) {
+                let done_id = last_done.id.as_deref().unwrap_or("task");
+                let marker = format!("feat(flow): {done_id}");
+                if !subjects.iter().any(|s| s.starts_with(&marker)) {
+                    let msg = format!("feat(flow): {done_id} — {}", last_done.title);
+                    if let Some(sha) = commit_code_changes(&opts.repo_dir, &msg)? {
+                        println!(
+                            "{}",
+                            color::ok(&format!("✓ Reconciled commit for {done_id}: {sha}"))
+                        );
+                    }
+                } else if let Some(t) = next {
+                    let next_id = t.id.as_deref().unwrap_or("task");
+                    eprintln!(
+                        "{}",
+                        color::warn(&format!(
+                            "Recovered dirty working tree for pending task {next_id}"
+                        ))
+                    );
+                }
+            } else if let Some(t) = next {
+                let next_id = t.id.as_deref().unwrap_or("task");
+                eprintln!(
+                    "{}",
+                    color::warn(&format!(
+                        "Recovered dirty working tree for pending task {next_id}"
+                    ))
+                );
+            }
+        }
+
         let prev_note = prev_step_elapsed
             .map(|d| format!(" | prev step: {}", format_duration(d)))
             .unwrap_or_default();
@@ -318,7 +378,6 @@ async fn run_loop_and_handoff(
                 now_timestamp()
             ))
         );
-        let next = doc.next_task();
         if let Some(t) = next {
             println!("{} {}", color::step("Next:"), t.raw_line.trim());
         }
@@ -346,6 +405,7 @@ async fn run_loop_and_handoff(
             opts,
             skills_path,
             disable_defaults,
+            &ctx_opts.step_thinking,
         )
         .await?;
         drop(staged_dir);
@@ -390,35 +450,57 @@ async fn run_loop_and_handoff(
             stalled = true;
             break;
         }
+
+        if ctx_opts.project_config.git.auto_commit_step && is_git_repo(&opts.repo_dir) {
+            if let Some(t) = next {
+                let task_id = t.id.as_deref().unwrap_or("task");
+                let msg = format!("feat(flow): {task_id} — {}", t.title);
+                if let Some(sha) = commit_code_changes(&opts.repo_dir, &msg)? {
+                    println!("{}", color::ok(&format!("✓ Committed {task_id}: {sha}")));
+                }
+            }
+        }
     }
 
-    let handoff_prev = prev_step_elapsed
-        .map(|d| format!(" (prev step: {})", format_duration(d)))
-        .unwrap_or_default();
-    println!(
-        "{}",
-        color::banner(&format!(
-            "=== [3/3] HANDOFF [{}]{handoff_prev} ===",
-            now_timestamp()
-        ))
-    );
-    let handoff_started = Instant::now();
-    invoke_phase(
-        handoff_runner,
-        PhaseKind::Handoff,
-        handoff_prompt,
-        opts,
-        None,
-        true,
-    )
-    .await?;
-    println!(
-        "{}",
-        color::dim(&format!(
-            "✓ HANDOFF finished in {}",
-            format_duration(handoff_started.elapsed())
-        ))
-    );
+    let remaining_before_handoff = PlanDocument::from_file(plan_path)?.count_remaining();
+    if !stalled && remaining_before_handoff == 0 {
+        println!(
+            "{}",
+            color::banner(&format!(
+                "=== [3/3] HANDOFF (skipped — all tasks completed) [{}] ===",
+                now_timestamp()
+            ))
+        );
+    } else {
+        let handoff_prev = prev_step_elapsed
+            .map(|d| format!(" (prev step: {})", format_duration(d)))
+            .unwrap_or_default();
+        println!(
+            "{}",
+            color::banner(&format!(
+                "=== [3/3] HANDOFF [{}]{handoff_prev} ===",
+                now_timestamp()
+            ))
+        );
+        let handoff_started = Instant::now();
+        invoke_phase(
+            handoff_runner,
+            PhaseKind::Handoff,
+            handoff_prompt,
+            opts,
+            None,
+            true,
+            &ctx_opts.step_thinking,
+        )
+        .await?;
+        println!(
+            "{}",
+            color::dim(&format!(
+                "✓ HANDOFF finished in {}",
+                format_duration(handoff_started.elapsed())
+            ))
+        );
+    }
 
     if stalled {
         return Err(FlowError::Stalled);
@@ -500,6 +582,7 @@ async fn run_complete_phase(
             opts,
             None,
             true,
+            &ctx_opts.step_thinking,
         )
         .await?;
     }
@@ -549,11 +632,20 @@ async fn invoke_phase(
     opts: &WorkflowOptions,
     skills_dir: Option<PathBuf>,
     disable_default_skills: bool,
+    step_thinking: &str,
 ) -> Result<(), FlowError> {
     let (tx, rx) = mpsc::channel::<RunEvent>(64);
     let ui_task = spawn_console_renderer(rx);
     let (thinking, disable_extensions, disable_mcp) = match phase {
-        PhaseKind::Step | PhaseKind::Handoff => (Some("off".to_string()), true, true),
+        PhaseKind::Step => {
+            let t = if step_thinking.trim().is_empty() {
+                None
+            } else {
+                Some(step_thinking.to_string())
+            };
+            (t, true, true)
+        }
+        PhaseKind::Handoff => (Some("off".to_string()), true, true),
         PhaseKind::Plan | PhaseKind::Triage | PhaseKind::Complete => (None, false, false),
     };
     let req = PhaseRequest {

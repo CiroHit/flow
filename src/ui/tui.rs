@@ -864,7 +864,8 @@ async fn run_phase_to_tui(
         }
     });
     let (thinking, disable_extensions, disable_mcp) = match phase {
-        PhaseKind::Step | PhaseKind::Handoff => (Some("off".to_string()), true, true),
+        PhaseKind::Step => (Some("minimal".to_string()), true, true),
+        PhaseKind::Handoff => (Some("off".to_string()), true, true),
         PhaseKind::Plan | PhaseKind::Triage | PhaseKind::Complete => (None, false, false),
     };
     let runner = router.for_phase(phase);
