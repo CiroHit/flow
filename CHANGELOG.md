@@ -4,6 +4,18 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.4.0] (2026-12-14)
+
+* 1fde327 feat(ui): format and colorize streamed LLM Markdown output
+* 8fefbd4 chore(ui): standardize English output and structured phase delimiters
+* de191c2 feat: add interactive 1-shot flow craft command
+* cfdeb28 fix(complete): run declarative pipeline when git.remote is set and guard push on git repo
+* badbd0e feat(picot): render Markdown analysis reports to safe HTML
+* d6c684e feat: add read-only flow analyze command with PicoT and --out support
+* 2cdcaa0 fix(memory): skip sapiens requests when sapiens_url is empty
+* d4d344b fix(git): use git add -A + reset for PLAN/PROGRESS so gitignored files do not fail
+
+
 ## [0.2.0] (2026-12-13)
 
 - **Rust Orchestrator & Daemon (`pi-flowd`)**: Single binary replacing Bash v1 scripts (preserved in `legacy/`).
