@@ -8,11 +8,12 @@ $@
 Instructions:
 1. Quickly inspect the relevant files in the repository (structure, modules, existing patterns, tests).
 2. Do NOT ask generic or obvious questions (e.g., "do you want tests?", "what language?"). Ask only about real architectural, UX, or data decisions that are still open for this feature.
-3. Reply in English using this exact compact format:
+3. Reply in English using this exact compact format, leaving a blank line between `Context found:` and `Questions` and a blank line between each numbered question:
 
 Context found:
 - `<path/file>`: <role in one line>
 
 Questions (3 to 5):
 1. <concrete question>? — A) <recommended option> (recommended) | B) <alternative> | C) <optional alternative>
-2. ...
+
+2. <concrete question>? — ...

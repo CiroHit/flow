@@ -39,3 +39,19 @@ pub fn err(text: &str) -> String {
 pub fn dim(text: &str) -> String {
     wrap("2", text)
 }
+
+pub fn bold(text: &str) -> String {
+    wrap("1", text)
+}
+
+pub fn heading(text: &str) -> String {
+    wrap("1;33", text)
+}
+
+pub fn code(text: &str) -> String {
+    wrap("33", text)
+}
+
+pub fn accent(text: &str) -> String {
+    wrap("1;35", text)
+}

@@ -7,11 +7,129 @@ use tokio::task::JoinHandle;
 use crate::runners::RunEvent;
 use crate::ui::{color, format_turn_banner};
 
+const RESPONSE_RULE: &str =
+    "────────────────────────────────────────────────────────────────────────";
+
+fn format_inline_segment(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("**") {
+        out.push_str(&highlight_markers(&rest[..start]));
+        let after_start = &rest[start + 2..];
+        if let Some(end) = after_start.find("**") {
+            out.push_str(&color::bold(&after_start[..end]));
+            rest = &after_start[end + 2..];
+        } else {
+            out.push_str("**");
+            rest = after_start;
+        }
+    }
+    out.push_str(&highlight_markers(rest));
+    out
+}
+
+fn highlight_markers(text: &str) -> String {
+    let mut s = text.replace("(recommended)", &color::ok("(recommended)"));
+    s = s.replace(" | ", &color::dim(" | "));
+    for opt in [" A) ", " B) ", " C) ", " D) "] {
+        if s.contains(opt) {
+            let trimmed = opt.trim();
+            s = s.replace(opt, &format!(" {} ", color::tool(trimmed)));
+        }
+    }
+    s
+}
+
+pub fn format_inline_md(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('`') {
+        out.push_str(&format_inline_segment(&rest[..start]));
+        let after_start = &rest[start + 1..];
+        if let Some(end) = after_start.find('`') {
+            let snippet = &after_start[..end];
+            out.push_str(&color::code(&format!("`{snippet}`")));
+            rest = &after_start[end + 1..];
+        } else {
+            out.push('`');
+            rest = after_start;
+        }
+    }
+    out.push_str(&format_inline_segment(rest));
+    out
+}
+
+fn parse_numbered_prefix(line: &str) -> Option<(&str, &str)> {
+    let dot = line.find(". ")?;
+    let num = &line[..dot];
+    if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+        Some((num, &line[dot + 2..]))
+    } else {
+        None
+    }
+}
+
+pub fn format_markdown_line(line: &str, in_code_block: &mut bool) -> String {
+    let clean = line.trim_end_matches('\r');
+    let trimmed = clean.trim();
+
+    if trimmed.starts_with("```") {
+        *in_code_block = !*in_code_block;
+        return color::dim(clean);
+    }
+
+    if *in_code_block {
+        return color::code(clean);
+    }
+
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    if trimmed == "---" || trimmed == "***" {
+        return color::dim(RESPONSE_RULE);
+    }
+
+    if trimmed.starts_with("# ")
+        || trimmed.starts_with("## ")
+        || trimmed.starts_with("### ")
+        || trimmed.starts_with("#### ")
+    {
+        return color::heading(trimmed);
+    }
+
+    if !clean.starts_with(' ') && trimmed.ends_with(':') && trimmed.len() <= 48 {
+        return color::heading(trimmed);
+    }
+
+    if let Some(rest) = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+    {
+        let indent = clean.len() - clean.trim_start().len();
+        let pad = " ".repeat(indent);
+        return format!("{pad}{} {}", color::accent("•"), format_inline_md(rest));
+    }
+
+    if let Some((num, rest)) = parse_numbered_prefix(trimmed) {
+        return format!(
+            "{} {}",
+            color::accent(&format!("{num}.")),
+            format_inline_md(rest)
+        );
+    }
+
+    format_inline_md(clean)
+}
+
 pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut in_thinking = false;
         let mut think_count: usize = 0;
         let mut in_text = false;
+        let mut saw_activity = false;
+        let mut in_code_block = false;
+        let mut line_buf = String::new();
         let mut last_turn_at: Option<Instant> = None;
 
         let end_thinking = |in_thinking: &mut bool, think_count: &mut usize| {
@@ -23,13 +141,24 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()
             }
         };
 
+        let flush_text = |in_text: &mut bool, line_buf: &mut String, in_code_block: &mut bool| {
+            if !line_buf.is_empty() {
+                println!("{}", format_markdown_line(line_buf, in_code_block));
+                line_buf.clear();
+            } else if *in_text {
+                println!();
+            }
+            let _ = io::stdout().flush();
+            *in_text = false;
+            *in_code_block = false;
+        };
+
         while let Some(ev) = rx.recv().await {
             match ev {
                 RunEvent::TurnStart => {
                     end_thinking(&mut in_thinking, &mut think_count);
                     if in_text {
-                        println!();
-                        in_text = false;
+                        flush_text(&mut in_text, &mut line_buf, &mut in_code_block);
                     }
                     let now = Instant::now();
                     let prev = last_turn_at.map(|t| now.saturating_duration_since(t));
@@ -37,10 +166,10 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()
                     println!("{}", color::dim(&format_turn_banner(prev)));
                 }
                 RunEvent::Thinking => {
+                    saw_activity = true;
                     if !in_thinking {
                         if in_text {
-                            println!();
-                            in_text = false;
+                            flush_text(&mut in_text, &mut line_buf, &mut in_code_block);
                         }
                         print!("{}", color::dim("[thinking"));
                         let _ = io::stdout().flush();
@@ -55,15 +184,25 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()
                 }
                 RunEvent::TextDelta(delta) => {
                     end_thinking(&mut in_thinking, &mut think_count);
-                    print!("{delta}");
+                    if !in_text {
+                        if saw_activity {
+                            println!("{}", color::dim(RESPONSE_RULE));
+                        }
+                        in_text = true;
+                    }
+                    line_buf.push_str(&delta);
+                    while let Some(nl) = line_buf.find('\n') {
+                        let line = line_buf[..nl].to_string();
+                        line_buf.drain(..=nl);
+                        println!("{}", format_markdown_line(&line, &mut in_code_block));
+                    }
                     let _ = io::stdout().flush();
-                    in_text = true;
                 }
                 RunEvent::ToolStart { tool, hint } => {
+                    saw_activity = true;
                     end_thinking(&mut in_thinking, &mut think_count);
                     if in_text {
-                        println!();
-                        in_text = false;
+                        flush_text(&mut in_text, &mut line_buf, &mut in_code_block);
                     }
                     match hint {
                         Some(h) => println!("{}", color::tool(&format!("> [{tool}] ({h})"))),
@@ -88,9 +227,33 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()
         }
 
         end_thinking(&mut in_thinking, &mut think_count);
-        if in_text {
-            println!();
-            let _ = io::stdout().flush();
+        if in_text || !line_buf.is_empty() {
+            flush_text(&mut in_text, &mut line_buf, &mut in_code_block);
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_markdown_lines_and_code_blocks() {
+        let mut in_code = false;
+        assert!(format_markdown_line("Context found:", &mut in_code).contains("Context found:"));
+        let bullet = format_markdown_line("- `src/lib.rs`: helper", &mut in_code);
+        assert!(bullet.contains("•"));
+        assert!(bullet.contains("`src/lib.rs`"));
+        assert!(bullet.contains(": helper"));
+        assert!(
+            format_markdown_line("1. Pick A) Yes (recommended) | B) No", &mut in_code)
+                .contains("1.")
+        );
+
+        assert!(format_markdown_line("```rust", &mut in_code).contains("```rust"));
+        assert!(in_code);
+        assert!(format_markdown_line("let x = 1;", &mut in_code).contains("let x = 1;"));
+        assert!(format_markdown_line("```", &mut in_code).contains("```"));
+        assert!(!in_code);
+    }
 }
