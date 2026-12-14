@@ -1,195 +1,58 @@
-# PLAN.md — `pi-flow` v2 (Rust Orchestrator & Daemon per Modelli Locali)
+# Plan: `flow` v0.3.0 — Lean Async Local-AI Orchestrator, Git Branch Workflow & Agnostic Runners
 
 ## Goal
-Evolvere `pi-flow` (`http://platone:3000/gianluca/pi-flow.git`) da script Bash a **binario unico Rust** (`CLI + Daemon`) progettato per modelli locali a contesto ridotto (`Qwen4-35B` su `parmenide`, LocalAI, oMLX), con:
-- **Harriet** come policy & guardrail engine deterministico (`harriet eval`, `harriet on`, `harriet doctor`)
-- **Runner ibrido con routing per fase**: `pi-dev` su `plan`/`step`, runner nativo Rust OpenAI-compatible verso `parmenide` su `triage`/`handoff`/`complete`, più adapter pluggable per `opencode`/`codex`/`lens`
-- **Context Packer & Selective Skills**: caricamento di sole 1–3 skill pertinenti e budget token rigoroso per prevenire context-rot
-- **Daemon resiliente (`axum` + SQLite + SSE)** con modalità `--local`, pronto per Web UI leggera in Fase 5
-- **Integrazioni ecosistema**: Skills (`~/.agents/skills`), PicoT (HTML + SHA-256), `ph`/Sapiens, `cato`, Git & Deploy (`deploy-fast.sh` + health check)
 
----
+Evolvere `flow` (`pi-flow`) verso una v0.3.0 snella, affidabile e agnostica rispetto all'agente AI, ottimizzata per l'uso asincrono con `parmenide` (`Qwen4-35B-A3B` a 128K) o altri tool CLI come `agy`:
+
+1. **Default lean**: spegnere di default `cato` e `sapiens` (restano opt-in da config) e saltare il `HANDOFF` LLM quando tutti i task in `PLAN.md` sono già `[x]`.
+2. **Runner agnostico (`pi` opzionale)**: aggiungere il preset `agy` (`agy -p "{prompt}" --mode accept-edits`) in `GenericCliAdapter` + profilo built-in `agy` in `Config::default()`.
+3. **Qualità + Velocità asincrona**: `step_thinking` configurabile sul profilo (default `"minimal"` per `local-fast`), abbinato a `--thinking-token-budget 1024` nello script `use-splash-fast.sh` su `parmenide`.
+4. **Flusso Git isolato con protocollo di coordinamento crash-safe**:
+   - Branch dedicata (`flow/<slug>-<YYYYMMDD>`) creata da `main` al `PLAN` (se `git.auto_branch = true`).
+   - Commit automatico dopo ogni step completato (`feat(flow): <Tn> — <titolo>`) con protocollo di riconciliazione in caso di crash/interruzione.
+5. **Pipeline `complete` configurabile**:
+   - `[complete].steps` configurabile in `.flow.toml` (default: `["verify", "commit", "merge", "push", "deploy", "health"]`).
+   - `[git].merge_strategy` configurabile (default `"no-ff"`, supporta `"squash"` e `"ff-only"`).
 
 ## Non-Negotiable Constraints & Global Verification Contract
 
-1. **Toolchain**: Rust stable (`rustc 1.99.0` / `cargo 1.99.0` verificati su Mac; su `platone` predisporre build via `rustup` o artifact release).
-2. **Quality Gate obbligatorio al termine di OGNI task**:
-   ```bash
-   cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-   ```
-   Nessun task può essere marcato `[x]` se anche uno solo di questi 3 comandi fallisce o produce warning.
-3. **Sicurezza & Error Handling**:
-   - Vietato `.unwrap()` / `.expect()` in codice di produzione (`src/**`) su I/O, rete, JSON/TOML parsing o input utente (consentiti solo in `#[cfg(test)]` / `tests/`).
-   - Usare `thiserror` / `anyhow` con errori strutturati e codici di uscita CLI coerenti (`0` OK, `1` runtime/stall/policy deny, `2` uso/config invalida).
-   - Validazione TOML rigorosa con `#[serde(deny_unknown_fields)]`.
-4. **Retrocompatibilità CLI al 100%**:
-   Tutti i comandi v1 devono continuare a funzionare identici:
-   `pi-flow "<goal>"`, `pi-flow loop [N]`, `pi-flow LOOP`, `pi-flow resume`, `pi-flow --resume`, `pi-flow complete`, `pi-flow picot`, `--yes`/`-y`, `--plan-only`, `--picot`, `--complete`, `--max-steps <N>`, `--dry-run`, `-h`/`--help`.
-5. **Isolamento dei test**:
-   - I test automatici non devono mai toccare `~/.config`, `~/.pi`, `http://platone:3030`, `parmenide` o repo reali.
-   - Usare `tempfile::tempdir()`, server HTTP mock locali (es. `axum` su porta effimera `127.0.0.1:0` o `wiremock`) e script eseguibili mock per `pi`, `harriet`, `ph`, `cato`.
-6. **Fallback v1**: spostare gli script Bash/Node v1 in `legacy/` all'inizio di Fase 1 senza cancellarli fino al superamento del gate di Fase 1.
+- Stack: Rust (edition 2021), `tokio`, `clap`, `serde`/`toml`, `chrono`, `ratatui`.
+- **Nessuna dipendenza crate nuova** (usare solo i crate già presenti in `Cargo.toml`).
+- **Compatibilità backward**: `.flow.toml` esistenti (come `sunflower/.flow.toml`) devono continuare a parsare senza errori (`#[serde(default, deny_unknown_fields)]`).
+- **Sicurezza Git**: non toccare mai `main` se `verify` fallisce; non committare mai `PLAN.md` o `PROGRESS.md` nei commit applicativi automatici.
+- **Gate globale obbligatorio dopo ogni task**:
+  `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
+- Non marcare `[x]` alcun task finché tutti i test unitari + integrazione sono 100% verdi con 0 warning.
 
----
+## Protocollo di Coordinamento `PLAN.md` ↔ Git Commit (Crash-Safe)
 
-## Fase 1 — Fondazione Rust & Parità Funzionale (MVP)
+1. **Invariante**: un task `Tn` è completato quando è `[x]` in `PLAN.md` **e** le sue modifiche sorgente sono committate sulla branch `flow/<slug>` (escludendo `PLAN.md` e `PROGRESS.md`).
+2. **Pre-Step Recovery (inizio di ogni step)**:
+   - Se `git status --porcelain` è sporco mentre `next_task` è ancora `- [ ]` (run interrotto a metà step): `flow` **non** fa commit parziali, stampa un avviso di ripresa (`Recovered dirty working tree for pending task Tn`) e lascia le modifiche su disco come contesto di ripresa.
+   - Se il working tree è sporco ma `PLAN.md` ha già spuntato l'ultimo task completato `Tk` senza commit corrispondente in `git log -n 5 --oneline` (`feat(flow): Tk`): `flow` esegue il commit di riconciliazione per `Tk` prima di iniziare `Tk+1`.
+3. **Post-Step Commit (fine di ogni step)**:
+   - **Solo** se `after < before` (task `Tn` effettivamente completato e verificato): esegue `git add -A` escludendo `PLAN.md` e `PROGRESS.md`, e se ci sono file in stage crea il commit `feat(flow): <Tn> — <titolo>`.
+   - Se `after >= before` (stallo/errore): **nessun commit**; `git log` contiene solo step verificati.
 
-- [x] **T1.1 — Archiviazione v1 & Scaffold Cargo**
-  - **Scope**: spostare `bin/` e `install.sh` in `legacy/`; creare `Cargo.toml` (`clap`, `tokio`, `serde`, `serde_json`, `toml`, `reqwest`, `rusqlite`, `sha2`, `thiserror`, `anyhow`, `chrono`, `uuid`, `tracing`, `tracing-subscriber`), `Makefile` (`check`, `test`, `build`, `install`, `package`), `src/main.rs`, `src/error.rs`, `src/prompts.rs` (embedding dei 4 file `prompts/*.md` con `include_str!` + override opzionale da `~/.config/pi-flow/prompts/`).
-  - **Files**: `Cargo.toml`, `Makefile`, `src/main.rs`, `src/error.rs`, `src/prompts.rs`, `legacy/*`
-  - **Acceptance**: `pi-flow --help` mostra tutti i subcomandi e flag retrocompatibili; `prompts::load_prompt("plan")` carica il template embedded o l'override.
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && cargo run -- --help`
+## Micro-Tasks (1 Task = 1 Atomic Commit)
 
-- [x] **T1.2 — Configurazione Gerarchica TOML (`config.toml` + `.pi-flow.toml`)**
-  - **Scope**: implementare `src/config/mod.rs` con struct tipizzate (`Config`, `DaemonConfig`, `ProviderConfig`, `ProfileConfig`, `HarrietConfig`, `IntegrationsConfig`, `ProjectConfig`) con `#[serde(deny_unknown_fields)]`, merge `global -> project -> env/CLI`, espansione `~`, default sensati per `parmenide` (`192.168.1.106:8002/v1`) e profilo `local-fast`. Aggiungere `pi-flow init` (genera `.pi-flow.toml` nel repo senza sovrascrivere se esiste, salvo `--force`) e `pi-flow config show`.
-  - **Files**: `src/config/mod.rs`, `src/main.rs`, `tests/config_test.rs`
-  - **Acceptance**: test unitari verificano: (a) chiave sconosciuta rifiutata con errore chiaro, (b) override di `.pi-flow.toml` prevale su `config.toml`, (c) `pi-flow init` idempotente.
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test config_test`
+- [x] **T1**: Config lean, `agy` runner/profile, `step_thinking` e `CompleteConfig`/`GitConfig` — in `src/config/mod.rs` impostare `CatoConfig::default().enabled = false`, `MemoryConfig::default().sapiens_url = ""`, aggiungere `ProfileConfig.step_thinking` (default `"minimal"`), estendere `GitConfig` (`auto_branch: bool`, `branch_prefix: String`, `auto_commit_step: bool`, `merge_strategy: String` default `"no-ff"`), aggiungere `CompleteConfig { steps: Vec<String> }` su `ProjectConfig` (default `["verify", "commit", "merge", "push", "deploy", "health"]`), aggiungere profilo built-in `"agy"` in `Config::default()`, aggiungere `GenericCliAdapter::agy()` in `src/runners/cli.rs` e `"agy"` in `src/engine/router.rs`. | Files: `src/config/mod.rs`, `src/runners/cli.rs`, `src/engine/router.rs`, `tests/config_test.rs`, `tests/router_test.rs` | Verify: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
+- [ ] **T2**: Modulo Git workflow & crash-safe step commits — creare `src/integrations/git.rs` (esportato in `src/integrations/mod.rs`) con: `is_git_repo`, `current_branch`, `ensure_workflow_branch(repo_dir, goal, base_branch, prefix)` (crea `flow/<slug>-<YYYYMMDD>` solo se su base branch, idempotente se già su branch `flow/*`), `has_dirty_code_changes` (ignora `PLAN.md`/`PROGRESS.md`), `commit_code_changes(repo_dir, message)` (esclude `PLAN.md`/`PROGRESS.md`, no-op se nulla in stage), `merge_workflow_branch(repo_dir, base_branch, prefix, strategy)` (`no-ff` | `squash` | `ff-only` + delete branch locale dopo merge riuscito). Scrivere test di integrazione in `tests/git_workflow_test.rs` su repo Git temporaneo. | Files: `src/integrations/git.rs`, `src/integrations/mod.rs`, `tests/git_workflow_test.rs` | Verify: `cargo test --test git_workflow_test && cargo clippy --all-targets -- -D warnings`
+- [ ] **T3**: Cablare branch, protocollo crash-safe, `step_thinking` e skip `HANDOFF` LLM in `engine` — in `src/engine/mod.rs` (e `src/main.rs`, `src/ui/tui.rs`):
+  1. usare `profile.step_thinking` (`"off"` / `"minimal"` / `"low"`) invece di `"off"` hardcoded per `Step`;
+  2. in `run_plan_phase`, se `git.auto_branch` e repo Git, chiamare `ensure_workflow_branch`;
+  3. in `run_loop_and_handoff`, applicare il protocollo Pre-Step Recovery e Post-Step Commit (`git.auto_commit_step`);
+  4. saltare il `HANDOFF` LLM quando `!stalled && remaining == 0` (stampando `=== [3/3] HANDOFF (skipped — all tasks completed) ===`);
+  5. aggiornare `tests/engine_test.rs` per coprire skip handoff a `remaining == 0`, handoff su `stalled`, e auto-commit per step. | Files: `src/engine/mod.rs`, `src/main.rs`, `src/ui/tui.rs`, `tests/engine_test.rs` | Verify: `cargo test --test engine_test && cargo fmt --check && cargo clippy --all-targets -- -D warnings`
+- [ ] **T4**: Pipeline `complete` configurabile (`verify`, `commit`, `merge`, `push`, `deploy`, `health`) — aggiornare `execute_complete_pipeline` in `src/integrations/deploy.rs` per iterare su `project.complete.steps` (con fallback al default se vuoto), supportando ogni step (`verify`, `commit`, `merge` con `git.merge_strategy`, `push` con gate Harriet, `deploy` con gate Harriet, `health`), interrompendo immediatamente se `verify` fallisce (mai toccare `main` su verify rosso). Estendere `tests/deploy_cato_test.rs` con test per ordine configurabile, `commit` + `merge` (`no-ff` e `squash`) e blocco su `verify` fallito. | Files: `src/integrations/deploy.rs`, `tests/deploy_cato_test.rs` | Verify: `cargo test --test deploy_cato_test && cargo fmt --check && cargo clippy --all-targets -- -D warnings`
+- [ ] **T5**: Versione `0.3.0`, aggiornamento `README.md` / `docs/MANUAL.md` / `sunflower/.flow.toml` (esempio) — aggiornare `Cargo.toml` a `0.3.0`, documentare il profilo `agy`, il flusso Git branch+merge, `[complete].steps`, `merge_strategy` e i default lean in `README.md` e `docs/MANUAL.md`. | Files: `Cargo.toml`, `README.md`, `docs/MANUAL.md` | Verify: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
+- [ ] **T6**: Installazione, deploy e aggiornamento `parmenide` — eseguire `make check && make install` su Mac, push su Gitea (`origin main` + tag `v0.3.0`), `git pull && make check && make install` su `platone`, e aggiungere `--thinking-token-budget 1024` a `~/.splash/com.splash.serve.fast.plist` su `parmenide` (senza toccare `com.splash.serve.plist`). | Files: (deploy & remote config) | Verify: `flow --version` → `0.3.0` su Mac e `platone`; `make check` 100% verde su entrambi.
 
-- [x] **T1.3 — Parser `PLAN.md` & `PiDevAdapter` (Streaming NDJSON nativo)**
-  - **Scope**:
-    - `src/engine/plan.rs`: parsing di `PLAN.md` (`count_remaining()`, `next_task()`, `list_tasks()` con stato `done/todo`, id, files, verify).
-    - `src/runners/mod.rs`: trait `PhaseRunner` (`async fn run(&self, req: PhaseRequest, events: mpsc::Sender<RunEvent>) -> Result<PhaseResult>`) e enum `RunEvent` (`Thinking`, `ToolStart`, `ToolEnd`, `TextDelta`, `Error`, `Info`).
-    - `src/runners/pidev.rs`: esegue `pi -p <prompt> --mode json` con `Stdio::null()` su stdin, legge stdout riga per riga in streaming, emette `RunEvent`, gestisce linee non-JSON senza crash, propaga l'exit code reale di `pi`.
-  - **Files**: `src/engine/plan.rs`, `src/runners/mod.rs`, `src/runners/pidev.rs`, `tests/pidev_adapter_test.rs`
-  - **Acceptance**: test con eseguibile shell mock che emette eventi NDJSON (`thinking_delta`, `tool_execution_start`, `text_delta`, `error`, non-JSON, exit code 0 e 1) verifica parsing, streaming e propagazione exit code.
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test pidev_adapter_test`
+## Final Acceptance Checklist
 
-- [x] **T1.4 — Workflow State Machine & Stall Guard**
-  - **Scope**: implementare `src/engine/mod.rs` con il ciclo `PLAN -> STEP LOOP -> HANDOFF -> COMPLETE`:
-    - Rispetta `--dry-run`, `--plan-only`, `--yes/-y`, `--max-steps`, `--complete`, `loop [N]`/`LOOP`/`resume`/`--resume`, `complete`.
-    - **Guardia anti-stallo**: prima e dopo ogni `STEP` conta i `- [ ]`; se `after >= before`, interrompe il loop, esegue comunque `HANDOFF` e ritorna errore `Stalled` (exit code `1`).
-    - Stampa live su terminale formattata da `RunEvent` (`[thinking...`, `> [tool]`, testo).
-  - **Files**: `src/engine/mod.rs`, `src/ui/console.rs`, `tests/engine_test.rs`
-  - **Acceptance**: test con `MockRunner` coprono: (a) ciclo completo 3 step → 0 residui + handoff, (b) stall guard al passo 2 → handoff + exit 1, (c) `--max-steps 2` su 4 task → pausa pulita + handoff, (d) `--plan-only` e `--dry-run` non invocano `STEP`.
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test engine_test`
-
-- [x] **T1.5 — PicoT Publisher Nativo Rust & `pi-flow doctor`**
-  - **Scope**:
-    - `src/integrations/picot.rs`: genera HTML5 self-contained PicoT-safe (zero `<script>`, CSS inline, `<title>`, `<meta name="description">`) da `PLAN.md` + `PROGRESS.md` + git branch/project; carica via multipart `POST /api/import` con tag `<project>, da leggere, plan`; scarica `/api/version/<versionId>` e verifica **SHA-256 byte-per-byte** (fail esplicito in caso di mismatch).
-    - Collegare `--picot` (dopo `/plan`, prima di `--plan-only` e pausa Invio) e `pi-flow picot` standalone.
-    - `src/doctor.rs`: `pi-flow doctor` verifica config valida, `pi` nel PATH, `harriet` nel PATH, raggiungibilità HTTP provider LLM e PicoT (output tabellare chiaro con exit 0 se core OK).
-  - **Files**: `src/integrations/picot.rs`, `src/doctor.rs`, `tests/picot_test.rs`
-  - **Acceptance**: test con server HTTP mock locale verifica upload multipart, tag, SHA-256 match OK e fallimento esplicito su SHA-256 mismatch.
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test picot_test`
-
-- [x] **T1.6 — Gate di Accettazione Fase 1 (Parità v1)**
-  - **Scope**: test di integrazione CLI completo (`tests/cli_e2e_test.rs`) che esegue il binario compilato `pi-flow` su un repo temp con mock `pi` e mock PicoT verificando tutte le varianti CLI v1.
-  - **Files**: `tests/cli_e2e_test.rs`
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && cargo build --release`
-
----
-
-## Fase 2 — Context Engine, Selective Skills & Runner Nativo
-
-- [x] **T2.1 — Selective Skill Selector (`src/context/skills.rs`)**
-  - **Scope**: scansiona `~/.agents/skills/*/SKILL.md` leggendo solo il frontmatter YAML (`name`, `description`), calcola rilevanza rispetto a `goal`/task + `pinned_skills` da `.pi-flow.toml`, seleziona al massimo `max_skills_per_step` (default 3) e prepara una `TempDir` contenente solo i symlink delle skill scelte. Integra il passaggio della skill-dir isolata in `PiDevAdapter` (via `--skills-dir` o env/flags supportati da `pi`, verificati contro `pi --help`).
-  - **Files**: `src/context/skills.rs`, `src/runners/pidev.rs`, `tests/skills_test.rs`
-  - **Acceptance**: su una directory mock con 30 skill, il selector seleziona esattamente `pinned_skills` + top-K pertinenti (<= 3) e la `TempDir` contiene solo quei symlink.
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test skills_test`
-
-- [x] **T2.2 — Context Packer & Token Budget (`src/context/packer.rs`)**
-  - **Scope**: stima deterministica dei token (`chars / 3.5` conservativa), estrazione file citati nel task corrente (`Files: ...`), troncamento controllato per singolo file con header/footer line-range se il bundle supera `max_prompt_tokens`, blocco/warning esplicito se il task viola `max_files_per_step`.
-  - **Files**: `src/context/packer.rs`, `src/context/mod.rs`, `tests/packer_test.rs`
-  - **Acceptance**: test con file grandi verifica che il prompt assemblato non superi mai `max_prompt_tokens` e preservi sempre `PLAN.md` task corrente + `PROGRESS.md` tail.
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test packer_test`
-
-- [x] **T2.3 — Native OpenAI-Compatible Runner (`src/runners/native.rs`)**
-  - **Scope**: client Rust verso endpoint OpenAI-compatible (`POST /chat/completions`) con supporto `temperature`, `top_p`, `max_tokens`, `reasoning_effort`, timeout configurabile e retry con backoff su 429/5xx. Tool loop deterministico con massimo `max_tool_turns` e 5 tool sicuri controllati: `read_file`, `list_files`, `git_status`, `git_diff`, `run_cmd` (con path traversal check: mai fuori repo root).
-  - **Files**: `src/runners/native.rs`, `src/runners/tools.rs`, `tests/native_runner_test.rs`
-  - **Acceptance**: test con mock OpenAI server verifica: (a) risposta diretta, (b) tool call `git_status` -> seconda turn -> risposta finale, (c) blocco path traversal (`../../etc/passwd`), (d) limite `max_tool_turns` anti-loop infinito.
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test native_runner_test`
-
-- [x] **T2.4 — Phase Routing & Gate Fase 2**
-  - **Scope**: `src/engine/router.rs` risolve il runner per fase dal profilo attivo (`plan_runner = "pi-dev"`, `step_runner = "pi-dev"`, `triage_runner = "native:parmenide"`, `handoff_runner = "native:parmenide"`, `complete_runner = "native:parmenide"`). Aggiornare `engine/mod.rs` per usare `PhaseRouter` e `ContextPacker`.
-  - **Files**: `src/engine/router.rs`, `src/engine/mod.rs`, `tests/router_test.rs`
-  - **Acceptance**: test verifica che `PLAN`/`STEP` vadano su `PiDevAdapter` e `HANDOFF`/`COMPLETE` su `NativeOpenAiRunner`, con fallback configurabile.
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
-
----
-
-## Fase 3 — Harriet Control Plane & Integrazioni Ecosistema
-
-- [x] **T3.1 — Harriet Policy Gate (`src/policy/harriet.rs`)**
-  - **Scope**: wrapper deterministico che invoca `harriet eval --tool <t> --args <a> --event <e>` e parsa il JSON canonico (`decision`, `band`, `actions`, `updatedInput`). Supporta `mode = "enforce"` (blocca su `deny`, applica `updatedInput` su `rewrite`) e `mode = "observe"` (logga soltanto). Integrato in `NativeOpenAiRunner` (`run_cmd`, file write), in `DeployIntegration` (`git push`, `deploy.cmd`) e in `pi-flow doctor` (esegue `harriet doctor`).
-  - **Files**: `src/policy/mod.rs`, `src/policy/harriet.rs`, `src/runners/tools.rs`, `src/doctor.rs`, `tests/harriet_policy_test.rs`
-  - **Acceptance**: test con script mock `harriet` coprono `allow`, `deny` (blocco + exit non-zero), `rewrite` (comando riscritto eseguito), `observe` (non blocca), e binary mancante (fail-closed se `enabled=true` & `enforce`).
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test harriet_policy_test`
-
-- [x] **T3.2 — Integrazione Memoria `ph` / Sapiens (`src/integrations/memory.rs`)**
-  - **Scope**: pre-`PLAN` interroga `ph` CLI (se disponibile) e/o Sapiens REST (`sapiens_url`) per recuperare al massimo 5 snippet rilevanti al `project` + `goal` (con budget caratteri stretto, es. 2000 char, e timeout breve 3s best-effort: se offline, warning non bloccante). Post-`COMPLETE` salva un riepilogo compatto del ciclo (commit, file toccati, esito).
-  - **Files**: `src/integrations/memory.rs`, `src/engine/mod.rs`, `tests/memory_test.rs`
-  - **Acceptance**: test con mock HTTP Sapiens + mock `ph` CLI verificano recupero troncato al budget e degradazione elegante su timeout/offline.
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test memory_test`
-
-- [x] **T3.3 — Integrazione Cato & Git/Deploy Provider (`src/integrations/cato.rs`, `src/integrations/deploy.rs`)**
-  - **Scope**:
-    - `cato.rs`: invoca `cato` check pre-`COMPLETE`; se docs obsolete, emette warning oppure blocca se `block_on_stale = true`.
-    - `deploy.rs`: esegue in modo deterministico: (1) se dirty tree, lancia `verify.gate` (se rosso, abort) e committa via runner/template Conventional Commit; (2) `git push` passato da `HarrietPolicyGate`; (3) se `deploy.cmd` configurato, lo esegue passato da `HarrietPolicyGate`; (4) se `deploy.health_url` configurato, fa polling HTTP `200 OK` (con retry/timeout).
-  - **Files**: `src/integrations/cato.rs`, `src/integrations/deploy.rs`, `tests/deploy_cato_test.rs`
-  - **Acceptance**: test verifica: (a) `verify.gate` fallito blocca push/deploy, (b) `cato` stale con `block_on_stale=true` blocca, (c) health check 500 → errore, 200 → successo.
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test deploy_cato_test`
-
----
-
-## Fase 4 — Daemon Resiliente (`pi-flowd`) & Multi-Agent
-
-- [x] **T4.1 — Persistenza SQLite (`src/store/mod.rs`)**
-  - **Scope**: schema versionato con `rusqlite` (WAL mode) per tabelle `runs` (`id`, `project`, `repo_path`, `goal`, `mode`, `status`, `created_at`, `updated_at`), `phases` (`id`, `run_id`, `name`, `runner`, `status`, `started_at`, `finished_at`, `exit_code`), `events` (`id`, `run_id`, `seq`, `kind`, `payload_json`, `ts`), `artifacts` (`id`, `run_id`, `kind`, `url_or_path`, `sha256`).
-  - **Files**: `src/store/mod.rs`, `src/store/schema.sql`, `tests/store_test.rs`
-  - **Acceptance**: test verifica migrazioni idempotenti, inserimento/lettura run + paginazione eventi `seq > last_seq`, recovery run `running` marcati `interrupted` al riavvio del daemon.
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test store_test`
-
-- [x] **T4.2 — Daemon HTTP/SSE & Client CLI (`src/daemon/mod.rs`)**
-  - **Scope**:
-    - Server `axum` su loopback HTTP (`127.0.0.1:4711`) + Unix socket (`daemon.sock`): `GET /health`, `POST /runs`, `GET /runs`, `GET /runs/:id`, `GET /runs/:id/events` (SSE con replay da `Last-Event-ID`), `POST /runs/:id/approve`, `POST /runs/:id/cancel`.
-    - Subcomandi CLI: `pi-flow daemon start|stop|status`, `pi-flow status [run-id]`, `pi-flow attach <run-id>`, `pi-flow approve <run-id>`, `pi-flow cancel <run-id>`, flag `--local` per bypassare il daemon.
-  - **Files**: `src/daemon/mod.rs`, `src/daemon/client.rs`, `src/main.rs`, `tests/daemon_test.rs`
-  - **Acceptance**: test avvia il daemon su porta effimera, lancia un run con pausa post-`PLAN`, verifica stato `waiting_approval`, chiama `POST /runs/:id/approve`, riceve eventi SSE fino a `completed`.
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test daemon_test`
-
-- [x] **T4.3 — Adapter Multi-Agente & Service Files (`systemd` / `launchd`)**
-  - **Scope**:
-    - `src/runners/cli.rs`: `GenericCliAdapter` configurabile con preset per `opencode`, `codex`, `lens` (usabili in `[profiles.*]`, es. `plan_runner = "codex"`, `step_runner = "pi-dev"`).
-    - `deploy/pi-flowd.service` (`systemd --user` per `platone`) e `deploy/com.gi4nks.pi-flowd.plist` (`launchd` per Mac).
-  - **Files**: `src/runners/cli.rs`, `deploy/pi-flowd.service`, `deploy/com.gi4nks.pi-flowd.plist`, `tests/cli_adapter_test.rs`
-  - **Acceptance**: test con mock CLI verifica invocazione, timeout, cattura stdout/stderr e mapping eventi per `opencode`/`codex`.
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test cli_adapter_test`
-
----
-
-## Fase 5 — Web UI Opzionale & Release
-
-- [x] **T5.1 — Dashboard Leggera Web UI (`src/daemon/ui.rs`)**
-  - **Scope**: singola pagina HTML/CSS/JS minima embedded nel binario, servita su `GET /` dal daemon `axum`: lista run con stato/progetto, pannello log live collegato a `EventSource('/runs/:id/events')`, bottoni **Approve** e **Cancel**, link diretti agli artifact PicoT. Nessun bundler Node richiesto.
-  - **Files**: `src/daemon/ui.rs`, `src/daemon/mod.rs`, `tests/ui_route_test.rs`
-  - **Acceptance**: `GET /` risponde `200 OK` `text/html`, contiene i controlli di approvazione/cancellazione e si connette agli endpoint API testati in T4.2.
-  - **Verify**: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --test ui_route_test`
-
-- [x] **T5.2 — Documentazione Finale, Packaging & Smoke Test Reale**
-  - **Scope**: aggiornare `README.md` e `docs/manual.md` con la nuova architettura Rust, configurazione TOML, `pi-flowd`, `harriet`, `skills`, `picot`, `ph`/`cato`; aggiornare `Makefile` (`install` -> `~/.local/bin/pi-flow`, `package` -> tarball + `.sha256`). Eseguire smoke test finale su Mac (e build/install su `platone` se toolchain Rust installata).
-  - **Files**: `README.md`, `docs/manual.md`, `Makefile`
-  - **Verify**: `make check && make install && pi-flow --help && pi-flow doctor`
-
----
-
-## Final Acceptance Checklist (Definition of Done per Hydrogen)
-
-Prima di dichiarare completato il progetto, Hydrogen **DEVE** eseguire e riportare l'esito reale di tutti questi controlli:
-
-1. **Qualità statica e test (0 errori, 0 warning)**:
-   - `cargo fmt --check` → exit `0`
-   - `cargo clippy --all-targets -- -D warnings` → exit `0`
-   - `cargo test` → 100% test verdi (unit + integration + mock HTTP/CLI + daemon SSE)
-2. **Audit sicurezza & igiene**:
-   - Nessun `.unwrap()`/`.expect()` in `src/` fuori dai moduli `#[cfg(test)]` (verificabile con `rg '\.(unwrap|expect)\(' src/`).
-   - Nessun segreto/API key hardcodato; validazione strict TOML (`deny_unknown_fields`) testata.
-3. **Retrocompatibilità v1 verificata**:
-   - `pi-flow --help`, `pi-flow loop --dry-run`, `pi-flow picot` funzionano con gli stessi flag/alias della v1.
-4. **Control plane & Context Diet verificati**:
-   - Test automatizzato dimostra che `HarrietPolicyGate` blocca comandi `deny` e riscrive comandi `rewrite`.
-   - Test automatizzato dimostra che `SkillSelector` isola 1–3 skill da una directory con 30+ skill e `ContextPacker` rispetta `max_prompt_tokens`.
-5. **Daemon resiliente verificato**:
-   - Test automatizzato dimostra avvio run → pausa `waiting_approval` → `approve` via HTTP → streaming SSE → persistenza SQLite `completed`.
-6. **Build release**:
-   - `cargo build --release` → binario unico compilato senza warning.
+1. `cargo fmt --check` → exit 0
+2. `cargo clippy --all-targets -- -D warnings` → 0 warning
+3. `cargo test` → 100% verdi (inclusi `git_workflow_test`, `engine_test`, `deploy_cato_test`, `config_test`, `router_test`)
+4. `flow --version` → `flow 0.3.0` su Mac e `platone`
+5. `flow config show` mostra `cato.enabled = false`, `sapiens_url = ""`, profilo `agy` disponibile, `step_thinking = "minimal"`, `complete.steps` e `git.merge_strategy = "no-ff"`
+6. Su `parmenide`, `~/.splash/com.splash.serve.fast.plist` include `--thinking-token-budget 1024` mentre `com.splash.serve.plist` originale resta invariato.

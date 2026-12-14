@@ -46,3 +46,19 @@ fn rejects_unknown_provider_in_profile() {
         .expect("must fail on unknown provider");
     assert!(matches!(err, FlowError::Config(m) if m.contains("missing")));
 }
+
+#[test]
+fn routes_agy_profile_to_agy_cli_adapter() {
+    let global = Config::default();
+    let cfg = ResolvedConfig {
+        active_profile_name: "agy".into(),
+        active_profile: global.profiles["agy"].clone(),
+        global,
+        project: ProjectConfig::default(),
+        project_name: "sunflower".into(),
+    };
+
+    let router = PhaseRouter::from_config(&cfg).expect("agy router");
+    assert_eq!(router.for_phase(PhaseKind::Plan).name(), "agy");
+    assert_eq!(router.for_phase(PhaseKind::Step).name(), "agy");
+}

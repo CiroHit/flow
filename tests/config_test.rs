@@ -95,4 +95,13 @@ fn setup_global_config_creates_valid_default_and_respects_force() {
 
     let resolved = load_resolved_config(Some(&cfg_path), dir.path()).expect("should parse");
     assert_eq!(resolved.active_profile_name, "local-fast");
+    assert!(!resolved.global.integrations.cato.enabled);
+    assert!(resolved.global.integrations.memory.sapiens_url.is_empty());
+    assert_eq!(resolved.active_profile.step_thinking, "minimal");
+    assert!(resolved.global.profiles.contains_key("agy"));
+    assert_eq!(resolved.project.git.merge_strategy, "no-ff");
+    assert_eq!(
+        resolved.project.complete.steps,
+        vec!["verify", "commit", "merge", "push", "deploy", "health"]
+    );
 }

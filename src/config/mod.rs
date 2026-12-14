@@ -23,6 +23,18 @@ impl Default for Config {
 
         let mut profiles = HashMap::new();
         profiles.insert("local-fast".to_string(), ProfileConfig::default());
+        profiles.insert(
+            "agy".to_string(),
+            ProfileConfig {
+                plan_runner: "agy".to_string(),
+                step_runner: "agy".to_string(),
+                triage_runner: "agy".to_string(),
+                handoff_runner: "agy".to_string(),
+                complete_runner: "native:parmenide".to_string(),
+                step_thinking: "minimal".to_string(),
+                ..ProfileConfig::default()
+            },
+        );
 
         Self {
             state: StateConfig::default(),
@@ -100,6 +112,7 @@ pub struct ProfileConfig {
     pub max_skills_per_step: usize,
     pub max_files_per_step: usize,
     pub max_steps: usize,
+    pub step_thinking: String,
 }
 
 impl Default for ProfileConfig {
@@ -113,6 +126,7 @@ impl Default for ProfileConfig {
             max_skills_per_step: 3,
             max_files_per_step: 3,
             max_steps: 10,
+            step_thinking: "minimal".to_string(),
         }
     }
 }
@@ -170,25 +184,16 @@ impl Default for MemoryConfig {
     fn default() -> Self {
         Self {
             ph_enabled: true,
-            sapiens_url: "http://platone:3050".to_string(),
+            sapiens_url: String::new(),
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct CatoConfig {
     pub enabled: bool,
     pub block_on_stale: bool,
-}
-
-impl Default for CatoConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            block_on_stale: false,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -200,6 +205,7 @@ pub struct ProjectConfig {
     pub verify: VerifyConfig,
     pub git: GitConfig,
     pub deploy: DeployConfig,
+    pub complete: CompleteConfig,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -208,11 +214,49 @@ pub struct VerifyConfig {
     pub gate: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct GitConfig {
     pub remote: Option<String>,
     pub branch: Option<String>,
+    pub auto_branch: bool,
+    pub branch_prefix: String,
+    pub auto_commit_step: bool,
+    pub merge_strategy: String,
+}
+
+impl Default for GitConfig {
+    fn default() -> Self {
+        Self {
+            remote: None,
+            branch: None,
+            auto_branch: true,
+            branch_prefix: "flow/".to_string(),
+            auto_commit_step: true,
+            merge_strategy: "no-ff".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CompleteConfig {
+    pub steps: Vec<String>,
+}
+
+impl Default for CompleteConfig {
+    fn default() -> Self {
+        Self {
+            steps: vec![
+                "verify".to_string(),
+                "commit".to_string(),
+                "merge".to_string(),
+                "push".to_string(),
+                "deploy".to_string(),
+                "health".to_string(),
+            ],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -347,8 +391,10 @@ pub fn init_project_config(repo_dir: &Path, force: bool) -> Result<PathBuf, Flow
         git: GitConfig {
             remote: Some("origin".to_string()),
             branch: Some("main".to_string()),
+            ..GitConfig::default()
         },
         deploy: DeployConfig::default(),
+        complete: CompleteConfig::default(),
     };
 
     let serialized = toml::to_string_pretty(&cfg)

@@ -40,6 +40,19 @@ impl GenericCliAdapter {
             args_template: vec!["ask".to_string(), "{prompt}".to_string()],
         }
     }
+
+    pub fn agy() -> Self {
+        Self {
+            label: "agy".to_string(),
+            binary: PathBuf::from("agy"),
+            args_template: vec![
+                "-p".to_string(),
+                "{prompt}".to_string(),
+                "--mode".to_string(),
+                "accept-edits".to_string(),
+            ],
+        }
+    }
 }
 
 impl PhaseRunner for GenericCliAdapter {

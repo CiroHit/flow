@@ -52,6 +52,7 @@ impl PhaseRouter {
 pub fn resolve_runner(spec: &str, cfg: &ResolvedConfig) -> Result<Arc<dyn PhaseRunner>, FlowError> {
     match spec {
         "pi-dev" => return Ok(Arc::new(PiDevAdapter::default())),
+        "agy" => return Ok(Arc::new(GenericCliAdapter::agy())),
         "opencode" => return Ok(Arc::new(GenericCliAdapter::opencode())),
         "codex" => return Ok(Arc::new(GenericCliAdapter::codex())),
         "lens" => return Ok(Arc::new(GenericCliAdapter::lens())),
