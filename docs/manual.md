@@ -78,4 +78,5 @@ steps = ["verify", "commit", "merge", "push", "deploy", "health"]
 | `flow loop [N]` / `--resume` | Riprende `PLAN.md` esistente con recovery crash-safe |
 | `flow complete` | Esegue `[complete].steps` (`verify`, `commit`, `merge`, `push`, `deploy`, `health`) |
 | `flow analyze "<query>" [--picot] [--out file.md] [--profile nome]` | Analisi read-only (`read,grep,find,ls`, nessun branch/PLAN) + comandi `flow` pronti |
+| `flow craft "<idea>" [--profile nome]` | Chiarificatore interattivo 1-shot (domande sul codice reale → sintesi obiettivo → lancio opzionale) |
 | `flow history` | Mostra gli ultimi run salvati in SQLite (`~/.local/state/flow/runs.db`) |

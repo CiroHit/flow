@@ -33,6 +33,7 @@ flow "Implement feature X" --profile agy
 flow loop                     # Resume existing PLAN.md
 flow complete                 # Run [complete].steps (verify -> commit -> merge -> push -> deploy -> health)
 flow analyze "Review auth"    # Strict read-only analysis (--picot, --out <file.md>, --profile <name>)
+flow craft "Export recipes"   # Interactive 1-shot Q&A to refine a rough idea into a flow goal
 flow history                  # Show recent runs recorded in SQLite
 ```
 

@@ -8,6 +8,8 @@ const EMBEDDED_STEP: &str = include_str!("../prompts/step.md");
 const EMBEDDED_HANDOFF: &str = include_str!("../prompts/handoff.md");
 const EMBEDDED_COMPLETE: &str = include_str!("../prompts/complete.md");
 const EMBEDDED_ANALYZE: &str = include_str!("../prompts/analyze.md");
+const EMBEDDED_CRAFT_QUESTIONS: &str = include_str!("../prompts/craft_questions.md");
+const EMBEDDED_CRAFT_SYNTHESIZE: &str = include_str!("../prompts/craft_synthesize.md");
 
 /// Load a prompt template by phase name, checking an optional override directory first.
 pub fn load_prompt_from(name: &str, override_dir: Option<&Path>) -> Result<String, FlowError> {
@@ -24,6 +26,8 @@ pub fn load_prompt_from(name: &str, override_dir: Option<&Path>) -> Result<Strin
         "handoff" => Ok(EMBEDDED_HANDOFF.to_string()),
         "complete" => Ok(EMBEDDED_COMPLETE.to_string()),
         "analyze" => Ok(EMBEDDED_ANALYZE.to_string()),
+        "craft_questions" => Ok(EMBEDDED_CRAFT_QUESTIONS.to_string()),
+        "craft_synthesize" => Ok(EMBEDDED_CRAFT_SYNTHESIZE.to_string()),
         _ => Err(FlowError::Usage(format!("unknown prompt template: {name}"))),
     }
 }
@@ -48,7 +52,15 @@ mod tests {
 
     #[test]
     fn loads_embedded_prompts() {
-        for name in ["plan", "step", "handoff", "complete", "analyze"] {
+        for name in [
+            "plan",
+            "step",
+            "handoff",
+            "complete",
+            "analyze",
+            "craft_questions",
+            "craft_synthesize",
+        ] {
             let content = load_prompt_from(name, None).expect("embedded prompt should load");
             assert!(!content.trim().is_empty());
         }

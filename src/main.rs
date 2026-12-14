@@ -114,6 +114,14 @@ pub enum Commands {
         #[arg(long)]
         profile: Option<String>,
     },
+    /// Refine a vague idea via 1-shot Q&A into a precise flow goal
+    Craft {
+        /// Initial rough idea or feature request
+        idea: String,
+        /// Override profile name (e.g. local-fast, agy)
+        #[arg(long)]
+        profile: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -191,55 +199,24 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             profile,
         }) => {
             let mut resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
-            if let Some(prof_name) = profile {
-                let prof = resolved
-                    .global
-                    .profiles
-                    .get(&prof_name)
-                    .cloned()
-                    .ok_or_else(|| {
-                        FlowError::Config(format!("unknown profile '{prof_name}' in config"))
-                    })?;
-                resolved.active_profile_name = prof_name;
-                resolved.active_profile = prof;
-            }
+            apply_profile_override(&mut resolved, profile)?;
             let router = PhaseRouter::from_config(&resolved)?;
             let template = load_prompt("analyze")?;
             let prompt = template.replace("$@", &query);
-            let (tx, rx) = tokio::sync::mpsc::channel(256);
-            let render_handle = spawn_console_renderer(rx);
 
             println!(
                 "=== ANALYZE (read-only | profile: {}) ===",
                 resolved.active_profile_name
             );
-            let result = router
-                .for_phase(PhaseKind::Plan)
-                .run(
-                    PhaseRequest {
-                        phase: PhaseKind::Plan,
-                        prompt,
-                        repo_dir: cwd.clone(),
-                        skills_dir: None,
-                        disable_default_skills: true,
-                        disable_extensions: true,
-                        disable_mcp: true,
-                        tools_allowlist: Some("read,grep,find,ls".to_string()),
-                        thinking: Some("low".to_string()),
-                        timeout_sec: provider_timeout_sec(&resolved),
-                    },
-                    tx,
-                )
-                .await?;
+            let output_text =
+                run_readonly_prompt(&router, &cwd, prompt, provider_timeout_sec(&resolved)).await?;
 
-            let _ = render_handle.await;
-
-            if !result.output_text.trim().is_empty() {
-                println!("\n{}", result.output_text.trim());
+            if !output_text.trim().is_empty() {
+                println!("\n{}", output_text.trim());
             }
 
             if let Some(path) = out {
-                std::fs::write(&path, &result.output_text)?;
+                std::fs::write(&path, &output_text)?;
                 println!("\nSaved analysis to {}", path.display());
             }
 
@@ -249,7 +226,7 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                     &resolved.global.integrations.picot.url,
                     &resolved.project_name,
                     &query,
-                    &result.output_text,
+                    &output_text,
                 )
                 .await?;
                 println!("\nPicoT Analysis URL: {}", res.document_url);
@@ -259,6 +236,68 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                     res.status,
                     &res.sha256[..12.min(res.sha256.len())]
                 );
+            }
+
+            Ok(())
+        }
+        Some(Commands::Craft { idea, profile }) => {
+            use std::io::{self, Write};
+
+            let mut resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            apply_profile_override(&mut resolved, profile)?;
+            let router = PhaseRouter::from_config(&resolved)?;
+            let timeout_sec = provider_timeout_sec(&resolved);
+
+            println!(
+                "=== CRAFT [1/2] Analisi & Domande (read-only | profile: {}) ===",
+                resolved.active_profile_name
+            );
+            let q_prompt = load_prompt("craft_questions")?.replace("$@", &idea);
+            let questions = run_readonly_prompt(&router, &cwd, q_prompt, timeout_sec).await?;
+            println!("\n{}\n", questions.trim());
+
+            print!("Risposte (es. \"1A, 2B\" o Invio per le opzioni consigliate): ");
+            io::stdout().flush().map_err(FlowError::Io)?;
+            let mut answers = String::new();
+            io::stdin().read_line(&mut answers).map_err(FlowError::Io)?;
+            let answers = if answers.trim().is_empty() {
+                "Accetta tutte le opzioni consigliate (A).".to_string()
+            } else {
+                answers.trim().to_string()
+            };
+
+            println!("\n=== CRAFT [2/2] Sintesi Obiettivo ===");
+            let s_prompt = load_prompt("craft_synthesize")?
+                .replace("$IDEA", &idea)
+                .replace("$QUESTIONS", questions.trim())
+                .replace("$ANSWERS", &answers);
+            let raw_goal = run_readonly_prompt(&router, &cwd, s_prompt, timeout_sec).await?;
+            let goal = sanitize_crafted_goal(&raw_goal);
+            if goal.is_empty() {
+                return Err(FlowError::Usage(
+                    "craft did not produce a non-empty goal".into(),
+                ));
+            }
+
+            println!("\nObiettivo pronto:\n  flow \"{goal}\"\n");
+            print!("Avvio subito questo workflow? [y/N]: ");
+            io::stdout().flush().map_err(FlowError::Io)?;
+            let mut confirm = String::new();
+            io::stdin().read_line(&mut confirm).map_err(FlowError::Io)?;
+            let c = confirm.trim().to_lowercase();
+            if matches!(c.as_str(), "y" | "yes" | "s" | "si") {
+                let opts = WorkflowOptions {
+                    mode: WorkflowMode::PlanAndLoop,
+                    goal: Some(goal),
+                    plan_only: false,
+                    yes: false,
+                    publish_picot: false,
+                    run_complete: false,
+                    max_steps: resolved.active_profile.max_steps,
+                    repo_dir: cwd,
+                    timeout_sec,
+                };
+                execute_workflow(opts, &resolved).await?;
             }
 
             Ok(())
@@ -494,5 +533,88 @@ fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
         project_config: cfg.project.clone(),
         project_name: cfg.project_name.clone(),
         step_thinking: cfg.active_profile.step_thinking.clone(),
+    }
+}
+
+fn apply_profile_override(
+    resolved: &mut ResolvedConfig,
+    profile: Option<String>,
+) -> Result<(), FlowError> {
+    if let Some(prof_name) = profile {
+        let prof = resolved
+            .global
+            .profiles
+            .get(&prof_name)
+            .cloned()
+            .ok_or_else(|| FlowError::Config(format!("unknown profile '{prof_name}' in config")))?;
+        resolved.active_profile_name = prof_name;
+        resolved.active_profile = prof;
+    }
+    Ok(())
+}
+
+async fn run_readonly_prompt(
+    router: &PhaseRouter,
+    repo_dir: &std::path::Path,
+    prompt: String,
+    timeout_sec: u64,
+) -> Result<String, FlowError> {
+    let (tx, rx) = tokio::sync::mpsc::channel(256);
+    let render_handle = spawn_console_renderer(rx);
+    let result = router
+        .for_phase(PhaseKind::Plan)
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Plan,
+                prompt,
+                repo_dir: repo_dir.to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: true,
+                disable_extensions: true,
+                disable_mcp: true,
+                tools_allowlist: Some("read,grep,find,ls".to_string()),
+                thinking: Some("low".to_string()),
+                timeout_sec,
+            },
+            tx,
+        )
+        .await?;
+    let _ = render_handle.await;
+    Ok(result.output_text)
+}
+
+fn sanitize_crafted_goal(raw: &str) -> String {
+    let collapsed = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("```"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut s = collapsed.trim().to_string();
+    if let Some(rest) = s.strip_prefix("flow ") {
+        s = rest.trim().to_string();
+    }
+    if (s.starts_with('"') && s.ends_with('"') && s.len() >= 2)
+        || (s.starts_with('`') && s.ends_with('`') && s.len() >= 2)
+    {
+        s = s[1..s.len() - 1].trim().to_string();
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_crafted_goal;
+
+    #[test]
+    fn sanitize_strips_flow_prefix_quotes_and_fences() {
+        assert_eq!(
+            sanitize_crafted_goal("```bash\nflow \"Add CSV export in RecipesClient\"\n```"),
+            "Add CSV export in RecipesClient"
+        );
+        assert_eq!(
+            sanitize_crafted_goal("Add unit tests\nin tests/recipes.test.ts"),
+            "Add unit tests in tests/recipes.test.ts"
+        );
     }
 }
