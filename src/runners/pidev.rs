@@ -110,14 +110,19 @@ impl PhaseRunner for PiDevAdapter {
                 Ok::<(), std::io::Error>(())
             };
 
-            let timeout = Duration::from_secs(req.timeout_sec.max(1));
-            let wait_res = tokio::time::timeout(timeout, async {
+            let wait_fut = async {
                 read_loop.await?;
                 let status = child.wait().await?;
                 let _ = stderr_task.await;
                 Ok::<std::process::ExitStatus, std::io::Error>(status)
-            })
-            .await;
+            };
+
+            let wait_res = if req.timeout_sec == 0 {
+                Ok(wait_fut.await)
+            } else {
+                let timeout = Duration::from_secs(req.timeout_sec);
+                tokio::time::timeout(timeout, wait_fut).await
+            };
 
             match wait_res {
                 Err(_) => {

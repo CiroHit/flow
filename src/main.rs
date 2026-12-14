@@ -364,7 +364,7 @@ fn provider_timeout_sec(cfg: &ResolvedConfig) -> u64 {
         .values()
         .map(|p| p.timeout_sec)
         .max()
-        .unwrap_or(900)
+        .unwrap_or(0)
 }
 
 fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
