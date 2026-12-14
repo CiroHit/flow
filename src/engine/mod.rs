@@ -360,7 +360,26 @@ async fn run_loop_and_handoff(
             ))
         );
 
-        let after = PlanDocument::from_file(plan_path)?.count_remaining();
+        let mut after = PlanDocument::from_file(plan_path)?.count_remaining();
+        if after >= before {
+            if let Some(verify_cmd) = next.and_then(|t| t.verify.as_deref()) {
+                if repo_has_changes(&opts.repo_dir) && run_step_verify(&opts.repo_dir, verify_cmd) {
+                    if let Ok(raw) = std::fs::read_to_string(plan_path) {
+                        let ticked = raw.replacen("- [ ] ", "- [x] ", 1);
+                        let _ = std::fs::write(plan_path, ticked);
+                        after = PlanDocument::from_file(plan_path)
+                            .map(|d| d.count_remaining())
+                            .unwrap_or(after);
+                        println!(
+                            "{}",
+                            color::ok(&format!(
+                                "✓ Auto-verify passed; marked task done in PLAN.md ({verify_cmd})"
+                            ))
+                        );
+                    }
+                }
+            }
+        }
         if after >= before {
             eprintln!(
                 "{}",
@@ -533,9 +552,9 @@ async fn invoke_phase(
 ) -> Result<(), FlowError> {
     let (tx, rx) = mpsc::channel::<RunEvent>(64);
     let ui_task = spawn_console_renderer(rx);
-    let (thinking, disable_extensions) = match phase {
-        PhaseKind::Step | PhaseKind::Handoff => (Some("off".to_string()), true),
-        PhaseKind::Plan | PhaseKind::Triage | PhaseKind::Complete => (None, false),
+    let (thinking, disable_extensions, disable_mcp) = match phase {
+        PhaseKind::Step | PhaseKind::Handoff => (Some("off".to_string()), true, true),
+        PhaseKind::Plan | PhaseKind::Triage | PhaseKind::Complete => (None, false, false),
     };
     let req = PhaseRequest {
         phase,
@@ -544,10 +563,29 @@ async fn invoke_phase(
         skills_dir,
         disable_default_skills,
         disable_extensions,
+        disable_mcp,
         thinking,
         timeout_sec: opts.timeout_sec,
     };
     let res = runner.run(req, tx).await;
     let _ = ui_task.await;
     res.map(|_| ())
+}
+
+fn repo_has_changes(repo_dir: &Path) -> bool {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(["status", "--porcelain"])
+        .output()
+        .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+}
+
+fn run_step_verify(repo_dir: &Path, cmd: &str) -> bool {
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .current_dir(repo_dir)
+        .status()
+        .is_ok_and(|s| s.success())
 }
