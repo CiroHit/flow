@@ -4,6 +4,14 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.6.0] (2026-12-15)
+
+* 6db7d9b perf(engine): automate step bookkeeping, cap preloaded file snippets, and add turn telemetry
+* 238d41b docs: point repository URLs to github.com/gi4nks/flow
+* 2087a61 fix(config): use ~/.config/flow on macOS and Linux consistently
+* cd4c5e1 chore(oss): sanitize local defaults, add MIT license, English docs, and GitHub CI
+
+
 ## [0.5.0] (2026-12-14)
 
 * 1c7d1e7 feat(ui): colorize and format PLAN task lists and Next lines
