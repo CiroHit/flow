@@ -91,12 +91,35 @@ fn parse_task_line(line: &str) -> Option<PlanTask> {
         if let Some(f) = part.strip_prefix("Files:") {
             for item in f.split(',') {
                 let cleaned = item.trim().trim_matches('`').trim();
-                if !cleaned.is_empty() && !cleaned.starts_with('(') {
+                let lower = cleaned.to_lowercase();
+                let is_empty_sentinel = cleaned.is_empty()
+                    || cleaned.starts_with('(')
+                    || lower == "none"
+                    || lower.starts_with("none ")
+                    || lower.starts_with("none(")
+                    || lower == "nessuno"
+                    || lower.starts_with("nessuno ")
+                    || lower == "n/a"
+                    || lower == "-";
+                if !is_empty_sentinel {
                     files.push(cleaned.to_string());
                 }
             }
         } else if let Some(v) = part.strip_prefix("Verify:") {
-            verify = Some(v.trim().trim_matches('`').to_string());
+            let trimmed_v = v.trim();
+            let extracted = if let Some(start) = trimmed_v.find('`') {
+                let rest_v = &trimmed_v[start + 1..];
+                if let Some(end) = rest_v.find('`') {
+                    rest_v[..end].trim()
+                } else {
+                    trimmed_v.trim_matches('`').trim()
+                }
+            } else {
+                trimmed_v.trim_matches('`').trim()
+            };
+            if !extracted.is_empty() {
+                verify = Some(extracted.to_string());
+            }
         }
     }
 
@@ -161,5 +184,14 @@ Implement modular runner
         assert_eq!(next.id.as_deref(), Some("T2"));
         assert_eq!(next.files, vec!["src/engine/plan.rs"]);
         assert_eq!(next.verify.as_deref(), Some("cargo clippy"));
+    }
+
+    #[test]
+    fn parses_verify_only_task_and_first_backtick_command() {
+        let md = "- [ ] **T3**: Final verification | Files: none (verification only) | Verify: `npm run test && npm run lint` (or `flow complete`)\n";
+        let doc = parse_plan(md);
+        let t3 = doc.next_task().expect("t3");
+        assert!(t3.files.is_empty());
+        assert_eq!(t3.verify.as_deref(), Some("npm run test && npm run lint"));
     }
 }

@@ -449,6 +449,7 @@ async fn run_loop_and_handoff(
         let mut after = PlanDocument::from_file(plan_path)?.count_remaining();
         if after >= before {
             if let Some(verify_cmd) = next.and_then(|t| t.verify.as_deref()) {
+                let is_verify_only = next.is_some_and(|t| t.files.is_empty());
                 let already_verified = !stats.edited_after_bash
                     && stats
                         .last_bash_ok_cmd
@@ -457,7 +458,8 @@ async fn run_loop_and_handoff(
                 let verified = if already_verified {
                     true
                 } else {
-                    repo_has_changes(&opts.repo_dir) && run_step_verify(&opts.repo_dir, verify_cmd)
+                    (is_verify_only || repo_has_changes(&opts.repo_dir))
+                        && run_step_verify(&opts.repo_dir, verify_cmd)
                 };
                 if verified {
                     if let Ok(raw) = std::fs::read_to_string(plan_path) {
