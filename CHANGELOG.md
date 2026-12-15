@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.6.1] (2026-12-15)
+
+* 23357e2 perf(plan,packer): inject repo file map, auto-init PROGRESS.md, and label complete snippets
+
+
 ## [0.6.0] (2026-12-15)
 
 * 6db7d9b perf(engine): automate step bookkeeping, cap preloaded file snippets, and add turn telemetry
