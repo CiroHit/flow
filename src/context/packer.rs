@@ -30,6 +30,8 @@ pub fn estimate_tokens(text: &str) -> usize {
     }
 }
 
+const MAX_CHARS_PER_FILE: usize = 8_000;
+
 pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
     let mut warnings = Vec::new();
     let mut sections = Vec::new();
@@ -85,7 +87,7 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
                 break;
             }
             let remaining_tokens = req.max_prompt_tokens.saturating_sub(current_tokens + 20);
-            let max_chars = (remaining_tokens as f64 * 3.5) as usize;
+            let max_chars = ((remaining_tokens as f64 * 3.5) as usize).min(MAX_CHARS_PER_FILE);
             if max_chars < 80 {
                 warnings.push(format!("insufficient remaining budget for {rel}"));
                 break;

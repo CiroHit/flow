@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use crate::config::ProjectConfig;
 use crate::context::packer::{pack_context, PackRequest};
 use crate::context::skills::{scan_skills_dir, select_skills, stage_selected_skills};
-use crate::engine::plan::PlanDocument;
+use crate::engine::plan::{PlanDocument, PlanTask};
 use crate::engine::router::PhaseRouter;
 use crate::error::FlowError;
 use crate::integrations::cato::{CatoGate, CatoStatus};
@@ -26,7 +26,7 @@ use crate::integrations::memory::MemoryClient;
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::prompts;
 use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent};
-use crate::ui::console::{format_task_line, spawn_console_renderer};
+use crate::ui::console::{format_task_line, spawn_console_renderer, RenderStats};
 use crate::ui::{
     color, format_duration, format_phase_banner, format_subphase_banner, now_timestamp,
 };
@@ -327,6 +327,9 @@ async fn run_loop_and_handoff(
     let handoff_prompt = prompts::load_prompt("handoff")?;
     let mut stalled = false;
     let mut steps_run = 0;
+    let mut total_turns = 0usize;
+    let mut total_tools = 0usize;
+    let loop_started = Instant::now();
     let mut prev_step_elapsed: Option<Duration> = None;
 
     println!(
@@ -411,7 +414,7 @@ async fn run_loop_and_handoff(
         let query = next.map(|t| t.title.as_str()).unwrap_or("");
         let (staged_dir, disable_defaults) = stage_skills_for_query(ctx_opts, query)?;
         let skills_path = staged_dir.as_ref().map(|d| d.path().to_path_buf());
-        invoke_phase(
+        let stats = invoke_phase(
             step_runner,
             PhaseKind::Step,
             packed.prompt,
@@ -425,11 +428,15 @@ async fn run_loop_and_handoff(
         let step_elapsed = step_started.elapsed();
         prev_step_elapsed = Some(step_elapsed);
         steps_run += 1;
+        total_turns += stats.turns;
+        total_tools += stats.tool_calls;
         println!(
             "{}",
             color::dim(&format!(
-                "✓ Step {i} finished in {}",
-                format_duration(step_elapsed)
+                "✓ Step {i} finished in {} ({} turns, {} tools)",
+                format_duration(step_elapsed),
+                stats.turns,
+                stats.tool_calls
             ))
         );
 
@@ -443,10 +450,11 @@ async fn run_loop_and_handoff(
                         after = PlanDocument::from_file(plan_path)
                             .map(|d| d.count_remaining())
                             .unwrap_or(after);
+                        append_progress_entry(&opts.repo_dir, next, verify_cmd);
                         println!(
                             "{}",
                             color::ok(&format!(
-                                "✓ Auto-verify passed; marked task done in PLAN.md ({verify_cmd})"
+                                "✓ Auto-verify passed; marked task done in PLAN.md & PROGRESS.md ({verify_cmd})"
                             ))
                         );
                     }
@@ -474,6 +482,14 @@ async fn run_loop_and_handoff(
             }
         }
     }
+
+    println!(
+        "{}",
+        color::dim(&format!(
+            "✓ STEP LOOP summary: {steps_run} step(s), {total_turns} turn(s), {total_tools} tool(s) in {}",
+            format_duration(loop_started.elapsed())
+        ))
+    );
 
     let remaining_before_handoff = PlanDocument::from_file(plan_path)?.count_remaining();
     if !stalled && remaining_before_handoff == 0 {
@@ -645,7 +661,7 @@ async fn invoke_phase(
     skills_dir: Option<PathBuf>,
     disable_default_skills: bool,
     step_thinking: &str,
-) -> Result<(), FlowError> {
+) -> Result<RenderStats, FlowError> {
     let (tx, rx) = mpsc::channel::<RunEvent>(64);
     let ui_task = spawn_console_renderer(rx);
     let (thinking, disable_extensions, disable_mcp) = match phase {
@@ -673,8 +689,30 @@ async fn invoke_phase(
         timeout_sec: opts.timeout_sec,
     };
     let res = runner.run(req, tx).await;
-    let _ = ui_task.await;
-    res.map(|_| ())
+    let stats = ui_task.await.unwrap_or_default();
+    res.map(|_| stats)
+}
+
+fn append_progress_entry(repo_dir: &Path, task: Option<&PlanTask>, verify_cmd: &str) {
+    use std::io::Write;
+    let progress_path = repo_dir.join("PROGRESS.md");
+    let label = task
+        .map(|t| match &t.id {
+            Some(id) => format!("{id} — {}", t.title),
+            None => t.title.clone(),
+        })
+        .unwrap_or_else(|| "Task".to_string());
+    let entry = format!(
+        "\n## {label} [{}]\n- **Verify**: `{verify_cmd}` passed (auto-verified by `flow`).\n",
+        now_timestamp()
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&progress_path)
+    {
+        let _ = f.write_all(entry.as_bytes());
+    }
 }
 
 fn repo_has_changes(repo_dir: &Path) -> bool {

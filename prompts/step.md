@@ -1,9 +1,8 @@
-Execute ONLY the current task (`- [ ]`) shown in `Current Task` below. Do not start subsequent tasks.
+Execute ONLY the current task (`- [ ]`) shown in `Active Task` below. Do not start subsequent tasks.
 
 Required procedure:
-1. Use the `Current Task` and `Recent Progress` context already provided below — do NOT re-read `PLAN.md` or `PROGRESS.md` first unless something is missing.
-2. Before calling `edit` on ANY file, you MUST call `read` on the exact target lines in this session. Never guess or reconstruct file contents from memory.
-3. Apply the required changes using surgical `edit` calls (or `write` for brand-new files).
-4. Run the task's `Verify` command once and confirm it passes.
-5. Read the relevant lines of `PLAN.md` and `PROGRESS.md`, mark `- [ ]` → `- [x]` in `PLAN.md`, and append a concise entry to `PROGRESS.md` (task, verification outcome, modified files, next task).
-6. Stop immediately and return a short summary.
+1. Use the `Active Task`, `PROGRESS.md (recent)`, and pre-loaded `File:` sections already provided below — do NOT re-read `PLAN.md` or `PROGRESS.md`, and only call `read` on a target file if it is missing or marked truncated.
+2. Apply the required code/test changes using surgical `edit` calls (or `write` for brand-new files).
+3. Run the task's `Verify` command once and confirm it passes.
+4. Do NOT edit `PLAN.md` or `PROGRESS.md` manually unless `Verify` is missing — `flow` verifies and updates them automatically when your changes pass.
+5. Stop immediately and return a 2–3 line summary of modified files and verification outcome.

@@ -4,6 +4,12 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RenderStats {
+    pub turns: usize,
+    pub tool_calls: usize,
+}
+
 use crate::runners::RunEvent;
 use crate::ui::{color, format_turn_banner};
 
@@ -140,8 +146,9 @@ pub fn format_markdown_line(line: &str, in_code_block: &mut bool) -> String {
     format_inline_md(clean)
 }
 
-pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()> {
+pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<RenderStats> {
     tokio::spawn(async move {
+        let mut stats = RenderStats::default();
         let mut in_thinking = false;
         let mut think_count: usize = 0;
         let mut in_text = false;
@@ -174,6 +181,7 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()
         while let Some(ev) = rx.recv().await {
             match ev {
                 RunEvent::TurnStart => {
+                    stats.turns += 1;
                     end_thinking(&mut in_thinking, &mut think_count);
                     if in_text {
                         flush_text(&mut in_text, &mut line_buf, &mut in_code_block);
@@ -217,6 +225,7 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()
                     let _ = io::stdout().flush();
                 }
                 RunEvent::ToolStart { tool, hint } => {
+                    stats.tool_calls += 1;
                     saw_activity = true;
                     end_thinking(&mut in_thinking, &mut think_count);
                     if in_text {
@@ -248,6 +257,7 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()
         if in_text || !line_buf.is_empty() {
             flush_text(&mut in_text, &mut line_buf, &mut in_code_block);
         }
+        stats
     })
 }
 
