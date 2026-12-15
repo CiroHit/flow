@@ -26,7 +26,9 @@ use crate::integrations::memory::MemoryClient;
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::prompts;
 use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent};
-use crate::ui::console::{format_task_line, spawn_console_renderer, RenderStats};
+use crate::ui::console::{
+    bash_matches_verify, format_task_line, spawn_console_renderer, RenderStats,
+};
 use crate::ui::{
     color, format_duration, format_phase_banner, format_subphase_banner, now_timestamp,
 };
@@ -447,7 +449,17 @@ async fn run_loop_and_handoff(
         let mut after = PlanDocument::from_file(plan_path)?.count_remaining();
         if after >= before {
             if let Some(verify_cmd) = next.and_then(|t| t.verify.as_deref()) {
-                if repo_has_changes(&opts.repo_dir) && run_step_verify(&opts.repo_dir, verify_cmd) {
+                let already_verified = !stats.edited_after_bash
+                    && stats
+                        .last_bash_ok_cmd
+                        .as_deref()
+                        .is_some_and(|c| bash_matches_verify(c, verify_cmd));
+                let verified = if already_verified {
+                    true
+                } else {
+                    repo_has_changes(&opts.repo_dir) && run_step_verify(&opts.repo_dir, verify_cmd)
+                };
+                if verified {
                     if let Ok(raw) = std::fs::read_to_string(plan_path) {
                         let ticked = raw.replacen("- [ ] ", "- [x] ", 1);
                         let _ = std::fs::write(plan_path, ticked);
@@ -455,12 +467,12 @@ async fn run_loop_and_handoff(
                             .map(|d| d.count_remaining())
                             .unwrap_or(after);
                         append_progress_entry(&opts.repo_dir, next, verify_cmd);
-                        println!(
-                            "{}",
-                            color::ok(&format!(
-                                "✓ Auto-verify passed; marked task done in PLAN.md & PROGRESS.md ({verify_cmd})"
-                            ))
-                        );
+                        let status_msg = if already_verified {
+                            format!("✓ Verify already passed in step; marked task done in PLAN.md & PROGRESS.md ({verify_cmd})")
+                        } else {
+                            format!("✓ Auto-verify passed; marked task done in PLAN.md & PROGRESS.md ({verify_cmd})")
+                        };
+                        println!("{}", color::ok(&status_msg));
                     }
                 }
             }
@@ -677,8 +689,9 @@ async fn invoke_phase(
             };
             (t, true, true)
         }
+        PhaseKind::Plan => (None, true, true),
         PhaseKind::Handoff => (Some("off".to_string()), true, true),
-        PhaseKind::Plan | PhaseKind::Triage | PhaseKind::Complete => (None, false, false),
+        PhaseKind::Triage | PhaseKind::Complete => (None, false, false),
     };
     let req = PhaseRequest {
         phase,

@@ -4,10 +4,22 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RenderStats {
     pub turns: usize,
     pub tool_calls: usize,
+    pub last_bash_ok_cmd: Option<String>,
+    pub edited_after_bash: bool,
+}
+
+pub fn bash_matches_verify(bash_cmd: &str, verify_cmd: &str) -> bool {
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let b = norm(bash_cmd);
+    let v = norm(verify_cmd);
+    if b.is_empty() || v.is_empty() {
+        return false;
+    }
+    b == v || b.strip_suffix(" 2>&1").is_some_and(|prefix| prefix == v)
 }
 
 use crate::runners::RunEvent;
@@ -149,6 +161,7 @@ pub fn format_markdown_line(line: &str, in_code_block: &mut bool) -> String {
 pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<RenderStats> {
     tokio::spawn(async move {
         let mut stats = RenderStats::default();
+        let mut pending_bash_cmd: Option<String> = None;
         let mut in_thinking = false;
         let mut think_count: usize = 0;
         let mut in_text = false;
@@ -227,6 +240,13 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<Re
                 RunEvent::ToolStart { tool, hint } => {
                     stats.tool_calls += 1;
                     saw_activity = true;
+                    if tool == "bash" {
+                        pending_bash_cmd = hint.clone();
+                    } else if matches!(tool.as_str(), "edit" | "write")
+                        && stats.last_bash_ok_cmd.is_some()
+                    {
+                        stats.edited_after_bash = true;
+                    }
                     end_thinking(&mut in_thinking, &mut think_count);
                     if in_text {
                         flush_text(&mut in_text, &mut line_buf, &mut in_code_block);
@@ -237,6 +257,15 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<Re
                     }
                 }
                 RunEvent::ToolEnd { tool, is_error } => {
+                    if tool == "bash" {
+                        if is_error {
+                            pending_bash_cmd = None;
+                            stats.last_bash_ok_cmd = None;
+                        } else {
+                            stats.last_bash_ok_cmd = pending_bash_cmd.take();
+                            stats.edited_after_bash = false;
+                        }
+                    }
                     if is_error {
                         end_thinking(&mut in_thinking, &mut think_count);
                         eprintln!("{}", color::err(&format!("  ! [{tool}] error")));
@@ -291,5 +320,9 @@ mod tests {
         assert!(task.contains("T1"));
         assert!(task.contains("Files:"));
         assert!(task.contains("`src/a.rs`"));
+
+        assert!(bash_matches_verify("cargo test", "cargo test"));
+        assert!(bash_matches_verify("cargo test  2>&1", "cargo  test"));
+        assert!(!bash_matches_verify("cargo test | tail -5", "cargo test"));
     }
 }
