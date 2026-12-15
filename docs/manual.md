@@ -39,7 +39,7 @@ auto_commit_step = true
 merge_strategy = "no-ff" # "no-ff" | "squash" | "ff-only"
 
 [complete]
-steps = ["verify", "commit", "merge", "push", "deploy", "health"]
+steps = ["verify", "archive", "commit", "merge", "push", "deploy", "health"]
 
 [deploy]
 # cmd = "./scripts/deploy.sh"
@@ -72,7 +72,8 @@ steps = ["verify", "commit", "merge", "push", "deploy", "health"]
 | `flow craft "<idea>" [--profile name]` | 1-shot read-only Q&A to refine a rough idea into a `flow` goal |
 | `flow "<goal>" [--profile name]` | Branch `flow/*` → `PLAN` → `STEP LOOP` (auto-commit) |
 | `flow loop [N]` / `--resume` | Resume existing `PLAN.md` with crash-safe recovery |
-| `flow complete` | Run `[complete].steps` (`verify`, `commit`, `merge`, `push`, `deploy`, `health`) |
+| `flow complete` | Run `[complete].steps` (`verify`, `archive`, `commit`, `merge`, `push`, `deploy`, `health`) |
+| `flow archive [--keep]` | Archive `PLAN.md` + `PROGRESS.md` into `docs/specs/YYYY-MM-DD-<slug>.md` |
 | `flow analyze "<query>" [--picot] [--out file.md] [--profile name]` | Read-only analysis (`read,grep,find,ls`) + ready-to-run `flow` commands |
 | `flow history` | Show recent runs stored in SQLite (`~/.local/state/flow/runs.db`) |
 | `flow tui` | Launch interactive terminal UI |

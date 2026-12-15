@@ -8,6 +8,7 @@ use pi_flow::config::{
 };
 use pi_flow::context::skills::default_skills_root;
 use pi_flow::doctor::run_doctor;
+use pi_flow::engine::plan::archive_plan_to_spec;
 use pi_flow::engine::router::PhaseRouter;
 use pi_flow::engine::{run_workflow_with_router, ContextOptions, WorkflowMode, WorkflowOptions};
 use pi_flow::error::{ExitCode, FlowError};
@@ -122,6 +123,12 @@ pub enum Commands {
         /// Override profile name (e.g. local-fast, agy)
         #[arg(long)]
         profile: Option<String>,
+    },
+    /// Archive PLAN.md and PROGRESS.md into docs/specs/YYYY-MM-DD-<slug>.md
+    Archive {
+        /// Keep PLAN.md and PROGRESS.md after archiving
+        #[arg(long)]
+        keep: bool,
     },
 }
 
@@ -347,6 +354,21 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 execute_workflow(opts, &resolved).await?;
             }
 
+            Ok(())
+        }
+        Some(Commands::Archive { keep }) => {
+            match archive_plan_to_spec(&cwd, keep)? {
+                Some(spec_path) => {
+                    let rel = spec_path.strip_prefix(&cwd).unwrap_or(&spec_path);
+                    println!(
+                        "{}",
+                        color::ok(&format!("✓ Archived specification: {}", rel.display()))
+                    );
+                }
+                None => {
+                    println!("{}", color::dim("No PLAN.md found to archive."));
+                }
+            }
             Ok(())
         }
         Some(Commands::Picot) => {

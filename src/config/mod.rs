@@ -249,6 +249,7 @@ impl Default for CompleteConfig {
         Self {
             steps: vec![
                 "verify".to_string(),
+                "archive".to_string(),
                 "commit".to_string(),
                 "merge".to_string(),
                 "push".to_string(),

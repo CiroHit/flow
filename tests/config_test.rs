@@ -102,6 +102,6 @@ fn setup_global_config_creates_valid_default_and_respects_force() {
     assert_eq!(resolved.project.git.merge_strategy, "no-ff");
     assert_eq!(
         resolved.project.complete.steps,
-        vec!["verify", "commit", "merge", "push", "deploy", "health"]
+        vec!["verify", "archive", "commit", "merge", "push", "deploy", "health"]
     );
 }

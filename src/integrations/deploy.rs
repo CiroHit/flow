@@ -3,6 +3,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::config::{CompleteConfig, ProjectConfig};
+use crate::engine::plan::archive_plan_to_spec;
 use crate::error::FlowError;
 use crate::integrations::cato::{CatoGate, CatoStatus};
 use crate::integrations::git::{commit_code_changes, is_git_repo, merge_workflow_branch};
@@ -139,6 +140,21 @@ pub async fn execute_complete_pipeline(
                     println!("{}", color::tool(&format!("> [verify] {gate}")));
                     run_verify_gate(repo_dir, gate)?;
                     println!("{}", color::ok("✓ verify gate OK"));
+                }
+            }
+            "archive" => {
+                println!(
+                    "{}",
+                    color::tool("> [archive] archiving spec to docs/specs/")
+                );
+                if let Some(spec_path) = archive_plan_to_spec(repo_dir, false)? {
+                    let rel = spec_path
+                        .strip_prefix(repo_dir)
+                        .unwrap_or(&spec_path)
+                        .display();
+                    println!("{}", color::ok(&format!("✓ archived spec -> {rel}")));
+                } else {
+                    println!("{}", color::dim("✓ archive skipped (no PLAN.md)"));
                 }
             }
             "commit" => {

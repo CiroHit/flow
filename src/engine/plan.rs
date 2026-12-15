@@ -1,5 +1,7 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use chrono::Local;
 
 use crate::error::FlowError;
 
@@ -161,6 +163,152 @@ fn extract_task_id(head: &str) -> (Option<String>, String) {
     (None, head.to_string())
 }
 
+pub fn archive_plan_to_spec(
+    repo_dir: &Path,
+    keep_ephemeral: bool,
+) -> Result<Option<PathBuf>, FlowError> {
+    let plan_path = repo_dir.join("PLAN.md");
+    if !plan_path.is_file() {
+        return Ok(None);
+    }
+    let doc = PlanDocument::from_file(&plan_path)?;
+    let progress_path = repo_dir.join("PROGRESS.md");
+    let progress_raw = if progress_path.is_file() {
+        Some(fs::read_to_string(&progress_path)?)
+    } else {
+        None
+    };
+
+    let goal = doc
+        .goal
+        .clone()
+        .filter(|g| !g.trim().is_empty())
+        .unwrap_or_else(|| "Completed Plan".to_string());
+    let date = Local::now().format("%Y-%m-%d").to_string();
+    let slug = slugify_spec(&goal);
+
+    let specs_dir = repo_dir.join("docs").join("specs");
+    fs::create_dir_all(&specs_dir)?;
+    let mut candidate = specs_dir.join(format!("{date}-{slug}.md"));
+    let mut suffix = 2usize;
+    while candidate.exists() {
+        candidate = specs_dir.join(format!("{date}-{slug}-{suffix}.md"));
+        suffix += 1;
+    }
+
+    let branch = detect_branch_name(repo_dir);
+    let done = doc.count_done();
+    let total = doc.tasks.len();
+    let status = if total > 0 && done == total {
+        format!("Completed ({done}/{total} tasks)")
+    } else {
+        format!("In Progress ({done}/{total} tasks)")
+    };
+
+    let mut out = String::new();
+    out.push_str(&format!("# Spec: {goal}\n\n"));
+    out.push_str(&format!("- **Date**: {date}\n"));
+    out.push_str(&format!("- **Branch**: {branch}\n"));
+    out.push_str(&format!("- **Status**: {status}\n\n"));
+    out.push_str(&format!("## Goal\n\n{goal}\n\n"));
+
+    if let Some(constraints) = extract_constraints_section(&doc.raw) {
+        out.push_str(&format!(
+            "## Non-Negotiable Constraints\n\n{constraints}\n\n"
+        ));
+    }
+
+    out.push_str("## Tasks\n\n");
+    if doc.tasks.is_empty() {
+        out.push_str("_No structured tasks found._\n\n");
+    } else {
+        for t in &doc.tasks {
+            out.push_str(&format!("{}\n", t.raw_line.trim_end()));
+        }
+        out.push('\n');
+    }
+
+    if let Some(prog) = progress_raw {
+        let trimmed = prog.trim();
+        if !trimmed.is_empty() {
+            out.push_str(&format!("## Execution Log\n\n{trimmed}\n"));
+        }
+    }
+
+    fs::write(&candidate, out)?;
+
+    if !keep_ephemeral {
+        let _ = fs::remove_file(&plan_path);
+        if progress_path.is_file() {
+            let _ = fs::remove_file(&progress_path);
+        }
+    }
+
+    Ok(Some(candidate))
+}
+
+fn slugify_spec(goal: &str) -> String {
+    let mut s = String::new();
+    let mut prev_dash = false;
+    for ch in goal.chars() {
+        if ch.is_ascii_alphanumeric() {
+            s.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !s.is_empty() {
+            s.push('-');
+            prev_dash = true;
+        }
+        if s.len() >= 40 {
+            break;
+        }
+    }
+    let trimmed = s.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "spec".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn detect_branch_name(repo_dir: &Path) -> String {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn extract_constraints_section(raw: &str) -> Option<String> {
+    let mut in_section = false;
+    let mut lines = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(heading) = trimmed.strip_prefix("## ") {
+            if in_section {
+                break;
+            }
+            if heading.to_ascii_lowercase().contains("constraint") {
+                in_section = true;
+            }
+            continue;
+        }
+        if in_section {
+            lines.push(line);
+        }
+    }
+    let joined = lines.join("\n").trim().to_string();
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,5 +341,35 @@ Implement modular runner
         let t3 = doc.next_task().expect("t3");
         assert!(t3.files.is_empty());
         assert_eq!(t3.verify.as_deref(), Some("npm run test && npm run lint"));
+    }
+
+    #[test]
+    fn archives_plan_and_progress_to_docs_specs_and_cleans_ephemeral_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("PLAN.md"),
+            "## Goal\nAdd monthly leaderboard\n\n## Non-Negotiable Constraints\n- Strict TypeScript\n\n## Micro-Tasks\n- [x] **T1**: Add tool | Files: `src/tools.ts` | Verify: `npm test`\n",
+        )
+        .expect("write plan");
+        fs::write(
+            dir.path().join("PROGRESS.md"),
+            "# Progress Log\n- T1 done\n",
+        )
+        .expect("write progress");
+
+        let spec_path = archive_plan_to_spec(dir.path(), false)
+            .expect("archive ok")
+            .expect("some spec");
+        assert!(spec_path.is_file());
+        let name = spec_path.file_name().unwrap().to_string_lossy();
+        assert!(name.ends_with("-add-monthly-leaderboard.md"), "got {name}");
+        let content = fs::read_to_string(&spec_path).expect("read spec");
+        assert!(content.contains("# Spec: Add monthly leaderboard"));
+        assert!(content.contains("- Strict TypeScript"));
+        assert!(content.contains("- [x] **T1**: Add tool"));
+        assert!(content.contains("## Execution Log"));
+        assert!(content.contains("- T1 done"));
+        assert!(!dir.path().join("PLAN.md").exists());
+        assert!(!dir.path().join("PROGRESS.md").exists());
     }
 }
