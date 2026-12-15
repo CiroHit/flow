@@ -239,6 +239,9 @@ where
             prompt.push_str(&format!("\n\n## Historical Context\n{ctx}"));
         }
     }
+    if let Some(file_map) = repo_file_map(&opts.repo_dir, 120) {
+        prompt.push_str(&format!("\n\n## Repository Files\n{file_map}"));
+    }
 
     let (staged_dir, disable_defaults) = stage_skills_for_query(ctx_opts, goal)?;
     let skills_path = staged_dir.as_ref().map(|d| d.path().to_path_buf());
@@ -273,6 +276,7 @@ where
             "/plan did not produce unchecked tasks in PLAN.md".into(),
         ));
     }
+    ensure_progress_initialized(&opts.repo_dir, goal, &doc);
 
     println!(
         "{}",
@@ -713,6 +717,50 @@ fn append_progress_entry(repo_dir: &Path, task: Option<&PlanTask>, verify_cmd: &
     {
         let _ = f.write_all(entry.as_bytes());
     }
+}
+
+fn repo_file_map(repo_dir: &Path, limit: usize) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(["ls-files"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let files: Vec<&str> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != "PLAN.md" && *l != "PROGRESS.md")
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    let shown: Vec<&str> = files.iter().copied().take(limit).collect();
+    let mut text = shown.join("\n");
+    if files.len() > limit {
+        text.push_str(&format!("\n... ({} more files)", files.len() - limit));
+    }
+    Some(text)
+}
+
+fn ensure_progress_initialized(repo_dir: &Path, goal: &str, doc: &PlanDocument) {
+    let progress_path = repo_dir.join("PROGRESS.md");
+    if progress_path.is_file() {
+        if let Ok(raw) = std::fs::read_to_string(&progress_path) {
+            if !raw.trim().is_empty() {
+                return;
+            }
+        }
+    }
+    let next_id = doc
+        .next_task()
+        .and_then(|t| t.id.as_deref())
+        .unwrap_or("T1");
+    let body = format!("# Progress Log\n\n## Goal\n{goal}\n\nNext task: {next_id}\n");
+    let _ = std::fs::write(&progress_path, body);
 }
 
 fn repo_has_changes(repo_dir: &Path) -> bool {

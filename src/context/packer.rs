@@ -92,8 +92,14 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
                 warnings.push(format!("insufficient remaining budget for {rel}"));
                 break;
             }
-            let slice = slice_to_char_budget(&content, max_chars);
-            assembled.push_str(&format!("\n\n## File: {rel}\n```\n{slice}\n```"));
+            let (slice, truncated) = slice_to_char_budget(&content, max_chars);
+            let header = if truncated {
+                format!("## File: {rel} (truncated)")
+            } else {
+                let line_count = content.lines().count().max(1);
+                format!("## File: {rel} (complete, {line_count} lines — do not re-read)")
+            };
+            assembled.push_str(&format!("\n\n{header}\n```\n{slice}\n```"));
         }
     }
 
@@ -105,10 +111,10 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
     }
 }
 
-fn slice_to_char_budget(content: &str, max_chars: usize) -> String {
+fn slice_to_char_budget(content: &str, max_chars: usize) -> (String, bool) {
     let total = content.chars().count();
     if total <= max_chars {
-        return content.to_string();
+        return (content.to_string(), false);
     }
     let head_len = max_chars / 2;
     let tail_len = max_chars.saturating_sub(head_len + 32);
@@ -117,5 +123,8 @@ fn slice_to_char_budget(content: &str, max_chars: usize) -> String {
         .chars()
         .skip(total.saturating_sub(tail_len))
         .collect();
-    format!("{head}\n[... truncated for token budget ...]\n{tail}")
+    (
+        format!("{head}\n[... truncated for token budget ...]\n{tail}"),
+        true,
+    )
 }
