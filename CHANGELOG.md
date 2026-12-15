@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.7.1] (2026-12-15)
+
+* 7799380 fix(plan,engine): handle verify-only tasks and backtick Verify commands
+
+
 ## [0.7.0] (2026-12-15)
 
 * 0fcba64 perf(engine): skip redundant double-verify and align PLAN/Step toolset for KV cache
