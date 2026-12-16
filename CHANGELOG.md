@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.8.3] (2026-12-16)
+
+* 36790e1 fix(engine): make step auto-commits non-fatal with --no-verify and log run_failed events
+
+
 ## [0.8.2] (2026-12-16)
 
 * 82ed1b5 fix(plan): ignore unquoted prose Verify lines and enforce backticked commands
