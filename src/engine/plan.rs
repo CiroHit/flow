@@ -112,15 +112,17 @@ fn parse_task_line(line: &str) -> Option<PlanTask> {
             let extracted = if let Some(start) = trimmed_v.find('`') {
                 let rest_v = &trimmed_v[start + 1..];
                 if let Some(end) = rest_v.find('`') {
-                    rest_v[..end].trim()
+                    Some(rest_v[..end].trim())
                 } else {
-                    trimmed_v.trim_matches('`').trim()
+                    let cand = trimmed_v.trim_matches('`').trim();
+                    looks_like_shell_command(cand).then_some(cand)
                 }
             } else {
-                trimmed_v.trim_matches('`').trim()
+                let cand = trimmed_v.trim_matches('`').trim();
+                looks_like_shell_command(cand).then_some(cand)
             };
-            if !extracted.is_empty() {
-                verify = Some(extracted.to_string());
+            if let Some(cmd) = extracted.filter(|s| !s.is_empty()) {
+                verify = Some(cmd.to_string());
             }
         }
     }
@@ -133,6 +135,34 @@ fn parse_task_line(line: &str) -> Option<PlanTask> {
         verify,
         raw_line: line.to_string(),
     })
+}
+
+fn looks_like_shell_command(candidate: &str) -> bool {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() || trimmed.ends_with('.') {
+        return false;
+    }
+    let mut parts = trimmed.split_whitespace();
+    let Some(mut first) = parts.next() else {
+        return false;
+    };
+    while first.contains('=') && !first.starts_with('=') {
+        let Some(next) = parts.next() else {
+            return false;
+        };
+        first = next;
+    }
+    if first.contains('/') {
+        return true;
+    }
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| {
+                let full = dir.join(first);
+                full.is_file()
+            })
+        })
+        .unwrap_or(false)
 }
 
 fn extract_task_id(head: &str) -> (Option<String>, String) {
@@ -341,6 +371,14 @@ Implement modular runner
         let t3 = doc.next_task().expect("t3");
         assert!(t3.files.is_empty());
         assert_eq!(t3.verify.as_deref(), Some("npm run test && npm run lint"));
+    }
+
+    #[test]
+    fn ignores_prose_verify_without_backticks() {
+        let md = "- [ ] **T1**: Diagnose | Files: `src/lib/rassegna.ts` | Verify: diagnostic output documented in commit message or scratch note; baseline tests pass.\n";
+        let doc = parse_plan(md);
+        let t1 = doc.next_task().expect("t1");
+        assert_eq!(t1.verify, None);
     }
 
     #[test]
