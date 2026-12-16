@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.8.1] (2026-12-16)
+
+* 76c161e refactor(memory): remove sapiens integration
+
+
 ## [0.8.0] (2026-12-15)
 
 * 29a02ea feat(spec): add flow archive command and archive step to complete pipeline
