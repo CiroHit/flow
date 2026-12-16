@@ -587,14 +587,6 @@ fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
         skills_root: default_skills_root(),
         memory_client: Some(MemoryClient {
             ph_enabled: cfg.global.integrations.memory.ph_enabled,
-            sapiens_url: {
-                let u = cfg.global.integrations.memory.sapiens_url.trim();
-                if u.is_empty() {
-                    None
-                } else {
-                    Some(u.to_string())
-                }
-            },
             ..MemoryClient::default()
         }),
         cato_gate: Some(CatoGate::from_config(&cfg.global.integrations.cato)),

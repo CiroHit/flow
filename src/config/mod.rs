@@ -174,18 +174,14 @@ impl Default for PicotConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct MemoryConfig {
     pub ph_enabled: bool,
-    pub sapiens_url: String,
 }
 
 impl Default for MemoryConfig {
     fn default() -> Self {
-        Self {
-            ph_enabled: true,
-            sapiens_url: String::new(),
-        }
+        Self { ph_enabled: true }
     }
 }
 

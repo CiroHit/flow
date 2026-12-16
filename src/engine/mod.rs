@@ -633,15 +633,6 @@ async fn run_complete_phase(
         .await?;
     }
 
-    if let Some(mem) = &ctx_opts.memory_client {
-        let summary = format!(
-            "Completed workflow in {} (project={})",
-            opts.repo_dir.display(),
-            ctx_opts.project_name
-        );
-        mem.record_summary(&ctx_opts.project_name, &summary).await;
-    }
-
     println!(
         "{}",
         color::dim(&format!(
