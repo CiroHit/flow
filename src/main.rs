@@ -554,7 +554,15 @@ async fn execute_workflow(
         let final_status = match &res {
             Ok(_) => "completed",
             Err(FlowError::Stalled) => "stalled",
-            Err(_) => "failed",
+            Err(err) => {
+                let seq = s
+                    .list_events_since(id, 0)
+                    .map(|v| v.last().map(|e| e.seq + 1).unwrap_or(1))
+                    .unwrap_or(1);
+                let payload = serde_json::json!({ "error": err.to_string() }).to_string();
+                let _ = s.append_event(id, seq, "run_failed", &payload);
+                "failed"
+            }
         };
         let _ = s.update_run_status(id, final_status);
     }

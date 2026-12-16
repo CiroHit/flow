@@ -218,6 +218,7 @@ pub struct GitConfig {
     pub auto_branch: bool,
     pub branch_prefix: String,
     pub auto_commit_step: bool,
+    pub step_no_verify: bool,
     pub merge_strategy: String,
 }
 
@@ -229,6 +230,7 @@ impl Default for GitConfig {
             auto_branch: true,
             branch_prefix: "flow/".to_string(),
             auto_commit_step: true,
+            step_no_verify: true,
             merge_strategy: "no-ff".to_string(),
         }
     }

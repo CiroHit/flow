@@ -19,7 +19,7 @@ use crate::error::FlowError;
 use crate::integrations::cato::{CatoGate, CatoStatus};
 use crate::integrations::deploy::execute_complete_pipeline;
 use crate::integrations::git::{
-    commit_code_changes, ensure_workflow_branch, has_dirty_code_changes, is_git_repo,
+    commit_code_changes_opts, ensure_workflow_branch, has_dirty_code_changes, is_git_repo,
     last_commit_subjects,
 };
 use crate::integrations::memory::MemoryClient;
@@ -363,11 +363,26 @@ async fn run_loop_and_handoff(
                 let marker = format!("feat(flow): {done_id}");
                 if !subjects.iter().any(|s| s.starts_with(&marker)) {
                     let msg = format!("feat(flow): {done_id} — {}", last_done.title);
-                    if let Some(sha) = commit_code_changes(&opts.repo_dir, &msg)? {
-                        println!(
-                            "{}",
-                            color::ok(&format!("✓ Reconciled commit for {done_id}: {sha}"))
-                        );
+                    match commit_code_changes_opts(
+                        &opts.repo_dir,
+                        &msg,
+                        ctx_opts.project_config.git.step_no_verify,
+                    ) {
+                        Ok(Some(sha)) => {
+                            println!(
+                                "{}",
+                                color::ok(&format!("✓ Reconciled commit for {done_id}: {sha}"))
+                            );
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            eprintln!(
+                                "{}",
+                                color::warn(&format!(
+                                    "Warning: reconciled auto-commit skipped for {done_id}: {e}"
+                                ))
+                            );
+                        }
                     }
                 } else if let Some(t) = next {
                     let next_id = t.id.as_deref().unwrap_or("task");
@@ -494,8 +509,23 @@ async fn run_loop_and_handoff(
             if let Some(t) = next {
                 let task_id = t.id.as_deref().unwrap_or("task");
                 let msg = format!("feat(flow): {task_id} — {}", t.title);
-                if let Some(sha) = commit_code_changes(&opts.repo_dir, &msg)? {
-                    println!("{}", color::ok(&format!("✓ Committed {task_id}: {sha}")));
+                match commit_code_changes_opts(
+                    &opts.repo_dir,
+                    &msg,
+                    ctx_opts.project_config.git.step_no_verify,
+                ) {
+                    Ok(Some(sha)) => {
+                        println!("{}", color::ok(&format!("✓ Committed {task_id}: {sha}")));
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        eprintln!(
+                            "{}",
+                            color::warn(&format!(
+                                "Warning: auto-commit skipped for {task_id}: {e}"
+                            ))
+                        );
+                    }
                 }
             }
         }

@@ -121,6 +121,14 @@ pub fn has_dirty_code_changes(repo_dir: &Path) -> Result<bool, FlowError> {
 }
 
 pub fn commit_code_changes(repo_dir: &Path, message: &str) -> Result<Option<String>, FlowError> {
+    commit_code_changes_opts(repo_dir, message, false)
+}
+
+pub fn commit_code_changes_opts(
+    repo_dir: &Path,
+    message: &str,
+    no_verify: bool,
+) -> Result<Option<String>, FlowError> {
     if !has_dirty_code_changes(repo_dir)? {
         return Ok(None);
     }
@@ -138,7 +146,12 @@ pub fn commit_code_changes(repo_dir: &Path, message: &str) -> Result<Option<Stri
         return Ok(None);
     }
 
-    let (ok, _, err) = run_git(repo_dir, &["commit", "-m", message])?;
+    let args: Vec<&str> = if no_verify {
+        vec!["commit", "--no-verify", "-m", message]
+    } else {
+        vec!["commit", "-m", message]
+    };
+    let (ok, _, err) = run_git(repo_dir, &args)?;
     if !ok {
         return Err(FlowError::Integration(
             "git",

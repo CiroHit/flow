@@ -1,10 +1,11 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
 use pi_flow::integrations::git::{
-    commit_code_changes, current_branch, ensure_workflow_branch, has_dirty_code_changes,
-    last_commit_subjects, merge_workflow_branch,
+    commit_code_changes, commit_code_changes_opts, current_branch, ensure_workflow_branch,
+    has_dirty_code_changes, last_commit_subjects, merge_workflow_branch,
 };
 use tempfile::tempdir;
 
@@ -124,4 +125,23 @@ fn creates_workflow_branch_commits_excluding_plan_and_merges_no_ff_and_squash() 
         .expect("commit with gitignored plan")
         .expect("sha_c");
     assert!(!sha_c.is_empty());
+}
+
+#[test]
+fn commit_code_changes_opts_respects_no_verify_on_pre_commit_hook() {
+    let dir = tempdir().expect("tempdir");
+    init_git(dir.path());
+    let hook = dir.path().join(".git/hooks/pre-commit");
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("write hook");
+    let mut perms = fs::metadata(&hook).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&hook, perms).expect("chmod");
+
+    fs::write(dir.path().join("d.rs"), "pub fn d() {}\n").expect("d");
+    assert!(commit_code_changes_opts(dir.path(), "feat: blocked", false).is_err());
+
+    let sha = commit_code_changes_opts(dir.path(), "feat: checkpoint", true)
+        .expect("no-verify commit")
+        .expect("sha");
+    assert!(!sha.is_empty());
 }
