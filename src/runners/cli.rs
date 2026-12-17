@@ -48,8 +48,7 @@ impl GenericCliAdapter {
             args_template: vec![
                 "-p".to_string(),
                 "{prompt}".to_string(),
-                "--mode".to_string(),
-                "accept-edits".to_string(),
+                "--dangerously-skip-permissions".to_string(),
             ],
         }
     }
