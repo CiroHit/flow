@@ -62,3 +62,34 @@ fn packs_files_referenced_with_line_numbers_or_fragments() {
     assert!(packed.prompt.contains("## File: src/app.ts"));
     assert!(packed.prompt.contains("export const ok = true;"));
 }
+
+#[test]
+fn packs_referenced_existing_files_from_task_description_when_target_is_new() {
+    let dir = tempdir().expect("tempdir");
+    fs::create_dir_all(dir.path().join("src/components")).expect("mkdir");
+    fs::write(
+        dir.path().join("src/components/Rassegna.tsx"),
+        "export function Rassegna() { return null; }\n",
+    )
+    .expect("write component");
+
+    let plan = parse_plan(
+        "- [ ] **T1**: Add UI test mirroring `src/components/Rassegna.tsx` | Files: `tests/rassegna-ui.test.tsx` | Verify: `npx vitest run tests/rassegna-ui.test.tsx`\n",
+    );
+    let task = plan.next_task().expect("task");
+
+    let packed = pack_context(&PackRequest {
+        base_prompt: "Execute.",
+        repo_dir: dir.path(),
+        task: Some(task),
+        progress_tail_lines: 5,
+        max_prompt_tokens: 2000,
+        max_files_per_step: 3,
+        extra_context: None,
+    });
+
+    assert!(packed
+        .prompt
+        .contains("## File: src/components/Rassegna.tsx"));
+    assert!(packed.prompt.contains("export function Rassegna()"));
+}

@@ -69,7 +69,21 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
     let mut assembled = sections.join("\n\n");
 
     if let Some(task) = req.task {
-        for raw_rel in task.files.iter().take(req.max_files_per_step.max(1)) {
+        let mut candidate_files: Vec<String> = task.files.clone();
+        for extra_ref in extract_inline_file_refs(&task.raw_line) {
+            if !candidate_files
+                .iter()
+                .any(|existing| existing == &extra_ref)
+            {
+                candidate_files.push(extra_ref);
+            }
+        }
+        let mut packed_count = 0usize;
+        let limit = req.max_files_per_step.max(1);
+        for raw_rel in &candidate_files {
+            if packed_count >= limit {
+                break;
+            }
             let rel = strip_line_ref(raw_rel);
             if rel.contains("..") || Path::new(rel).is_absolute() {
                 warnings.push(format!("skipped unsafe file path: {raw_rel}"));
@@ -101,6 +115,7 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
                 format!("## File: {rel} (complete, {line_count} lines — do not re-read)")
             };
             assembled.push_str(&format!("\n\n{header}\n```\n{slice}\n```"));
+            packed_count += 1;
         }
     }
 
@@ -110,6 +125,22 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
         estimated_tokens,
         warnings,
     }
+}
+
+fn extract_inline_file_refs(raw_line: &str) -> Vec<String> {
+    let body = raw_line.split("| Files:").next().unwrap_or(raw_line);
+    let mut refs = Vec::new();
+    for segment in body.split('`').skip(1).step_by(2) {
+        let token = segment.trim();
+        if token.contains('/')
+            && !token.contains(' ')
+            && !token.starts_with("http")
+            && !refs.iter().any(|r| r == token)
+        {
+            refs.push(token.to_string());
+        }
+    }
+    refs
 }
 
 fn strip_line_ref(raw: &str) -> &str {
