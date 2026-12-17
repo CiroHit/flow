@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.10.2] (2026-12-17)
+
+* 2ee0480 feat(cli): support --profile override on flow, loop, and complete
+
+
 ## [0.10.1] (2026-12-17)
 
 * a0ab74e fix(version): prioritize feat/minor over docs/patch signals in auto bump
