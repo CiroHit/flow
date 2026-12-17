@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.10.4] (2026-12-17)
+
+* 28b96b2 fix(engine): log Verify output, retry once with feedback, and avoid next lint
+
+
 ## [0.10.3] (2026-12-17)
 
 * 920ac0a fix(agy): use --dangerously-skip-permissions in headless agy adapter
