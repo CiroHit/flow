@@ -352,7 +352,8 @@ async fn run_loop_and_handoff(
     let loop_started = Instant::now();
     let mut prev_step_elapsed: Option<Duration> = None;
     let mut last_verify_failure: Option<String> = None;
-    let mut verify_retried_task: Option<String> = None;
+    let mut retry_state: Option<(String, u8)> = None;
+    const MAX_TASK_RETRIES: u8 = 2;
 
     println!(
         "{}",
@@ -496,7 +497,7 @@ async fn run_loop_and_handoff(
                     (false, String::new())
                 };
                 if verified {
-                    verify_retried_task = None;
+                    retry_state = None;
                     if let Ok(raw) = std::fs::read_to_string(plan_path) {
                         let ticked = raw.replacen("- [ ] ", "- [x] ", 1);
                         let _ = std::fs::write(plan_path, ticked);
@@ -511,24 +512,48 @@ async fn run_loop_and_handoff(
                         };
                         println!("{}", color::ok(&status_msg));
                     }
-                } else if !err_output.is_empty() {
+                } else {
                     let task_label = next
                         .and_then(|t| t.id.as_deref())
                         .unwrap_or_else(|| next.map(|t| t.title.as_str()).unwrap_or("task"))
                         .to_string();
-                    eprintln!(
-                        "{}",
-                        color::warn(&format!("Verify failed for '{verify_cmd}':\n{err_output}"))
-                    );
-                    if verify_retried_task.as_deref() != Some(task_label.as_str()) {
-                        verify_retried_task = Some(task_label);
-                        last_verify_failure = Some(format!(
-                            "Previous attempt failed Verify `{verify_cmd}`:\n```\n{err_output}\n```\nFix the issue and make sure Verify passes."
-                        ));
+                    let attempts_used = match &retry_state {
+                        Some((lbl, count)) if lbl == &task_label => *count,
+                        _ => 0,
+                    };
+                    if !err_output.is_empty() {
+                        eprintln!(
+                            "{}",
+                            color::warn(&format!(
+                                "Verify failed for '{verify_cmd}':\n{err_output}"
+                            ))
+                        );
+                    } else {
+                        eprintln!(
+                            "{}",
+                            color::warn(&format!(
+                                "Task '{task_label}' made no file changes and did not satisfy Verify '{verify_cmd}'."
+                            ))
+                        );
+                    }
+                    if attempts_used < MAX_TASK_RETRIES {
+                        let next_attempt = attempts_used + 1;
+                        retry_state = Some((task_label, next_attempt));
+                        last_verify_failure = Some(if !err_output.is_empty() {
+                            format!(
+                                "Previous attempt failed Verify `{verify_cmd}`:\n```\n{err_output}\n```\nFix the issue and make sure Verify passes."
+                            )
+                        } else {
+                            format!(
+                                "Previous attempt made no file changes and did not satisfy Verify `{verify_cmd}`. Read any truncated target files with offset/limit, apply the required edits, and run Verify."
+                            )
+                        });
                         retry_on_verify_failure = true;
                         eprintln!(
                             "{}",
-                            color::warn("Retrying task once with Verify error feedback...")
+                            color::warn(&format!(
+                                "Retrying task ({next_attempt}/{MAX_TASK_RETRIES}) with error feedback..."
+                            ))
                         );
                     }
                 }

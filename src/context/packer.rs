@@ -101,18 +101,21 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
                 warnings.push(format!("token budget reached before packing {rel}"));
                 break;
             }
-            let remaining_tokens = req.max_prompt_tokens.saturating_sub(current_tokens + 20);
+            let remaining_tokens = req.max_prompt_tokens.saturating_sub(current_tokens + 35);
             let max_chars = ((remaining_tokens as f64 * 3.5) as usize).min(MAX_CHARS_PER_FILE);
             if max_chars < 80 {
                 warnings.push(format!("insufficient remaining budget for {rel}"));
                 break;
             }
             let (slice, truncated) = slice_to_char_budget(&content, max_chars);
+            let total_lines = content.lines().count().max(1);
             let header = if truncated {
-                format!("## File: {rel} (truncated)")
+                let shown_lines = slice.lines().count().max(1);
+                format!(
+                    "## File: {rel} (truncated {shown_lines}/{total_lines}L — use read for rest)"
+                )
             } else {
-                let line_count = content.lines().count().max(1);
-                format!("## File: {rel} (complete, {line_count} lines — do not re-read)")
+                format!("## File: {rel} (complete, {total_lines} lines — do not re-read)")
             };
             assembled.push_str(&format!("\n\n{header}\n```\n{slice}\n```"));
             packed_count += 1;
