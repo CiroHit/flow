@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.9.1] (2026-12-17)
+
+* 0a2b656 feat(packer,plan): pre-pack inline file refs and enforce task-level type-check in plan prompt
+
+
 ## [0.9.0] (2026-12-17)
 
 * 39658ca feat(engine): add deterministic Plan Gate and line-ref support in context packer
