@@ -1,6 +1,5 @@
 pub mod color;
 pub mod console;
-pub mod tui;
 
 use std::time::Duration;
 

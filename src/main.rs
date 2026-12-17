@@ -20,21 +20,20 @@ use pi_flow::prompts::load_prompt;
 use pi_flow::runners::{PhaseKind, PhaseRequest};
 use pi_flow::store::RunStore;
 use pi_flow::ui::console::spawn_console_renderer;
-use pi_flow::ui::tui::run_tui;
 use pi_flow::ui::{color, format_duration, format_phase_banner, format_subphase_banner};
 
 #[derive(Debug, Parser)]
 #[command(
     name = "flow",
     version,
-    about = "Deterministic Rust orchestrator & TUI for local LLM coding workflows",
+    about = "Deterministic Rust orchestrator for local LLM coding workflows",
     args_conflicts_with_subcommands = true
 )]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Commands>,
 
-    /// Goal string, or legacy positional command ('loop', 'LOOP', 'resume', 'complete', 'picot', 'tui')
+    /// Goal string, or legacy positional command ('loop', 'LOOP', 'resume', 'complete', 'picot')
     pub args: Vec<String>,
 
     /// Skip confirmation pause after /plan
@@ -68,8 +67,6 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Launch interactive terminal UI (TUI)
-    Tui,
     /// Resume existing PLAN.md (Step Loop -> Handoff)
     Loop {
         /// Optional max steps limit
@@ -158,10 +155,6 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
     let global_path = default_global_config_path();
 
     match cli.command {
-        Some(Commands::Tui) => {
-            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
-            run_tui(resolved, cwd).await
-        }
         Some(Commands::Setup { force }) => {
             let target = global_path.ok_or_else(|| {
                 FlowError::Config("could not determine global config directory".into())
@@ -435,9 +428,6 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             }
             let first_lower = cli.args.first().map(|s| s.to_lowercase());
             let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
-            if first_lower.as_deref() == Some("tui") && cli.args.len() == 1 {
-                return run_tui(resolved, cwd).await;
-            }
             if first_lower.as_deref() == Some("picot") && cli.args.len() == 1 {
                 let res = publish_plan_to_picot(
                     &cwd,
