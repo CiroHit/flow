@@ -483,7 +483,6 @@ async fn run_loop_and_handoff(
         let mut retry_on_verify_failure = false;
         if after >= before {
             if let Some(verify_cmd) = next.and_then(|t| t.verify.as_deref()) {
-                let is_verify_only = next.is_some_and(|t| t.files.is_empty());
                 let already_verified = !stats.edited_after_bash
                     && stats
                         .last_bash_ok_cmd
@@ -491,10 +490,8 @@ async fn run_loop_and_handoff(
                         .is_some_and(|c| bash_matches_verify(c, verify_cmd));
                 let (verified, err_output) = if already_verified {
                     (true, String::new())
-                } else if is_verify_only || repo_has_changes(&opts.repo_dir) {
-                    run_step_verify(&opts.repo_dir, verify_cmd)
                 } else {
-                    (false, String::new())
+                    run_step_verify(&opts.repo_dir, verify_cmd)
                 };
                 if verified {
                     retry_state = None;
@@ -868,15 +865,6 @@ fn ensure_progress_initialized(repo_dir: &Path, goal: &str, doc: &PlanDocument) 
         .unwrap_or("T1");
     let body = format!("# Progress Log\n\n## Goal\n{goal}\n\nNext task: {next_id}\n");
     let _ = std::fs::write(&progress_path, body);
-}
-
-fn repo_has_changes(repo_dir: &Path) -> bool {
-    std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo_dir)
-        .args(["status", "--porcelain"])
-        .output()
-        .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
 }
 
 fn run_step_verify(repo_dir: &Path, cmd: &str) -> (bool, String) {
