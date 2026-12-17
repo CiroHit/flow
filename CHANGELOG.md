@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.10.0] (2026-12-17)
+
+* c90434f feat(version): add optional SemVer bump step and --bump flag to flow complete
+
+
 ## [0.9.3] (2026-12-17)
 
 * 61bf522 refactor(ui): remove unused ratatui TUI and crossterm dependencies
