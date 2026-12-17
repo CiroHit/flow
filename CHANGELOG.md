@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.9.2] (2026-12-17)
+
+* b0cf72c feat(spec): use daily sequential numbering YYYY-MM-DD-01-<slug>.md for archived specs
+
+
 ## [0.9.1] (2026-12-17)
 
 * 0a2b656 feat(packer,plan): pre-pack inline file refs and enforce task-level type-check in plan prompt
