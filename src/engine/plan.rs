@@ -193,6 +193,31 @@ fn extract_task_id(head: &str) -> (Option<String>, String) {
     (None, head.to_string())
 }
 
+pub fn validate_plan(doc: &PlanDocument, max_files_per_step: usize) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for task in doc.tasks.iter().filter(|t| !t.done) {
+        let label = task.id.as_deref().unwrap_or("task");
+        if task.verify.is_none() {
+            warnings.push(format!("{label}: missing executable Verify command"));
+        }
+        if task.files.len() > max_files_per_step {
+            warnings.push(format!(
+                "{label}: lists {} files (max_files_per_step = {max_files_per_step})",
+                task.files.len()
+            ));
+        }
+        for f in &task.files {
+            if f.contains('*') || f.contains('?') {
+                warnings.push(format!("{label}: wildcard path '{f}' should be concrete"));
+            }
+            if f.contains("..") || Path::new(f).is_absolute() {
+                warnings.push(format!("{label}: unsafe path '{f}'"));
+            }
+        }
+    }
+    warnings
+}
+
 pub fn archive_plan_to_spec(
     repo_dir: &Path,
     keep_ephemeral: bool,
@@ -379,6 +404,23 @@ Implement modular runner
         let doc = parse_plan(md);
         let t1 = doc.next_task().expect("t1");
         assert_eq!(t1.verify, None);
+    }
+
+    #[test]
+    fn validate_plan_reports_missing_verify_wildcards_and_excess_files() {
+        let md = "\
+- [ ] **T1**: Edit | Files: `src/*.rs`, `a.rs`, `b.rs`, `c.rs` | Verify: prose without backticks
+- [x] **T2**: Done | Files: `x.rs` | Verify: `cargo test`
+";
+        let doc = parse_plan(md);
+        let warnings = validate_plan(&doc, 3);
+        assert!(warnings
+            .iter()
+            .any(|w| w.contains("T1: missing executable Verify")));
+        assert!(warnings.iter().any(|w| w.contains("T1: lists 4 files")));
+        assert!(warnings
+            .iter()
+            .any(|w| w.contains("wildcard path 'src/*.rs'")));
     }
 
     #[test]

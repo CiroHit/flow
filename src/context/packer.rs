@@ -69,9 +69,10 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
     let mut assembled = sections.join("\n\n");
 
     if let Some(task) = req.task {
-        for rel in task.files.iter().take(req.max_files_per_step.max(1)) {
+        for raw_rel in task.files.iter().take(req.max_files_per_step.max(1)) {
+            let rel = strip_line_ref(raw_rel);
             if rel.contains("..") || Path::new(rel).is_absolute() {
-                warnings.push(format!("skipped unsafe file path: {rel}"));
+                warnings.push(format!("skipped unsafe file path: {raw_rel}"));
                 continue;
             }
             let full = req.repo_dir.join(rel);
@@ -109,6 +110,20 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
         estimated_tokens,
         warnings,
     }
+}
+
+fn strip_line_ref(raw: &str) -> &str {
+    let base = raw.split('#').next().unwrap_or(raw);
+    if let Some((head, tail)) = base.rsplit_once(':') {
+        let is_line_spec = !tail.is_empty()
+            && tail
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '-' || c == ',');
+        if is_line_spec && !head.is_empty() {
+            return head;
+        }
+    }
+    base
 }
 
 fn slice_to_char_budget(content: &str, max_chars: usize) -> (String, bool) {

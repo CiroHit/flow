@@ -38,3 +38,27 @@ fn enforces_token_budget_and_preserves_task_and_progress_tail() {
         .any(|w| w.contains("max_files_per_step")));
     assert_eq!(estimate_tokens(&packed.prompt), packed.estimated_tokens);
 }
+
+#[test]
+fn packs_files_referenced_with_line_numbers_or_fragments() {
+    let dir = tempdir().expect("tempdir");
+    fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    fs::write(dir.path().join("src/app.ts"), "export const ok = true;\n").expect("write app");
+
+    let plan =
+        parse_plan("- [ ] **T1**: Fix line | Files: `src/app.ts:10-20` | Verify: `npm test`\n");
+    let task = plan.next_task().expect("task");
+
+    let packed = pack_context(&PackRequest {
+        base_prompt: "Execute.",
+        repo_dir: dir.path(),
+        task: Some(task),
+        progress_tail_lines: 5,
+        max_prompt_tokens: 2000,
+        max_files_per_step: 3,
+        extra_context: None,
+    });
+
+    assert!(packed.prompt.contains("## File: src/app.ts"));
+    assert!(packed.prompt.contains("export const ok = true;"));
+}

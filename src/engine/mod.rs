@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use crate::config::ProjectConfig;
 use crate::context::packer::{pack_context, PackRequest};
 use crate::context::skills::{scan_skills_dir, select_skills, stage_selected_skills};
-use crate::engine::plan::{PlanDocument, PlanTask};
+use crate::engine::plan::{validate_plan, PlanDocument, PlanTask};
 use crate::engine::router::PhaseRouter;
 use crate::error::FlowError;
 use crate::integrations::cato::{CatoGate, CatoStatus};
@@ -288,6 +288,17 @@ where
     );
     for task in doc.tasks.iter().filter(|t| !t.done) {
         println!("{}", format_task_line(&task.raw_line));
+    }
+    let gate_warnings = validate_plan(&doc, ctx_opts.max_files_per_step);
+    if gate_warnings.is_empty() {
+        println!(
+            "{}",
+            color::ok("✓ Plan Gate: all tasks concrete & verifiable")
+        );
+    } else {
+        for w in &gate_warnings {
+            eprintln!("{}", color::warn(&format!("Plan Gate warning: {w}")));
+        }
     }
     println!();
 
