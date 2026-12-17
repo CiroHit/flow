@@ -351,6 +351,8 @@ async fn run_loop_and_handoff(
     let mut total_tools = 0usize;
     let loop_started = Instant::now();
     let mut prev_step_elapsed: Option<Duration> = None;
+    let mut last_verify_failure: Option<String> = None;
+    let mut verify_retried_task: Option<String> = None;
 
     println!(
         "{}",
@@ -433,6 +435,7 @@ async fn run_loop_and_handoff(
             println!("{} {}", color::step("Next:"), format_task_line(&t.raw_line));
         }
 
+        let verify_feedback = last_verify_failure.take();
         let packed = pack_context(&PackRequest {
             base_prompt: &step_prompt,
             repo_dir: &opts.repo_dir,
@@ -440,7 +443,7 @@ async fn run_loop_and_handoff(
             progress_tail_lines: 25,
             max_prompt_tokens: ctx_opts.max_prompt_tokens,
             max_files_per_step: ctx_opts.max_files_per_step,
-            extra_context: None,
+            extra_context: verify_feedback.as_deref(),
         });
         for w in &packed.warnings {
             eprintln!("Context warning: {w}");
@@ -476,6 +479,7 @@ async fn run_loop_and_handoff(
         );
 
         let mut after = PlanDocument::from_file(plan_path)?.count_remaining();
+        let mut retry_on_verify_failure = false;
         if after >= before {
             if let Some(verify_cmd) = next.and_then(|t| t.verify.as_deref()) {
                 let is_verify_only = next.is_some_and(|t| t.files.is_empty());
@@ -484,13 +488,15 @@ async fn run_loop_and_handoff(
                         .last_bash_ok_cmd
                         .as_deref()
                         .is_some_and(|c| bash_matches_verify(c, verify_cmd));
-                let verified = if already_verified {
-                    true
+                let (verified, err_output) = if already_verified {
+                    (true, String::new())
+                } else if is_verify_only || repo_has_changes(&opts.repo_dir) {
+                    run_step_verify(&opts.repo_dir, verify_cmd)
                 } else {
-                    (is_verify_only || repo_has_changes(&opts.repo_dir))
-                        && run_step_verify(&opts.repo_dir, verify_cmd)
+                    (false, String::new())
                 };
                 if verified {
+                    verify_retried_task = None;
                     if let Ok(raw) = std::fs::read_to_string(plan_path) {
                         let ticked = raw.replacen("- [ ] ", "- [x] ", 1);
                         let _ = std::fs::write(plan_path, ticked);
@@ -505,8 +511,31 @@ async fn run_loop_and_handoff(
                         };
                         println!("{}", color::ok(&status_msg));
                     }
+                } else if !err_output.is_empty() {
+                    let task_label = next
+                        .and_then(|t| t.id.as_deref())
+                        .unwrap_or_else(|| next.map(|t| t.title.as_str()).unwrap_or("task"))
+                        .to_string();
+                    eprintln!(
+                        "{}",
+                        color::warn(&format!("Verify failed for '{verify_cmd}':\n{err_output}"))
+                    );
+                    if verify_retried_task.as_deref() != Some(task_label.as_str()) {
+                        verify_retried_task = Some(task_label);
+                        last_verify_failure = Some(format!(
+                            "Previous attempt failed Verify `{verify_cmd}`:\n```\n{err_output}\n```\nFix the issue and make sure Verify passes."
+                        ));
+                        retry_on_verify_failure = true;
+                        eprintln!(
+                            "{}",
+                            color::warn("Retrying task once with Verify error feedback...")
+                        );
+                    }
                 }
             }
+        }
+        if retry_on_verify_failure {
+            continue;
         }
         if after >= before {
             eprintln!(
@@ -825,11 +854,33 @@ fn repo_has_changes(repo_dir: &Path) -> bool {
         .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
 }
 
-fn run_step_verify(repo_dir: &Path, cmd: &str) -> bool {
-    std::process::Command::new("sh")
+fn run_step_verify(repo_dir: &Path, cmd: &str) -> (bool, String) {
+    match std::process::Command::new("sh")
         .arg("-c")
         .arg(cmd)
         .current_dir(repo_dir)
-        .status()
-        .is_ok_and(|s| s.success())
+        .output()
+    {
+        Ok(out) if out.status.success() => (true, String::new()),
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let combined = format!("{stdout}\n{stderr}");
+            let trimmed = combined.trim();
+            let tail: String = if trimmed.len() > 1500 {
+                trimmed
+                    .chars()
+                    .rev()
+                    .take(1500)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect()
+            } else {
+                trimmed.to_string()
+            };
+            (false, tail)
+        }
+        Err(e) => (false, format!("failed to spawn verify command: {e}")),
+    }
 }
