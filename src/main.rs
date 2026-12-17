@@ -68,6 +68,10 @@ pub struct Cli {
     /// Optional SemVer bump during complete ('auto', 'patch', 'minor', 'major', 'skip')
     #[arg(long = "bump", value_name = "LEVEL", num_args = 0..=1, default_missing_value = "auto")]
     pub bump: Option<String>,
+
+    /// Override profile name from config (e.g. local-fast, agy)
+    #[arg(long = "profile", value_name = "NAME")]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -80,6 +84,9 @@ pub enum Commands {
         complete: bool,
         #[arg(long = "dry-run")]
         dry_run: bool,
+        /// Override profile name (e.g. local-fast, agy)
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Verify/commit (if needed), push, and deploy
     Complete {
@@ -89,6 +96,9 @@ pub enum Commands {
         /// Accept automatic bump even when commit signals are ambiguous
         #[arg(short = 'y', long = "yes")]
         yes: bool,
+        /// Override profile name (e.g. local-fast, agy)
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Publish current PLAN.md (+ PROGRESS.md) to PicoT
     Picot,
@@ -397,8 +407,10 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             max_steps,
             complete,
             dry_run,
+            profile,
         }) => {
-            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            let mut resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            apply_profile_override(&mut resolved, profile)?;
             let opts = WorkflowOptions {
                 mode: if dry_run {
                     WorkflowMode::DryRun
@@ -416,8 +428,9 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             };
             execute_workflow(opts, &resolved).await
         }
-        Some(Commands::Complete { bump, yes }) => {
-            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+        Some(Commands::Complete { bump, yes, profile }) => {
+            let mut resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            apply_profile_override(&mut resolved, profile)?;
             let parsed_bump = bump.as_deref().map(parse_bump_request).transpose()?;
             let opts = WorkflowOptions {
                 mode: WorkflowMode::CompleteOnly,
@@ -440,7 +453,8 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 return Ok(());
             }
             let first_lower = cli.args.first().map(|s| s.to_lowercase());
-            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            let mut resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            apply_profile_override(&mut resolved, cli.profile.clone())?;
             if first_lower.as_deref() == Some("picot") && cli.args.len() == 1 {
                 let res = publish_plan_to_picot(
                     &cwd,
@@ -699,5 +713,13 @@ mod tests {
             sanitize_crafted_goal("Add unit tests\nin tests/recipes.test.ts"),
             "Add unit tests in tests/recipes.test.ts"
         );
+    }
+
+    #[test]
+    fn cli_parses_top_level_profile_override() {
+        use clap::Parser;
+        let cli = super::Cli::try_parse_from(["flow", "--profile", "agy", "test goal"]).unwrap();
+        assert_eq!(cli.profile.as_deref(), Some("agy"));
+        assert_eq!(cli.args, vec!["test goal"]);
     }
 }
