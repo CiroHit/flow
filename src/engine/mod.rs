@@ -17,12 +17,13 @@ use crate::engine::plan::{validate_plan, PlanDocument, PlanTask};
 use crate::engine::router::PhaseRouter;
 use crate::error::FlowError;
 use crate::integrations::cato::{CatoGate, CatoStatus};
-use crate::integrations::deploy::execute_complete_pipeline;
+use crate::integrations::deploy::execute_complete_pipeline_with_bump;
 use crate::integrations::git::{
     commit_code_changes_opts, ensure_workflow_branch, has_dirty_code_changes, is_git_repo,
     last_commit_subjects,
 };
 use crate::integrations::memory::MemoryClient;
+use crate::integrations::version::BumpRequest;
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::prompts;
 use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent};
@@ -67,6 +68,7 @@ pub struct ContextOptions {
     pub project_config: ProjectConfig,
     pub project_name: String,
     pub step_thinking: String,
+    pub bump: Option<BumpRequest>,
 }
 
 impl Default for ContextOptions {
@@ -83,6 +85,7 @@ impl Default for ContextOptions {
             project_config: ProjectConfig::default(),
             project_name: "project".to_string(),
             step_thinking: "minimal".to_string(),
+            bump: None,
         }
     }
 }
@@ -652,12 +655,15 @@ async fn run_complete_phase(
             block_on_stale: false,
         };
         let push_enabled = ctx_opts.project_config.git.remote.is_some();
-        execute_complete_pipeline(
+        execute_complete_pipeline_with_bump(
             &opts.repo_dir,
             &ctx_opts.project_config,
             &cato_noop,
             ctx_opts.harriet_gate.as_ref(),
             push_enabled,
+            ctx_opts.bump.clone(),
+            opts.goal.as_deref(),
+            opts.yes,
         )
         .await?;
     } else {

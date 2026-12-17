@@ -15,6 +15,7 @@ use pi_flow::error::{ExitCode, FlowError};
 use pi_flow::integrations::cato::CatoGate;
 use pi_flow::integrations::memory::MemoryClient;
 use pi_flow::integrations::picot::{publish_analysis_to_picot, publish_plan_to_picot};
+use pi_flow::integrations::version::{parse_bump_request, BumpRequest};
 use pi_flow::policy::harriet::HarrietPolicyGate;
 use pi_flow::prompts::load_prompt;
 use pi_flow::runners::{PhaseKind, PhaseRequest};
@@ -63,6 +64,10 @@ pub struct Cli {
     /// Show remaining tasks in PLAN.md without running agents
     #[arg(long = "dry-run")]
     pub dry_run: bool,
+
+    /// Optional SemVer bump during complete ('auto', 'patch', 'minor', 'major', 'skip')
+    #[arg(long = "bump", value_name = "LEVEL", num_args = 0..=1, default_missing_value = "auto")]
+    pub bump: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -77,7 +82,14 @@ pub enum Commands {
         dry_run: bool,
     },
     /// Verify/commit (if needed), push, and deploy
-    Complete,
+    Complete {
+        /// Optional SemVer bump ('auto', 'patch', 'minor', 'major', 'skip')
+        #[arg(long = "bump", value_name = "LEVEL", num_args = 0..=1, default_missing_value = "auto")]
+        bump: Option<String>,
+        /// Accept automatic bump even when commit signals are ambiguous
+        #[arg(short = 'y', long = "yes")]
+        yes: bool,
+    },
     /// Publish current PLAN.md (+ PROGRESS.md) to PicoT
     Picot,
     /// Create default global configuration (~/.config/flow/config.toml)
@@ -404,20 +416,21 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             };
             execute_workflow(opts, &resolved).await
         }
-        Some(Commands::Complete) => {
+        Some(Commands::Complete { bump, yes }) => {
             let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            let parsed_bump = bump.as_deref().map(parse_bump_request).transpose()?;
             let opts = WorkflowOptions {
                 mode: WorkflowMode::CompleteOnly,
                 goal: None,
                 plan_only: false,
-                yes: true,
+                yes,
                 publish_picot: false,
                 run_complete: true,
                 max_steps: 1,
                 repo_dir: cwd,
                 timeout_sec: provider_timeout_sec(&resolved),
             };
-            execute_workflow(opts, &resolved).await
+            execute_workflow_with_bump(opts, &resolved, parsed_bump).await
         }
         None => {
             if cli.args.is_empty() && !cli.resume && !cli.dry_run {
@@ -487,7 +500,8 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 repo_dir: cwd,
                 timeout_sec: provider_timeout_sec(&resolved),
             };
-            execute_workflow(opts, &resolved).await
+            let parsed_bump = cli.bump.as_deref().map(parse_bump_request).transpose()?;
+            execute_workflow_with_bump(opts, &resolved, parsed_bump).await
         }
     }
 }
@@ -496,10 +510,19 @@ async fn execute_workflow(
     opts: WorkflowOptions,
     resolved: &ResolvedConfig,
 ) -> Result<(), FlowError> {
+    execute_workflow_with_bump(opts, resolved, None).await
+}
+
+async fn execute_workflow_with_bump(
+    opts: WorkflowOptions,
+    resolved: &ResolvedConfig,
+    bump: Option<BumpRequest>,
+) -> Result<(), FlowError> {
     let picot_url = resolved.global.integrations.picot.url.clone();
     let proj_name = resolved.project_name.clone();
     let router = PhaseRouter::from_config(resolved)?;
-    let ctx_opts = context_options_from(resolved);
+    let mut ctx_opts = context_options_from(resolved);
+    ctx_opts.bump = bump;
 
     let mode_label = match opts.mode {
         WorkflowMode::PlanAndLoop => "plan_and_loop",
@@ -592,6 +615,7 @@ fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
         project_config: cfg.project.clone(),
         project_name: cfg.project_name.clone(),
         step_thinking: cfg.active_profile.step_thinking.clone(),
+        bump: None,
     }
 }
 

@@ -7,6 +7,10 @@ use crate::engine::plan::archive_plan_to_spec;
 use crate::error::FlowError;
 use crate::integrations::cato::{CatoGate, CatoStatus};
 use crate::integrations::git::{commit_code_changes, is_git_repo, merge_workflow_branch};
+use crate::integrations::version::{
+    apply_version_bump, detect_current_version, propose_bump_from_commits,
+    recent_commits_since_last_tag, resolve_bump_level_interactively, BumpRequest,
+};
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::ui::color;
 
@@ -37,7 +41,21 @@ pub fn run_git_push(
     branch: &str,
     policy: Option<&HarrietPolicyGate>,
 ) -> Result<(), FlowError> {
-    let raw_cmd = format!("git push {remote} {branch}");
+    run_git_push_with_tags(repo_dir, remote, branch, false, policy)
+}
+
+pub fn run_git_push_with_tags(
+    repo_dir: &Path,
+    remote: &str,
+    branch: &str,
+    follow_tags: bool,
+    policy: Option<&HarrietPolicyGate>,
+) -> Result<(), FlowError> {
+    let raw_cmd = if follow_tags {
+        format!("git push {remote} {branch} --follow-tags")
+    } else {
+        format!("git push {remote} {branch}")
+    };
     let effective = match policy {
         Some(gate) => gate.enforce_bash(repo_dir, &raw_cmd)?,
         None => raw_cmd,
@@ -123,15 +141,53 @@ pub async fn execute_complete_pipeline(
     policy: Option<&HarrietPolicyGate>,
     push_enabled: bool,
 ) -> Result<(), FlowError> {
+    execute_complete_pipeline_with_bump(
+        repo_dir,
+        project,
+        cato,
+        policy,
+        push_enabled,
+        None,
+        None,
+        true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_complete_pipeline_with_bump(
+    repo_dir: &Path,
+    project: &ProjectConfig,
+    cato: &CatoGate,
+    policy: Option<&HarrietPolicyGate>,
+    push_enabled: bool,
+    bump_request: Option<BumpRequest>,
+    goal_hint: Option<&str>,
+    yes: bool,
+) -> Result<(), FlowError> {
     if let CatoStatus::StaleWarn(msg) = cato.check_freshness(repo_dir)? {
         eprintln!("Cato warning (stale docs): {msg}");
     }
 
-    let steps = if project.complete.steps.is_empty() {
+    let mut steps = if project.complete.steps.is_empty() {
         CompleteConfig::default().steps
     } else {
         project.complete.steps.clone()
     };
+
+    if matches!(
+        bump_request,
+        Some(BumpRequest::Auto | BumpRequest::Explicit(_))
+    ) && !steps.iter().any(|s| s == "version")
+    {
+        if let Some(push_pos) = steps.iter().position(|s| s == "push") {
+            steps.insert(push_pos, "version".to_string());
+        } else {
+            steps.push("version".to_string());
+        }
+    }
+
+    let mut follow_tags = false;
 
     for step in &steps {
         match step.as_str() {
@@ -195,15 +251,80 @@ pub async fn execute_complete_pipeline(
                     }
                 }
             }
+            "version" => {
+                let effective_req = bump_request.clone().unwrap_or(BumpRequest::Auto);
+                match effective_req {
+                    BumpRequest::Skip => {
+                        println!("{}", color::dim("✓ version skipped (--bump skip)"));
+                    }
+                    BumpRequest::Explicit(level) => {
+                        println!(
+                            "{}",
+                            color::tool(&format!("> [version] bumping {}", level.as_str()))
+                        );
+                        if let Some(res) = apply_version_bump(repo_dir, level)? {
+                            follow_tags = true;
+                            println!(
+                                "{}",
+                                color::ok(&format!(
+                                    "✓ version bumped {} -> {} (tag {})",
+                                    res.from, res.to, res.tag
+                                ))
+                            );
+                        } else {
+                            println!(
+                                "{}",
+                                color::dim("✓ version skipped (no Cargo.toml or package.json)")
+                            );
+                        }
+                    }
+                    BumpRequest::Auto => {
+                        if let Some(cur) = detect_current_version(repo_dir) {
+                            let commits = recent_commits_since_last_tag(repo_dir);
+                            let proposal = propose_bump_from_commits(&commits, goal_hint);
+                            if let Some(level) =
+                                resolve_bump_level_interactively(&cur, &proposal, yes)?
+                            {
+                                println!(
+                                    "{}",
+                                    color::tool(&format!(
+                                        "> [version] {} ({})",
+                                        level.as_str(),
+                                        proposal.reason
+                                    ))
+                                );
+                                if let Some(res) = apply_version_bump(repo_dir, level)? {
+                                    follow_tags = true;
+                                    println!(
+                                        "{}",
+                                        color::ok(&format!(
+                                            "✓ version bumped {} -> {} (tag {})",
+                                            res.from, res.to, res.tag
+                                        ))
+                                    );
+                                }
+                            } else {
+                                println!("{}", color::dim("✓ version skipped by user"));
+                            }
+                        } else {
+                            println!(
+                                "{}",
+                                color::dim("✓ version skipped (no Cargo.toml or package.json)")
+                            );
+                        }
+                    }
+                }
+            }
             "push" => {
                 if push_enabled && is_git_repo(repo_dir) {
                     let remote = project.git.remote.as_deref().unwrap_or("origin");
                     let branch = project.git.branch.as_deref().unwrap_or("main");
+                    let tag_note = if follow_tags { " --follow-tags" } else { "" };
                     println!(
                         "{}",
-                        color::tool(&format!("> [git push] {remote} {branch}"))
+                        color::tool(&format!("> [git push] {remote} {branch}{tag_note}"))
                     );
-                    run_git_push(repo_dir, remote, branch, policy)?;
+                    run_git_push_with_tags(repo_dir, remote, branch, follow_tags, policy)?;
                     println!("{}", color::ok("✓ git push OK"));
                 }
             }
