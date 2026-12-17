@@ -131,6 +131,9 @@ pub fn propose_bump_from_commits(commits: &[String], goal: Option<&str>) -> Bump
         if gl.contains("breaking") {
             has_breaking = true;
         }
+        if gl.starts_with("feat:") || gl.starts_with("feat(") {
+            explicit_feat = true;
+        }
     }
 
     if has_breaking {
@@ -147,14 +150,14 @@ pub fn propose_bump_from_commits(commits: &[String], goal: Option<&str>) -> Bump
             ambiguous: false,
         };
     }
-    if flow_feat_signal && !flow_patch_signal && !explicit_patch {
+    if flow_feat_signal {
         return BumpProposal {
             level: SemverLevel::Minor,
             reason: "new feature detected in flow task(s)".to_string(),
             ambiguous: false,
         };
     }
-    if (explicit_patch || flow_patch_signal) && !flow_feat_signal {
+    if explicit_patch || flow_patch_signal {
         return BumpProposal {
             level: SemverLevel::Patch,
             reason: "fix/refactor/maintenance changes only".to_string(),
@@ -557,6 +560,14 @@ mod tests {
         let unclear = vec!["wip: miscellaneous update".to_string()];
         let p4 = propose_bump_from_commits(&unclear, None);
         assert!(p4.ambiguous);
+
+        let flow_feat_with_docs = vec![
+            "feat(flow): T1 — Add --json flag to doctor".to_string(),
+            "feat(flow): T4 — Update docs in AGENTS.md and README.md".to_string(),
+        ];
+        let p5 = propose_bump_from_commits(&flow_feat_with_docs, None);
+        assert_eq!(p5.level, SemverLevel::Minor);
+        assert!(!p5.ambiguous);
     }
 
     #[test]
