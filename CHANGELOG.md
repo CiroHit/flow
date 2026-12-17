@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.10.5] (2026-12-17)
+
+* 173476a fix(engine): retry up to 2x on Verify or no-op step and clarify truncated file headers
+
+
 ## [0.10.4] (2026-12-17)
 
 * 28b96b2 fix(engine): log Verify output, retry once with feedback, and avoid next lint
