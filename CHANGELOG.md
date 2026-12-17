@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.10.1] (2026-12-17)
+
+* a0ab74e fix(version): prioritize feat/minor over docs/patch signals in auto bump
+
+
 ## [0.10.0] (2026-12-17)
 
 * c90434f feat(version): add optional SemVer bump step and --bump flag to flow complete
