@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.9.0] (2026-12-17)
+
+* 39658ca feat(engine): add deterministic Plan Gate and line-ref support in context packer
+
+
 ## [0.8.3] (2026-12-16)
 
 * 36790e1 fix(engine): make step auto-commits non-fatal with --no-verify and log run_failed events
