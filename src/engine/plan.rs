@@ -239,16 +239,18 @@ pub fn archive_plan_to_spec(
         .clone()
         .filter(|g| !g.trim().is_empty())
         .unwrap_or_else(|| "Completed Plan".to_string());
-    let date = Local::now().format("%Y-%m-%d").to_string();
+    let now = Local::now();
+    let date = now.format("%Y-%m-%d").to_string();
+    let timestamp = now.format("%Y-%m-%d %H:%M:%S %z").to_string();
     let slug = slugify_spec(&goal);
 
     let specs_dir = repo_dir.join("docs").join("specs");
     fs::create_dir_all(&specs_dir)?;
-    let mut candidate = specs_dir.join(format!("{date}-{slug}.md"));
-    let mut suffix = 2usize;
+    let mut seq = next_daily_spec_seq(&specs_dir, &date);
+    let mut candidate = specs_dir.join(format!("{date}-{seq:02}-{slug}.md"));
     while candidate.exists() {
-        candidate = specs_dir.join(format!("{date}-{slug}-{suffix}.md"));
-        suffix += 1;
+        seq += 1;
+        candidate = specs_dir.join(format!("{date}-{seq:02}-{slug}.md"));
     }
 
     let branch = detect_branch_name(repo_dir);
@@ -262,7 +264,7 @@ pub fn archive_plan_to_spec(
 
     let mut out = String::new();
     out.push_str(&format!("# Spec: {goal}\n\n"));
-    out.push_str(&format!("- **Date**: {date}\n"));
+    out.push_str(&format!("- **Date**: {timestamp}\n"));
     out.push_str(&format!("- **Branch**: {branch}\n"));
     out.push_str(&format!("- **Status**: {status}\n\n"));
     out.push_str(&format!("## Goal\n\n{goal}\n\n"));
@@ -336,6 +338,32 @@ fn detect_branch_name(repo_dir: &Path) -> String {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "-".to_string())
+}
+
+fn next_daily_spec_seq(specs_dir: &Path, date: &str) -> usize {
+    let prefix = format!("{date}-");
+    let Ok(entries) = fs::read_dir(specs_dir) else {
+        return 1;
+    };
+    let mut max_seq = 0usize;
+    let mut same_day_count = 0usize;
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let name = fname.to_string_lossy();
+        if !name.starts_with(&prefix) || !name.ends_with(".md") {
+            continue;
+        }
+        same_day_count += 1;
+        let rest = &name[prefix.len()..];
+        if let Some((num_part, _)) = rest.split_once('-') {
+            if !num_part.is_empty() && num_part.chars().all(|c| c.is_ascii_digit()) {
+                if let Ok(n) = num_part.parse::<usize>() {
+                    max_seq = max_seq.max(n);
+                }
+            }
+        }
+    }
+    max_seq.max(same_day_count) + 1
 }
 
 fn extract_constraints_section(raw: &str) -> Option<String> {
@@ -441,8 +469,11 @@ Implement modular runner
             .expect("archive ok")
             .expect("some spec");
         assert!(spec_path.is_file());
-        let name = spec_path.file_name().unwrap().to_string_lossy();
-        assert!(name.ends_with("-add-monthly-leaderboard.md"), "got {name}");
+        let name = spec_path.file_name().unwrap().to_string_lossy().to_string();
+        assert!(
+            name.ends_with("-01-add-monthly-leaderboard.md"),
+            "got {name}"
+        );
         let content = fs::read_to_string(&spec_path).expect("read spec");
         assert!(content.contains("# Spec: Add monthly leaderboard"));
         assert!(content.contains("- Strict TypeScript"));
@@ -451,5 +482,21 @@ Implement modular runner
         assert!(content.contains("- T1 done"));
         assert!(!dir.path().join("PLAN.md").exists());
         assert!(!dir.path().join("PROGRESS.md").exists());
+
+        // Second spec on the same day increments daily sequence to -02-
+        fs::write(
+            dir.path().join("PLAN.md"),
+            "## Goal\nFix navbar\n\n## Micro-Tasks\n- [x] **T1**: Fix | Files: `src/nav.tsx` | Verify: `npm test`\n",
+        )
+        .expect("write second plan");
+        let spec_path_2 = archive_plan_to_spec(dir.path(), false)
+            .expect("archive 2 ok")
+            .expect("some spec 2");
+        let name2 = spec_path_2
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(name2.ends_with("-02-fix-navbar.md"), "got {name2}");
     }
 }
