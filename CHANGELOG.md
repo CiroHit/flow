@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.12.3] (2026-12-18)
+
+* e1a16ec fix(progress): update Next task line after step completion and drop TUI from README
+
+
 ## [0.12.2] (2026-12-18)
 
 * 6f28bb3 perf(plan): avoid duplicate final verify task and normalize PROGRESS.md goal
