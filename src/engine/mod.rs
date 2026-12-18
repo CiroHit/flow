@@ -266,13 +266,32 @@ where
     invoke_phase(
         plan_runner,
         PhaseKind::Plan,
-        prompt,
+        prompt.clone(),
         opts,
-        skills_path,
+        skills_path.clone(),
         disable_defaults,
         &ctx_opts.step_thinking,
     )
     .await?;
+    if !plan_path.is_file() {
+        eprintln!(
+            "{}",
+            color::warn("Warning: /plan did not create PLAN.md; retrying once...")
+        );
+        let retry_prompt = format!(
+            "{prompt}\n\nIMPORTANT: Your previous attempt did not write `PLAN.md` to disk. Use the write tool NOW to create `PLAN.md` in the repository root and stop."
+        );
+        invoke_phase(
+            plan_runner,
+            PhaseKind::Plan,
+            retry_prompt,
+            opts,
+            skills_path,
+            disable_defaults,
+            &ctx_opts.step_thinking,
+        )
+        .await?;
+    }
     drop(staged_dir);
     println!(
         "{}",
