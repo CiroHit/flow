@@ -1,6 +1,6 @@
 # flow (`pi-flow`)
 
-Deterministic Rust orchestrator (`CLI` + `TUI`) for asynchronous local-AI coding workflows (`PLAN -> STEP LOOP -> COMPLETE`), designed for smaller context-window models (e.g. 128K local OpenAI-compatible servers) and agnostic across coding agents (`pi-dev`, `agy`, `codex`, `opencode`, or `native:<provider>`).
+Deterministic Rust orchestrator (`CLI`) for asynchronous local-AI coding workflows (`PLAN -> STEP LOOP -> COMPLETE`), designed for smaller context-window models (e.g. 128K local OpenAI-compatible servers) and agnostic across coding agents (`pi-dev`, `agy`, `codex`, `opencode`, or `native:<provider>`).
 
 ## Highlights
 

@@ -854,6 +854,27 @@ fn append_progress_entry(repo_dir: &Path, task: Option<&PlanTask>, verify_cmd: &
     {
         let _ = f.write_all(entry.as_bytes());
     }
+    if let Ok(plan_raw) = std::fs::read_to_string(repo_dir.join("PLAN.md")) {
+        let next_label = plan::parse_plan(&plan_raw)
+            .next_task()
+            .and_then(|t| t.id.as_deref().map(str::to_string))
+            .unwrap_or_else(|| "done".to_string());
+        if let Ok(progress_raw) = std::fs::read_to_string(&progress_path) {
+            let updated: String = progress_raw
+                .lines()
+                .map(|line| {
+                    if line.starts_with("Next task:") {
+                        format!("Next task: {next_label}")
+                    } else {
+                        line.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n";
+            let _ = std::fs::write(&progress_path, updated);
+        }
+    }
 }
 
 fn repo_file_map(repo_dir: &Path, limit: usize) -> Option<String> {
