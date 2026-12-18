@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.12.1] (2026-12-18)
+
+* dbb17c5 fix(engine): retry /plan once when PLAN.md is not written on first attempt
+
+
 ## [0.12.0] (2026-12-18)
 
 * d42ce97 feat(workflows): add WorkflowConfig per-phase profile orchestration and --workflow CLI
