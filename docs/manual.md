@@ -1,11 +1,20 @@
 # `flow` User Manual (`pi-flow`)
 
-`flow` is a **single-binary Rust orchestrator** (`CLI + TUI`) designed to run local LLMs (OpenAI-compatible endpoints) or external coding agents (`pi`, `agy`, `codex`, `opencode`) asynchronously on isolated Git branches, with deterministic verification and deploy pipelines.
+`flow` is a **single-binary Rust orchestrator (`CLI`)** designed to run local LLMs (OpenAI-compatible endpoints) or external coding agents (`pi`, `agy`, `codex`, `opencode`) asynchronously on isolated Git branches, with deterministic verification and deploy pipelines.
 
 ---
 
-## 1. Installation
+## 1. Prerequisites & Installation
 
+### Requirements
+- **Git** (repository with at least one commit)
+- At least one configured coding runner:
+  - **`pi`** (`pi-dev`) for local/fast step execution
+  - **`agy`**, **`codex`**, or **`opencode`** CLI
+  - Or a local OpenAI-compatible HTTP endpoint (e.g. `oMLX` / `ollama` / `vLLM`) via `native:<provider>`
+- **Rust toolchain (`cargo`)** only if building from source
+
+### Install from source
 ```bash
 git clone https://github.com/gi4nks/flow.git
 cd flow
@@ -13,22 +22,108 @@ make check && make install
 flow --version
 ```
 
-`make install` installs the binary to `~/.local/bin/flow`.
+`make install` installs the release binary to `~/.local/bin/flow`.
 
 ---
 
-## 2. Global and Project Configuration
+## 2. Global Configuration (`~/.config/flow/config.toml`)
 
-- **`flow setup`** creates `~/.config/flow/config.toml` (honoring `XDG_CONFIG_HOME` if set) with default `[providers]`, `[profiles]`, `[harriet]`, and `[integrations]`.
-- **`flow init`** creates `.flow.toml` in the current repository:
+- **`flow setup`** creates `~/.config/flow/config.toml` (honoring `XDG_CONFIG_HOME` if set).
+- **`flow setup --upgrade`** (or **`flow config upgrade`**) adds new default sections/fields without overwriting custom providers or profiles.
+
+### Providers
+Define OpenAI-compatible LLM endpoints under `[providers.<name>]`:
+
+```toml
+[providers.local]
+type = "openai-compat"
+base_url = "http://127.0.0.1:8002/v1"
+model = "your-model-name"
+api_key_env = "LOCAL_API_KEY"
+context_window = 131072
+max_prompt_tokens = 28000
+max_tokens = 2048
+reasoning_effort = "low"
+timeout_sec = 0
+```
+
+### Profiles
+Profiles select which runner handles each phase (`plan`, `step`, `triage`, `handoff`, `complete`), optional `model`, and context/step limits:
+
+```toml
+[profiles.local-fast]
+plan_runner = "pi-dev"
+step_runner = "pi-dev"
+triage_runner = "native:local"
+handoff_runner = "native:local"
+complete_runner = "native:local"
+max_skills_per_step = 3
+max_files_per_step = 3
+max_steps = 10
+step_thinking = "minimal"
+
+[profiles.agy]
+model = "gemini-helium-medium" # passed via --model when invoking agy
+plan_runner = "agy"
+step_runner = "agy"
+triage_runner = "agy"
+handoff_runner = "agy"
+complete_runner = "native:local"
+max_skills_per_step = 6
+max_files_per_step = 10
+max_steps = 10
+max_prompt_tokens = 100000
+max_chars_per_file = 40000
+step_thinking = "minimal"
+```
+
+### Workflows (per-phase profile orchestration)
+Workflows let you combine different profiles for planning vs execution — for example, planning with a large-context model (`agy`) and executing atomic steps with a fast local model (`local-fast`):
+
+```toml
+[workflows.local]
+plan = "local-fast"
+step = "local-fast"
+triage = "local-fast"
+handoff = "local-fast"
+complete = "local-fast"
+
+[workflows.hybrid]
+plan = "agy"
+step = "local-fast"
+triage = "local-fast"
+handoff = "local-fast"
+complete = "local-fast"
+
+[workflows.agy]
+plan = "agy"
+step = "agy"
+triage = "agy"
+handoff = "agy"
+complete = "local-fast"
+```
+
+Select a workflow or override individual phases from the CLI:
+
+```bash
+flow --workflow hybrid "Implement feature X"
+flow --plan-profile agy --step-profile local-fast "Implement feature X"
+flow config show --profile agy
+```
+
+---
+
+## 3. Project Configuration (`.flow.toml`)
+
+**`flow init`** creates `.flow.toml` in the current repository:
 
 ```toml
 project = "my-app"
-profile = "local-fast"   # or "agy", etc.
+profile = "local-fast"
 pinned_skills = []
 
 [verify]
-gate = "npm run type-check && npm run lint && npm run test"
+gate = "npm run type-check && npm run lint && npm run test && npm run build"
 
 [git]
 remote = "origin"
@@ -36,6 +131,7 @@ branch = "main"
 auto_branch = true
 branch_prefix = "flow/"
 auto_commit_step = true
+step_no_verify = true
 merge_strategy = "no-ff" # "no-ff" | "squash" | "ff-only"
 
 [complete]
@@ -46,13 +142,15 @@ steps = ["verify", "archive", "commit", "merge", "push", "deploy", "health"]
 # health_url = "http://localhost:3000/api/health"
 ```
 
+Tip: keep per-step `Verify:` commands fast and targeted (`npx vitest run <file> && npm run type-check`). Leave `lint`, the full test suite, and `build` to `[verify].gate` in `flow complete` (you can also run `type-check`, `lint`, and `test` in parallel inside `gate`).
+
 ---
 
-## 3. Core Workflow (`PLAN -> STEP LOOP -> COMPLETE`)
+## 4. Core Workflow (`PLAN -> STEP LOOP -> COMPLETE`)
 
 1. **Git Branching**: `flow "<goal>"` creates `flow/<slug>-<date>` when `auto_branch = true`.
-2. **`[1/3] PLAN`**: creates `PLAN.md` (3–8 micro-tasks) and `PROGRESS.md`.
-3. **`[2/3] STEP LOOP`**: runs one micro-task per fresh context turn, verifies, and commits atomically (`feat(flow): <Tn> — <title>`) excluding `PLAN.md` and `PROGRESS.md`.
+2. **`[1/3] PLAN`**: creates `PLAN.md` (focused micro-tasks, 1–3 files each) and initializes `PROGRESS.md` with a normalized single-line `## Goal` and `Next task:`.
+3. **`[2/3] STEP LOOP`**: runs one micro-task per fresh context turn, verifies, updates `Next task:` in `PROGRESS.md`, and commits atomically (`feat(flow): <Tn> — <title>`) excluding `PLAN.md` and `PROGRESS.md`.
 4. **`[3/3] COMPLETE`**: runs `[complete].steps` deterministically. If `verify` fails, `flow complete` aborts **before** touching `main`.
 
 ### Crash-Safe Recovery (`flow loop`)
@@ -61,19 +159,19 @@ steps = ["verify", "archive", "commit", "merge", "push", "deploy", "health"]
 
 ---
 
-## 4. Commands Reference
+## 5. Commands Reference
 
 | Command | Effect |
 |---|---|
-| `flow setup [--force]` | Create global `config.toml` |
+| `flow setup [--force \| --upgrade]` | Create or upgrade global `config.toml` |
 | `flow init [--force]` | Create `.flow.toml` in current repository |
-| `flow config show` | Print resolved configuration (global + project) |
-| `flow doctor` | Check `pi`, `harriet`, LLM providers, and integrations |
+| `flow config show [--profile name]` | Print resolved configuration (global + project) |
+| `flow config upgrade` | Add missing defaults to global `config.toml` without clobbering custom entries |
+| `flow doctor` | Check dependencies, providers, and integrations |
 | `flow craft "<idea>" [--profile name]` | 1-shot read-only Q&A to refine a rough idea into a `flow` goal |
-| `flow "<goal>" [--profile name]` | Branch `flow/*` → `PLAN` → `STEP LOOP` (auto-commit) |
+| `flow "<goal>" [--workflow name \| --profile name]` | Branch `flow/*` → `PLAN` → `STEP LOOP` (auto-commit) |
 | `flow loop [N]` / `--resume` | Resume existing `PLAN.md` with crash-safe recovery |
 | `flow complete` | Run `[complete].steps` (`verify`, `archive`, `commit`, `merge`, `push`, `deploy`, `health`) |
 | `flow archive [--keep]` | Archive `PLAN.md` + `PROGRESS.md` into `docs/specs/YYYY-MM-DD-<slug>.md` |
 | `flow analyze "<query>" [--picot] [--out file.md] [--profile name]` | Read-only analysis (`read,grep,find,ls`) + ready-to-run `flow` commands |
 | `flow history` | Show recent runs stored in SQLite (`~/.local/state/flow/runs.db`) |
-| `flow tui` | Launch interactive terminal UI |
