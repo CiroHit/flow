@@ -141,5 +141,8 @@ max_files_per_step = 3
         "http://192.168.1.106:8002/v1"
     );
     assert!(resolved.global.profiles.contains_key("agy"));
+    assert!(resolved.global.workflows.contains_key("local"));
+    assert!(resolved.global.workflows.contains_key("hybrid"));
+    assert!(resolved.global.workflows.contains_key("agy"));
     assert_eq!(resolved.active_profile_name, "local-fast");
 }

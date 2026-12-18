@@ -12,6 +12,7 @@ pub struct Config {
     pub state: StateConfig,
     pub providers: HashMap<String, ProviderConfig>,
     pub profiles: HashMap<String, ProfileConfig>,
+    pub workflows: HashMap<String, WorkflowConfig>,
     pub harriet: HarrietConfig,
     pub integrations: IntegrationsConfig,
 }
@@ -26,6 +27,7 @@ impl Default for Config {
         profiles.insert(
             "agy".to_string(),
             ProfileConfig {
+                runner: Some("agy".to_string()),
                 plan_runner: "agy".to_string(),
                 step_runner: "agy".to_string(),
                 triage_runner: "agy".to_string(),
@@ -40,10 +42,34 @@ impl Default for Config {
             },
         );
 
+        let mut workflows = HashMap::new();
+        workflows.insert("local".to_string(), WorkflowConfig::default());
+        workflows.insert(
+            "hybrid".to_string(),
+            WorkflowConfig {
+                plan: "agy".to_string(),
+                step: "local-fast".to_string(),
+                triage: "local-fast".to_string(),
+                handoff: "local-fast".to_string(),
+                complete: "local-fast".to_string(),
+            },
+        );
+        workflows.insert(
+            "agy".to_string(),
+            WorkflowConfig {
+                plan: "agy".to_string(),
+                step: "agy".to_string(),
+                triage: "agy".to_string(),
+                handoff: "agy".to_string(),
+                complete: "local-fast".to_string(),
+            },
+        );
+
         Self {
             state: StateConfig::default(),
             providers,
             profiles,
+            workflows,
             harriet: HarrietConfig::default(),
             integrations: IntegrationsConfig::default(),
         }
@@ -107,7 +133,30 @@ impl ProviderConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
+pub struct WorkflowConfig {
+    pub plan: String,
+    pub step: String,
+    pub triage: String,
+    pub handoff: String,
+    pub complete: String,
+}
+
+impl Default for WorkflowConfig {
+    fn default() -> Self {
+        Self {
+            plan: "local-fast".to_string(),
+            step: "local-fast".to_string(),
+            triage: "local-fast".to_string(),
+            handoff: "local-fast".to_string(),
+            complete: "local-fast".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct ProfileConfig {
+    pub runner: Option<String>,
     pub plan_runner: String,
     pub step_runner: String,
     pub triage_runner: String,
@@ -122,9 +171,16 @@ pub struct ProfileConfig {
     pub step_thinking: String,
 }
 
+impl ProfileConfig {
+    pub fn runner_for_phase<'a>(&'a self, legacy_phase_runner: &'a str) -> &'a str {
+        self.runner.as_deref().unwrap_or(legacy_phase_runner)
+    }
+}
+
 impl Default for ProfileConfig {
     fn default() -> Self {
         Self {
+            runner: None,
             plan_runner: "pi-dev".to_string(),
             step_runner: "pi-dev".to_string(),
             triage_runner: "native:local".to_string(),
@@ -206,6 +262,7 @@ pub struct CatoConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct ProjectConfig {
     pub project: Option<String>,
+    pub workflow: Option<String>,
     pub profile: Option<String>,
     pub pinned_skills: Vec<String>,
     pub verify: VerifyConfig,
@@ -279,6 +336,8 @@ pub struct DeployConfig {
 pub struct ResolvedConfig {
     pub global: Config,
     pub project: ProjectConfig,
+    pub active_workflow_name: Option<String>,
+    pub active_workflow: Option<WorkflowConfig>,
     pub active_profile_name: String,
     pub active_profile: ProfileConfig,
     pub project_name: String,
@@ -356,9 +415,26 @@ pub fn load_resolved_config(
         ProjectConfig::default()
     };
 
-    let active_profile_name = project
-        .profile
-        .clone()
+    let active_workflow_name = project.workflow.clone().or_else(|| {
+        if project.profile.is_none() && global.workflows.contains_key("local") {
+            Some("local".to_string())
+        } else {
+            None
+        }
+    });
+
+    let active_workflow =
+        match &active_workflow_name {
+            Some(wf_name) => Some(global.workflows.get(wf_name).cloned().ok_or_else(|| {
+                FlowError::Config(format!("unknown workflow '{wf_name}' in config"))
+            })?),
+            None => None,
+        };
+
+    let active_profile_name = active_workflow
+        .as_ref()
+        .map(|wf| wf.step.clone())
+        .or_else(|| project.profile.clone())
         .unwrap_or_else(|| "local-fast".to_string());
 
     let active_profile = global
@@ -382,6 +458,8 @@ pub fn load_resolved_config(
     Ok(ResolvedConfig {
         global,
         project,
+        active_workflow_name,
+        active_workflow,
         active_profile_name,
         active_profile,
         project_name,
@@ -404,6 +482,7 @@ pub fn init_project_config(repo_dir: &Path, force: bool) -> Result<PathBuf, Flow
 
     let cfg = ProjectConfig {
         project: Some(project_name),
+        workflow: Some("local".to_string()),
         profile: Some("local-fast".to_string()),
         pinned_skills: Vec::new(),
         verify: VerifyConfig::default(),
@@ -460,6 +539,13 @@ pub fn upgrade_global_config(config_path: &Path) -> Result<(PathBuf, Vec<String>
         if !cfg.profiles.contains_key(name) {
             cfg.profiles.insert(name.clone(), def_prof.clone());
             notes.push(format!("added missing profile '{name}'"));
+        }
+    }
+
+    for (name, def_wf) in &defaults.workflows {
+        if !cfg.workflows.contains_key(name) {
+            cfg.workflows.insert(name.clone(), def_wf.clone());
+            notes.push(format!("added missing workflow '{name}'"));
         }
     }
 

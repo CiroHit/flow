@@ -18,13 +18,53 @@ pub struct PhaseRouter {
 
 impl PhaseRouter {
     pub fn from_config(cfg: &ResolvedConfig) -> Result<Self, FlowError> {
+        if let Some(wf) = &cfg.active_workflow {
+            let get_prof = |name: &str| {
+                cfg.global.profiles.get(name).ok_or_else(|| {
+                    FlowError::Config(format!("unknown profile '{name}' referenced by workflow"))
+                })
+            };
+            let p_plan = get_prof(&wf.plan)?;
+            let p_step = get_prof(&wf.step)?;
+            let p_triage = get_prof(&wf.triage)?;
+            let p_handoff = get_prof(&wf.handoff)?;
+            let p_complete = get_prof(&wf.complete)?;
+            return Ok(Self {
+                plan: resolve_runner_with_model(
+                    p_plan.runner_for_phase(&p_plan.plan_runner),
+                    p_plan.model.as_deref(),
+                    cfg,
+                )?,
+                step: resolve_runner_with_model(
+                    p_step.runner_for_phase(&p_step.step_runner),
+                    p_step.model.as_deref(),
+                    cfg,
+                )?,
+                triage: resolve_runner_with_model(
+                    p_triage.runner_for_phase(&p_triage.triage_runner),
+                    p_triage.model.as_deref(),
+                    cfg,
+                )?,
+                handoff: resolve_runner_with_model(
+                    p_handoff.runner_for_phase(&p_handoff.handoff_runner),
+                    p_handoff.model.as_deref(),
+                    cfg,
+                )?,
+                complete: resolve_runner_with_model(
+                    p_complete.runner_for_phase(&p_complete.complete_runner),
+                    p_complete.model.as_deref(),
+                    cfg,
+                )?,
+            });
+        }
+
         let p = &cfg.active_profile;
         Ok(Self {
-            plan: resolve_runner(&p.plan_runner, cfg)?,
-            step: resolve_runner(&p.step_runner, cfg)?,
-            triage: resolve_runner(&p.triage_runner, cfg)?,
-            handoff: resolve_runner(&p.handoff_runner, cfg)?,
-            complete: resolve_runner(&p.complete_runner, cfg)?,
+            plan: resolve_runner(p.runner_for_phase(&p.plan_runner), cfg)?,
+            step: resolve_runner(p.runner_for_phase(&p.step_runner), cfg)?,
+            triage: resolve_runner(p.runner_for_phase(&p.triage_runner), cfg)?,
+            handoff: resolve_runner(p.runner_for_phase(&p.handoff_runner), cfg)?,
+            complete: resolve_runner(p.runner_for_phase(&p.complete_runner), cfg)?,
         })
     }
 
@@ -50,11 +90,19 @@ impl PhaseRouter {
 }
 
 pub fn resolve_runner(spec: &str, cfg: &ResolvedConfig) -> Result<Arc<dyn PhaseRunner>, FlowError> {
+    resolve_runner_with_model(spec, cfg.active_profile.model.as_deref(), cfg)
+}
+
+pub fn resolve_runner_with_model(
+    spec: &str,
+    default_model: Option<&str>,
+    cfg: &ResolvedConfig,
+) -> Result<Arc<dyn PhaseRunner>, FlowError> {
     let (base_spec, inline_model) = match spec.split_once('@') {
         Some((r, m)) if !m.trim().is_empty() => (r, Some(m.trim().to_string())),
         _ => (spec, None),
     };
-    let model = inline_model.or_else(|| cfg.active_profile.model.clone());
+    let model = inline_model.or_else(|| default_model.map(str::to_string));
 
     match base_spec {
         "pi-dev" => return Ok(Arc::new(PiDevAdapter::default().with_model(model))),

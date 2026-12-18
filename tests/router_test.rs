@@ -8,6 +8,8 @@ fn routes_phases_to_configured_runners() {
     let cfg = ResolvedConfig {
         global: Config::default(),
         project: ProjectConfig::default(),
+        active_workflow_name: None,
+        active_workflow: None,
         active_profile_name: "local-fast".into(),
         active_profile: Config::default().profiles["local-fast"].clone(),
         project_name: "my-app".into(),
@@ -26,6 +28,8 @@ fn rejects_unknown_provider_in_profile() {
     let mut cfg = ResolvedConfig {
         global: Config::default(),
         project: ProjectConfig::default(),
+        active_workflow_name: None,
+        active_workflow: None,
         active_profile_name: "local-fast".into(),
         active_profile: Config::default().profiles["local-fast"].clone(),
         project_name: "my-app".into(),
@@ -42,6 +46,8 @@ fn rejects_unknown_provider_in_profile() {
 fn routes_agy_profile_to_agy_cli_adapter() {
     let global = Config::default();
     let cfg = ResolvedConfig {
+        active_workflow_name: None,
+        active_workflow: None,
         active_profile_name: "agy".into(),
         active_profile: global.profiles["agy"].clone(),
         global,
@@ -63,6 +69,8 @@ fn routes_opencode_and_inline_model_specs() {
     profile.model = Some("fallback-model".into());
 
     let cfg = ResolvedConfig {
+        active_workflow_name: None,
+        active_workflow: None,
         active_profile_name: "custom".into(),
         active_profile: profile,
         global,
@@ -73,4 +81,26 @@ fn routes_opencode_and_inline_model_specs() {
     let router = PhaseRouter::from_config(&cfg).expect("custom router");
     assert_eq!(router.for_phase(PhaseKind::Plan).name(), "opencode");
     assert_eq!(router.for_phase(PhaseKind::Step).name(), "agy");
+}
+
+#[test]
+fn routes_hybrid_workflow_across_distinct_profiles() {
+    let global = Config::default();
+    let hybrid = global.workflows["hybrid"].clone();
+    let cfg = ResolvedConfig {
+        active_workflow_name: Some("hybrid".into()),
+        active_workflow: Some(hybrid),
+        active_profile_name: "local-fast".into(),
+        active_profile: global.profiles["local-fast"].clone(),
+        global,
+        project: ProjectConfig::default(),
+        project_name: "my-app".into(),
+    };
+
+    let router = PhaseRouter::from_config(&cfg).expect("hybrid router");
+    assert_eq!(router.for_phase(PhaseKind::Plan).name(), "agy");
+    assert_eq!(router.for_phase(PhaseKind::Step).name(), "pi-dev");
+    assert_eq!(router.for_phase(PhaseKind::Triage).name(), "native:local");
+    assert_eq!(router.for_phase(PhaseKind::Handoff).name(), "native:local");
+    assert_eq!(router.for_phase(PhaseKind::Complete).name(), "native:local");
 }

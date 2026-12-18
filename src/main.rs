@@ -69,6 +69,10 @@ pub struct Cli {
     #[arg(long = "bump", value_name = "LEVEL", num_args = 0..=1, default_missing_value = "auto")]
     pub bump: Option<String>,
 
+    /// Override workflow name from config (e.g. local, hybrid, agy)
+    #[arg(short = 'w', long = "workflow", value_name = "NAME")]
+    pub workflow: Option<String>,
+
     /// Override profile name from config (e.g. local-fast, agy)
     #[arg(long = "profile", value_name = "NAME")]
     pub profile: Option<String>,
@@ -92,6 +96,9 @@ pub enum Commands {
         complete: bool,
         #[arg(long = "dry-run")]
         dry_run: bool,
+        /// Override workflow name (e.g. local, hybrid, agy)
+        #[arg(short = 'w', long = "workflow", value_name = "NAME")]
+        workflow: Option<String>,
         /// Override profile name (e.g. local-fast, agy)
         #[arg(long)]
         profile: Option<String>,
@@ -170,6 +177,9 @@ pub enum Commands {
 pub enum ConfigAction {
     /// Print resolved configuration as TOML
     Show {
+        /// Preview resolved configuration for a specific workflow
+        #[arg(short = 'w', long = "workflow", value_name = "NAME")]
+        workflow: Option<String>,
         /// Preview resolved configuration for a specific profile
         #[arg(long)]
         profile: Option<String>,
@@ -231,8 +241,9 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 }
                 Ok(())
             }
-            Some(ConfigAction::Show { profile }) => {
+            Some(ConfigAction::Show { workflow, profile }) => {
                 let mut resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+                apply_workflow_override(&mut resolved, workflow)?;
                 apply_profile_override(&mut resolved, profile)?;
                 let out = toml::to_string_pretty(&resolved)
                     .map_err(|e| FlowError::Config(format!("failed to serialize config: {e}")))?;
@@ -457,10 +468,12 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             max_steps,
             complete,
             dry_run,
+            workflow,
             profile,
             step_profile,
         }) => {
             let mut resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            apply_workflow_override(&mut resolved, workflow)?;
             apply_profile_override(&mut resolved, profile)?;
             apply_phase_profile_overrides(&mut resolved, None, step_profile)?;
             let opts = WorkflowOptions {
@@ -506,6 +519,7 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             }
             let first_lower = cli.args.first().map(|s| s.to_lowercase());
             let mut resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+            apply_workflow_override(&mut resolved, cli.workflow.clone())?;
             apply_profile_override(&mut resolved, cli.profile.clone())?;
             apply_phase_profile_overrides(
                 &mut resolved,
@@ -695,6 +709,36 @@ fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
     }
 }
 
+fn apply_workflow_override(
+    resolved: &mut ResolvedConfig,
+    workflow: Option<String>,
+) -> Result<(), FlowError> {
+    if let Some(wf_name) = workflow {
+        let wf = resolved
+            .global
+            .workflows
+            .get(&wf_name)
+            .cloned()
+            .ok_or_else(|| FlowError::Config(format!("unknown workflow '{wf_name}' in config")))?;
+        let step_prof = resolved
+            .global
+            .profiles
+            .get(&wf.step)
+            .cloned()
+            .ok_or_else(|| {
+                FlowError::Config(format!(
+                    "unknown step profile '{}' in workflow '{wf_name}'",
+                    wf.step
+                ))
+            })?;
+        resolved.active_profile_name = wf.step.clone();
+        resolved.active_profile = step_prof;
+        resolved.active_workflow_name = Some(wf_name);
+        resolved.active_workflow = Some(wf);
+    }
+    Ok(())
+}
+
 fn apply_profile_override(
     resolved: &mut ResolvedConfig,
     profile: Option<String>,
@@ -706,6 +750,8 @@ fn apply_profile_override(
             .get(&prof_name)
             .cloned()
             .ok_or_else(|| FlowError::Config(format!("unknown profile '{prof_name}' in config")))?;
+        resolved.active_workflow_name = None;
+        resolved.active_workflow = None;
         resolved.active_profile_name = prof_name;
         resolved.active_profile = prof;
     }
