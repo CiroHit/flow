@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.12.4] (2026-12-18)
+
+* 5a1c065 docs: update manual with workflows/profiles and add GitHub release workflow
+
+
 ## [0.12.3] (2026-12-18)
 
 * e1a16ec fix(progress): update Next task line after step completion and drop TUI from README
