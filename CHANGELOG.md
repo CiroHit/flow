@@ -4,6 +4,76 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.12.2] (2026-12-18)
+
+* 6f28bb3 perf(plan): avoid duplicate final verify task and normalize PROGRESS.md goal
+* 641de46 fix(plan): parse multiline wrapped task lines with Files and Verify
+* fee55cb chore(release): v0.12.1
+* dbb17c5 fix(engine): retry /plan once when PLAN.md is not written on first attempt
+* aebcd12 chore(release): v0.12.0
+* d42ce97 feat(workflows): add WorkflowConfig per-phase profile orchestration and --workflow CLI
+* 2b14586 chore(release): v0.11.3
+* 4646221 feat(config): add flow setup --upgrade and flow config upgrade/show --profile
+* 5b62489 chore(release): v0.11.2
+* 26be5f5 feat(cli): add --plan-profile and --step-profile overrides
+* 8b880fd chore(release): v0.11.1
+* 4475929 feat(profiles): support per-profile model and runner@model for pi-dev, agy, and opencode
+* 3909b32 chore(release): v0.11.0
+* 93be899 feat(profiles): make prompt budget, file-per-step limit, and plan granularity profile-driven
+* 4a1413d chore(release): v0.10.6
+* d9222b2 fix(engine): always run Verify command even when task requires no file edits
+* e423a84 chore(release): v0.10.5
+* 173476a fix(engine): retry up to 2x on Verify or no-op step and clarify truncated file headers
+* 1a755d0 chore(release): v0.10.4
+* 28b96b2 fix(engine): log Verify output, retry once with feedback, and avoid next lint
+* 18e4ee1 chore(release): v0.10.3
+* 920ac0a fix(agy): use --dangerously-skip-permissions in headless agy adapter
+* 9ba0528 chore(release): v0.10.2
+* 2ee0480 feat(cli): support --profile override on flow, loop, and complete
+* ba69263 chore(release): v0.10.1
+* a0ab74e fix(version): prioritize feat/minor over docs/patch signals in auto bump
+* 1c3f553 chore(release): v0.10.0
+* c90434f feat(version): add optional SemVer bump step and --bump flag to flow complete
+* 8263968 chore(release): v0.9.3
+* 61bf522 refactor(ui): remove unused ratatui TUI and crossterm dependencies
+* 7c510b7 chore(release): v0.9.2
+* b0cf72c feat(spec): use daily sequential numbering YYYY-MM-DD-01-<slug>.md for archived specs
+* d807a52 chore(release): v0.9.1
+* 0a2b656 feat(packer,plan): pre-pack inline file refs and enforce task-level type-check in plan prompt
+* 9f6d7d5 chore(release): v0.9.0
+* 39658ca feat(engine): add deterministic Plan Gate and line-ref support in context packer
+* 96afe0f chore(release): v0.8.3
+* 36790e1 fix(engine): make step auto-commits non-fatal with --no-verify and log run_failed events
+* ad3d876 chore(release): v0.8.2
+* 82ed1b5 fix(plan): ignore unquoted prose Verify lines and enforce backticked commands
+* a79b87d chore(release): v0.8.1
+* 76c161e refactor(memory): remove sapiens integration
+* 4f3c5e9 chore(release): v0.8.0
+* 29a02ea feat(spec): add flow archive command and archive step to complete pipeline
+* 1744586 chore(release): v0.7.1
+* 7799380 fix(plan,engine): handle verify-only tasks and backtick Verify commands
+* 4519635 chore(release): v0.7.0
+* 0fcba64 perf(engine): skip redundant double-verify and align PLAN/Step toolset for KV cache
+* c65e852 chore(release): v0.6.1
+* 23357e2 perf(plan,packer): inject repo file map, auto-init PROGRESS.md, and label complete snippets
+* 18c4ba8 chore(release): v0.6.0
+* 6db7d9b perf(engine): automate step bookkeeping, cap preloaded file snippets, and add turn telemetry
+* 238d41b docs: point repository URLs to github.com/gi4nks/flow
+* 2087a61 fix(config): use ~/.config/flow on macOS and Linux consistently
+* cd4c5e1 chore(oss): sanitize local defaults, add MIT license, English docs, and GitHub CI
+* 5d76db2 chore(release): v0.5.0
+* 1c7d1e7 feat(ui): colorize and format PLAN task lists and Next lines
+* 0923c69 chore(release): v0.4.0
+* 1fde327 feat(ui): format and colorize streamed LLM Markdown output
+* 8fefbd4 chore(ui): standardize English output and structured phase delimiters
+* de191c2 feat: add interactive 1-shot flow craft command
+* cfdeb28 fix(complete): run declarative pipeline when git.remote is set and guard push on git repo
+* badbd0e feat(picot): render Markdown analysis reports to safe HTML
+* d6c684e feat: add read-only flow analyze command with PicoT and --out support
+* 2cdcaa0 fix(memory): skip sapiens requests when sapiens_url is empty
+* d4d344b fix(git): use git add -A + reset for PLAN/PROGRESS so gitignored files do not fail
+
+
 ## [0.12.1] (2026-12-18)
 
 * dbb17c5 fix(engine): retry /plan once when PLAN.md is not written on first attempt
