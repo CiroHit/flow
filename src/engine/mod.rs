@@ -59,6 +59,7 @@ pub struct WorkflowOptions {
 pub struct ContextOptions {
     pub max_prompt_tokens: usize,
     pub max_files_per_step: usize,
+    pub max_chars_per_file: Option<usize>,
     pub max_skills_per_step: usize,
     pub pinned_skills: Vec<String>,
     pub skills_root: Option<PathBuf>,
@@ -76,6 +77,7 @@ impl Default for ContextOptions {
         Self {
             max_prompt_tokens: 28_000,
             max_files_per_step: 3,
+            max_chars_per_file: None,
             max_skills_per_step: 3,
             pinned_skills: Vec::new(),
             skills_root: None,
@@ -238,7 +240,18 @@ where
     );
     let plan_started = Instant::now();
     let template = prompts::load_prompt("plan")?;
-    let mut prompt = template.replace("$@", goal);
+    let granularity_hint = if ctx_opts.max_files_per_step <= 3 {
+        "fits within a single lean session"
+    } else {
+        "groups cohesive multi-file changes into fewer, larger tasks up to the file limit"
+    };
+    let mut prompt = template
+        .replace("$@", goal)
+        .replace(
+            "{{MAX_FILES_PER_STEP}}",
+            &ctx_opts.max_files_per_step.max(1).to_string(),
+        )
+        .replace("{{PLAN_GRANULARITY}}", granularity_hint);
     if let Some(mem) = &ctx_opts.memory_client {
         if let Some(ctx) = mem.fetch_context(&ctx_opts.project_name, goal).await {
             prompt.push_str(&format!("\n\n## Historical Context\n{ctx}"));
@@ -444,6 +457,7 @@ async fn run_loop_and_handoff(
             progress_tail_lines: 25,
             max_prompt_tokens: ctx_opts.max_prompt_tokens,
             max_files_per_step: ctx_opts.max_files_per_step,
+            max_chars_per_file: ctx_opts.max_chars_per_file,
             extra_context: verify_feedback.as_deref(),
         });
         for w in &packed.warnings {

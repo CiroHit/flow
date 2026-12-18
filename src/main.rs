@@ -607,16 +607,21 @@ fn provider_timeout_sec(cfg: &ResolvedConfig) -> u64 {
 }
 
 fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
-    let max_prompt_tokens = cfg
+    let provider_prompt_tokens = cfg
         .global
         .providers
         .values()
         .map(|p| p.max_prompt_tokens)
         .min()
         .unwrap_or(28_000);
+    let max_prompt_tokens = cfg
+        .active_profile
+        .max_prompt_tokens
+        .unwrap_or(provider_prompt_tokens);
     ContextOptions {
         max_prompt_tokens,
         max_files_per_step: cfg.active_profile.max_files_per_step,
+        max_chars_per_file: cfg.active_profile.max_chars_per_file,
         max_skills_per_step: cfg.active_profile.max_skills_per_step,
         pinned_skills: cfg.project.pinned_skills.clone(),
         skills_root: default_skills_root(),

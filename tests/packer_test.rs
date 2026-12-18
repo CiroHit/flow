@@ -25,6 +25,7 @@ fn enforces_token_budget_and_preserves_task_and_progress_tail() {
         progress_tail_lines: 10,
         max_prompt_tokens: 600,
         max_files_per_step: 3,
+        max_chars_per_file: None,
         extra_context: None,
     });
 
@@ -56,6 +57,7 @@ fn packs_files_referenced_with_line_numbers_or_fragments() {
         progress_tail_lines: 5,
         max_prompt_tokens: 2000,
         max_files_per_step: 3,
+        max_chars_per_file: None,
         extra_context: None,
     });
 
@@ -85,6 +87,7 @@ fn packs_referenced_existing_files_from_task_description_when_target_is_new() {
         progress_tail_lines: 5,
         max_prompt_tokens: 2000,
         max_files_per_step: 3,
+        max_chars_per_file: None,
         extra_context: None,
     });
 

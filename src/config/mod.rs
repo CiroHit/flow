@@ -31,6 +31,10 @@ impl Default for Config {
                 triage_runner: "agy".to_string(),
                 handoff_runner: "agy".to_string(),
                 complete_runner: "native:local".to_string(),
+                max_skills_per_step: 6,
+                max_files_per_step: 10,
+                max_prompt_tokens: Some(100_000),
+                max_chars_per_file: Some(40_000),
                 step_thinking: "minimal".to_string(),
                 ..ProfileConfig::default()
             },
@@ -112,6 +116,8 @@ pub struct ProfileConfig {
     pub max_skills_per_step: usize,
     pub max_files_per_step: usize,
     pub max_steps: usize,
+    pub max_prompt_tokens: Option<usize>,
+    pub max_chars_per_file: Option<usize>,
     pub step_thinking: String,
 }
 
@@ -126,6 +132,8 @@ impl Default for ProfileConfig {
             max_skills_per_step: 3,
             max_files_per_step: 3,
             max_steps: 10,
+            max_prompt_tokens: None,
+            max_chars_per_file: None,
             step_thinking: "minimal".to_string(),
         }
     }

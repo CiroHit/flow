@@ -11,6 +11,7 @@ pub struct PackRequest<'a> {
     pub progress_tail_lines: usize,
     pub max_prompt_tokens: usize,
     pub max_files_per_step: usize,
+    pub max_chars_per_file: Option<usize>,
     pub extra_context: Option<&'a str>,
 }
 
@@ -102,7 +103,8 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
                 break;
             }
             let remaining_tokens = req.max_prompt_tokens.saturating_sub(current_tokens + 35);
-            let max_chars = ((remaining_tokens as f64 * 3.5) as usize).min(MAX_CHARS_PER_FILE);
+            let char_cap = req.max_chars_per_file.unwrap_or(MAX_CHARS_PER_FILE);
+            let max_chars = ((remaining_tokens as f64 * 3.5) as usize).min(char_cap);
             if max_chars < 80 {
                 warnings.push(format!("insufficient remaining budget for {rel}"));
                 break;
