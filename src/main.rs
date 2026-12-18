@@ -72,6 +72,14 @@ pub struct Cli {
     /// Override profile name from config (e.g. local-fast, agy)
     #[arg(long = "profile", value_name = "NAME")]
     pub profile: Option<String>,
+
+    /// Override only the PLAN phase profile (e.g. agy)
+    #[arg(long = "plan-profile", value_name = "NAME")]
+    pub plan_profile: Option<String>,
+
+    /// Override only the STEP phase profile and its sizing limits (e.g. local-fast)
+    #[arg(long = "step-profile", value_name = "NAME")]
+    pub step_profile: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -87,6 +95,9 @@ pub enum Commands {
         /// Override profile name (e.g. local-fast, agy)
         #[arg(long)]
         profile: Option<String>,
+        /// Override only the STEP phase profile and its sizing limits
+        #[arg(long = "step-profile", value_name = "NAME")]
+        step_profile: Option<String>,
     },
     /// Verify/commit (if needed), push, and deploy
     Complete {
@@ -408,9 +419,11 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             complete,
             dry_run,
             profile,
+            step_profile,
         }) => {
             let mut resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
             apply_profile_override(&mut resolved, profile)?;
+            apply_phase_profile_overrides(&mut resolved, None, step_profile)?;
             let opts = WorkflowOptions {
                 mode: if dry_run {
                     WorkflowMode::DryRun
@@ -455,6 +468,11 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             let first_lower = cli.args.first().map(|s| s.to_lowercase());
             let mut resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
             apply_profile_override(&mut resolved, cli.profile.clone())?;
+            apply_phase_profile_overrides(
+                &mut resolved,
+                cli.plan_profile.clone(),
+                cli.step_profile.clone(),
+            )?;
             if first_lower.as_deref() == Some("picot") && cli.args.len() == 1 {
                 let res = publish_plan_to_picot(
                     &cwd,
@@ -655,6 +673,49 @@ fn apply_profile_override(
     Ok(())
 }
 
+fn runner_with_profile_model(runner: &str, model: Option<&str>) -> String {
+    if runner.contains('@') || runner.starts_with("native:") {
+        return runner.to_string();
+    }
+    match model.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(m) => format!("{runner}@{m}"),
+        None => runner.to_string(),
+    }
+}
+
+fn apply_phase_profile_overrides(
+    resolved: &mut ResolvedConfig,
+    plan_profile: Option<String>,
+    step_profile: Option<String>,
+) -> Result<(), FlowError> {
+    if let Some(plan_name) = plan_profile {
+        let prof = resolved.global.profiles.get(&plan_name).ok_or_else(|| {
+            FlowError::Config(format!("unknown plan profile '{plan_name}' in config"))
+        })?;
+        resolved.active_profile.plan_runner =
+            runner_with_profile_model(&prof.plan_runner, prof.model.as_deref());
+    }
+    if let Some(step_name) = step_profile {
+        let prof = resolved
+            .global
+            .profiles
+            .get(&step_name)
+            .cloned()
+            .ok_or_else(|| {
+                FlowError::Config(format!("unknown step profile '{step_name}' in config"))
+            })?;
+        resolved.active_profile.step_runner =
+            runner_with_profile_model(&prof.step_runner, prof.model.as_deref());
+        resolved.active_profile.max_files_per_step = prof.max_files_per_step;
+        resolved.active_profile.max_skills_per_step = prof.max_skills_per_step;
+        resolved.active_profile.max_steps = prof.max_steps;
+        resolved.active_profile.max_prompt_tokens = prof.max_prompt_tokens;
+        resolved.active_profile.max_chars_per_file = prof.max_chars_per_file;
+        resolved.active_profile.step_thinking = prof.step_thinking;
+    }
+    Ok(())
+}
+
 async fn run_readonly_prompt(
     router: &PhaseRouter,
     repo_dir: &std::path::Path,
@@ -723,8 +784,20 @@ mod tests {
     #[test]
     fn cli_parses_top_level_profile_override() {
         use clap::Parser;
-        let cli = super::Cli::try_parse_from(["flow", "--profile", "agy", "test goal"]).unwrap();
+        let cli = super::Cli::try_parse_from([
+            "flow",
+            "--profile",
+            "agy",
+            "--plan-profile",
+            "agy",
+            "--step-profile",
+            "local-fast",
+            "test goal",
+        ])
+        .unwrap();
         assert_eq!(cli.profile.as_deref(), Some("agy"));
+        assert_eq!(cli.plan_profile.as_deref(), Some("agy"));
+        assert_eq!(cli.step_profile.as_deref(), Some("local-fast"));
         assert_eq!(cli.args, vec!["test goal"]);
     }
 }
