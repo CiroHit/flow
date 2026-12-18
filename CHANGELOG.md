@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.11.1] (2026-12-18)
+
+* 4475929 feat(profiles): support per-profile model and runner@model for pi-dev, agy, and opencode
+
+
 ## [0.11.0] (2026-12-18)
 
 * 93be899 feat(profiles): make prompt budget, file-per-step limit, and plan granularity profile-driven
