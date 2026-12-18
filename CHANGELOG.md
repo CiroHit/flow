@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.11.0] (2026-12-18)
+
+* 93be899 feat(profiles): make prompt budget, file-per-step limit, and plan granularity profile-driven
+
+
 ## [0.10.6] (2026-12-17)
 
 * d9222b2 fix(engine): always run Verify command even when task requires no file edits
