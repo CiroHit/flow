@@ -13,12 +13,14 @@ use crate::runners::{BoxFuture, PhaseRequest, PhaseResult, PhaseRunner, RunEvent
 #[derive(Debug, Clone)]
 pub struct PiDevAdapter {
     pub binary: PathBuf,
+    pub model: Option<String>,
 }
 
 impl Default for PiDevAdapter {
     fn default() -> Self {
         Self {
             binary: PathBuf::from("pi"),
+            model: None,
         }
     }
 }
@@ -27,7 +29,13 @@ impl PiDevAdapter {
     pub fn new(binary: impl Into<PathBuf>) -> Self {
         Self {
             binary: binary.into(),
+            model: None,
         }
+    }
+
+    pub fn with_model(mut self, model: Option<String>) -> Self {
+        self.model = model.filter(|m| !m.trim().is_empty());
+        self
     }
 }
 
@@ -51,6 +59,10 @@ impl PhaseRunner for PiDevAdapter {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+
+            if let Some(model) = &self.model {
+                cmd.arg("--model").arg(model);
+            }
 
             if let Some(skills_dir) = &req.skills_dir {
                 cmd.arg("--no-skills").arg("--skill").arg(skills_dir);

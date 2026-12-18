@@ -53,3 +53,24 @@ fn routes_agy_profile_to_agy_cli_adapter() {
     assert_eq!(router.for_phase(PhaseKind::Plan).name(), "agy");
     assert_eq!(router.for_phase(PhaseKind::Step).name(), "agy");
 }
+
+#[test]
+fn routes_opencode_and_inline_model_specs() {
+    let global = Config::default();
+    let mut profile = global.profiles["local-fast"].clone();
+    profile.plan_runner = "opencode@ollama/qwen3:32b".into();
+    profile.step_runner = "agy@claude-opus-4-6".into();
+    profile.model = Some("fallback-model".into());
+
+    let cfg = ResolvedConfig {
+        active_profile_name: "custom".into(),
+        active_profile: profile,
+        global,
+        project: ProjectConfig::default(),
+        project_name: "my-app".into(),
+    };
+
+    let router = PhaseRouter::from_config(&cfg).expect("custom router");
+    assert_eq!(router.for_phase(PhaseKind::Plan).name(), "opencode");
+    assert_eq!(router.for_phase(PhaseKind::Step).name(), "agy");
+}

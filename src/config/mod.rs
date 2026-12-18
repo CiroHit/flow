@@ -118,6 +118,7 @@ pub struct ProfileConfig {
     pub max_steps: usize,
     pub max_prompt_tokens: Option<usize>,
     pub max_chars_per_file: Option<usize>,
+    pub model: Option<String>,
     pub step_thinking: String,
 }
 
@@ -134,6 +135,7 @@ impl Default for ProfileConfig {
             max_steps: 10,
             max_prompt_tokens: None,
             max_chars_per_file: None,
+            model: None,
             step_thinking: "minimal".to_string(),
         }
     }

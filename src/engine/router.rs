@@ -50,11 +50,17 @@ impl PhaseRouter {
 }
 
 pub fn resolve_runner(spec: &str, cfg: &ResolvedConfig) -> Result<Arc<dyn PhaseRunner>, FlowError> {
-    match spec {
-        "pi-dev" => return Ok(Arc::new(PiDevAdapter::default())),
-        "agy" => return Ok(Arc::new(GenericCliAdapter::agy())),
-        "opencode" => return Ok(Arc::new(GenericCliAdapter::opencode())),
-        "codex" => return Ok(Arc::new(GenericCliAdapter::codex())),
+    let (base_spec, inline_model) = match spec.split_once('@') {
+        Some((r, m)) if !m.trim().is_empty() => (r, Some(m.trim().to_string())),
+        _ => (spec, None),
+    };
+    let model = inline_model.or_else(|| cfg.active_profile.model.clone());
+
+    match base_spec {
+        "pi-dev" => return Ok(Arc::new(PiDevAdapter::default().with_model(model))),
+        "agy" => return Ok(Arc::new(GenericCliAdapter::agy().with_model(model))),
+        "opencode" => return Ok(Arc::new(GenericCliAdapter::opencode().with_model(model))),
+        "codex" => return Ok(Arc::new(GenericCliAdapter::codex().with_model(model))),
         "lens" => return Ok(Arc::new(GenericCliAdapter::lens())),
         _ => {}
     }

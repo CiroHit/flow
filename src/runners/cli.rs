@@ -14,14 +14,21 @@ pub struct GenericCliAdapter {
     pub label: String,
     pub binary: PathBuf,
     pub args_template: Vec<String>,
+    pub model: Option<String>,
 }
 
 impl GenericCliAdapter {
+    pub fn with_model(mut self, model: Option<String>) -> Self {
+        self.model = model.filter(|m| !m.trim().is_empty());
+        self
+    }
+
     pub fn opencode() -> Self {
         Self {
             label: "opencode".to_string(),
             binary: PathBuf::from("opencode"),
             args_template: vec!["run".to_string(), "{prompt}".to_string()],
+            model: None,
         }
     }
 
@@ -30,6 +37,7 @@ impl GenericCliAdapter {
             label: "codex".to_string(),
             binary: PathBuf::from("codex"),
             args_template: vec!["exec".to_string(), "{prompt}".to_string()],
+            model: None,
         }
     }
 
@@ -38,6 +46,7 @@ impl GenericCliAdapter {
             label: "lens".to_string(),
             binary: PathBuf::from("lens"),
             args_template: vec!["ask".to_string(), "{prompt}".to_string()],
+            model: None,
         }
     }
 
@@ -50,6 +59,7 @@ impl GenericCliAdapter {
                 "{prompt}".to_string(),
                 "--dangerously-skip-permissions".to_string(),
             ],
+            model: None,
         }
     }
 }
@@ -68,6 +78,11 @@ impl PhaseRunner for GenericCliAdapter {
             let mut cmd = Command::new(&self.binary);
             for arg in &self.args_template {
                 cmd.arg(arg.replace("{prompt}", &req.prompt));
+            }
+            if let Some(model) = &self.model {
+                if matches!(self.label.as_str(), "opencode" | "agy" | "codex") {
+                    cmd.arg("--model").arg(model);
+                }
             }
             cmd.current_dir(&req.repo_dir)
                 .stdin(Stdio::null())
