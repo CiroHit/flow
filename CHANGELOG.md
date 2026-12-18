@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.11.3] (2026-12-18)
+
+* 4646221 feat(config): add flow setup --upgrade and flow config upgrade/show --profile
+
+
 ## [0.11.2] (2026-12-18)
 
 * 26be5f5 feat(cli): add --plan-profile and --step-profile overrides
