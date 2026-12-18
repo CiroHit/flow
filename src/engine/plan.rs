@@ -46,24 +46,35 @@ pub fn parse_plan(md: &str) -> PlanDocument {
     let mut in_goal = false;
     let mut tasks = Vec::new();
 
-    for line in md.lines() {
+    let lines: Vec<&str> = md.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
         let trimmed = line.trim();
         if trimmed.starts_with('#') {
             let heading = trimmed.trim_start_matches('#').trim();
             in_goal = heading.eq_ignore_ascii_case("Goal");
+            i += 1;
             continue;
         }
-        if let Some(task) = parse_task_line(line) {
-            in_goal = false;
-            tasks.push(task);
-            continue;
-        }
-        if in_goal {
-            if !trimmed.is_empty() && goal.is_none() {
-                goal = Some(trimmed.trim_start_matches(['-', '*']).trim().to_string());
+        if is_task_start(line) {
+            let mut joined = line.trim_end().to_string();
+            while i + 1 < lines.len() && is_continuation_line(lines[i + 1]) {
+                i += 1;
+                joined.push(' ');
+                joined.push_str(lines[i].trim());
             }
+            if let Some(task) = parse_task_line(&joined) {
+                in_goal = false;
+                tasks.push(task);
+            }
+            i += 1;
             continue;
         }
+        if in_goal && !trimmed.is_empty() && goal.is_none() {
+            goal = Some(trimmed.trim_start_matches(['-', '*']).trim().to_string());
+        }
+        i += 1;
     }
 
     PlanDocument {
@@ -71,6 +82,33 @@ pub fn parse_plan(md: &str) -> PlanDocument {
         tasks,
         raw: md.to_string(),
     }
+}
+
+fn is_task_start(line: &str) -> bool {
+    let t = line.trim_start();
+    t.starts_with("- [ ] ") || t.starts_with("- [x] ") || t.starts_with("- [X] ")
+}
+
+fn is_continuation_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with('#')
+        || is_task_start(line)
+        || trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with("```")
+        || trimmed.starts_with("---")
+    {
+        return false;
+    }
+    if let Some((num, _)) = trimmed.split_once(". ") {
+        if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+    }
+    true
 }
 
 fn parse_task_line(line: &str) -> Option<PlanTask> {
@@ -415,6 +453,26 @@ Implement modular runner
         assert_eq!(next.id.as_deref(), Some("T2"));
         assert_eq!(next.files, vec!["src/engine/plan.rs"]);
         assert_eq!(next.verify.as_deref(), Some("cargo clippy"));
+    }
+
+    #[test]
+    fn parses_multiline_wrapped_task_with_files_and_verify() {
+        let md = r#"
+## Micro-Tasks
+- [ ] **T1**: Aggiungere parametro opzionale `hour12` a `localTime()` e
+  `evaluateTimezones()` in `src/lib/timezone-widget.ts` (formattazione 12h con AM/PM,
+  compatibile con i test). | Files: `src/lib/timezone-widget.ts` | Verify: `npx vitest run tests/timezone-widget.test.ts && npm run type-check`
+- [ ] **T2**: Aggiungere test | Files: `tests/timezone-widget.test.ts` | Verify: `npm test`
+"#;
+        let doc = parse_plan(md);
+        assert_eq!(doc.tasks.len(), 2);
+        let t1 = &doc.tasks[0];
+        assert_eq!(t1.id.as_deref(), Some("T1"));
+        assert_eq!(t1.files, vec!["src/lib/timezone-widget.ts"]);
+        assert_eq!(
+            t1.verify.as_deref(),
+            Some("npx vitest run tests/timezone-widget.test.ts && npm run type-check")
+        );
     }
 
     #[test]
