@@ -896,7 +896,8 @@ fn ensure_progress_initialized(repo_dir: &Path, goal: &str, doc: &PlanDocument) 
         .next_task()
         .and_then(|t| t.id.as_deref())
         .unwrap_or("T1");
-    let body = format!("# Progress Log\n\n## Goal\n{goal}\n\nNext task: {next_id}\n");
+    let clean_goal = goal.split_whitespace().collect::<Vec<_>>().join(" ");
+    let body = format!("# Progress Log\n\n## Goal\n{clean_goal}\n\nNext task: {next_id}\n");
     let _ = std::fs::write(&progress_path, body);
 }
 
