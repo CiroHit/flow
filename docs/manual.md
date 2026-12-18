@@ -1,4 +1,4 @@
-# `flow` User Manual (`pi-flow`)
+# `flow` User Manual
 
 `flow` is a **single-binary Rust orchestrator (`CLI`)** designed to run local LLMs (OpenAI-compatible endpoints) or external coding agents (`pi`, `agy`, `codex`, `opencode`) asynchronously on isolated Git branches, with deterministic verification and deploy pipelines.
 
