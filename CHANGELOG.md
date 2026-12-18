@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.11.2] (2026-12-18)
+
+* 26be5f5 feat(cli): add --plan-profile and --step-profile overrides
+
+
 ## [0.11.1] (2026-12-18)
 
 * 4475929 feat(profiles): support per-profile model and runner@model for pi-dev, agy, and opencode
