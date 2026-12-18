@@ -4,7 +4,7 @@ use clap::{Parser, Subcommand};
 
 use pi_flow::config::{
     default_global_config_path, expand_tilde, init_project_config, load_resolved_config,
-    setup_global_config, ResolvedConfig,
+    setup_global_config, upgrade_global_config, ResolvedConfig,
 };
 use pi_flow::context::skills::default_skills_root;
 use pi_flow::doctor::run_doctor;
@@ -113,10 +113,14 @@ pub enum Commands {
     },
     /// Publish current PLAN.md (+ PROGRESS.md) to PicoT
     Picot,
-    /// Create default global configuration (~/.config/flow/config.toml)
+    /// Create or upgrade global configuration (~/.config/flow/config.toml)
     Setup {
+        /// Overwrite existing config.toml from scratch
         #[arg(long)]
         force: bool,
+        /// Upgrade existing config.toml in-place preserving custom providers/profiles
+        #[arg(long)]
+        upgrade: bool,
     },
     /// Initialize .flow.toml in current repository
     Init {
@@ -165,7 +169,13 @@ pub enum Commands {
 #[derive(Debug, Subcommand)]
 pub enum ConfigAction {
     /// Print resolved configuration as TOML
-    Show,
+    Show {
+        /// Preview resolved configuration for a specific profile
+        #[arg(long)]
+        profile: Option<String>,
+    },
+    /// Upgrade global ~/.config/flow/config.toml in-place preserving custom settings
+    Upgrade,
 }
 
 #[tokio::main]
@@ -188,12 +198,20 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
     let global_path = default_global_config_path();
 
     match cli.command {
-        Some(Commands::Setup { force }) => {
+        Some(Commands::Setup { force, upgrade }) => {
             let target = global_path.ok_or_else(|| {
                 FlowError::Config("could not determine global config directory".into())
             })?;
-            let created = setup_global_config(&target, force)?;
-            println!("Created global config: {}", created.display());
+            if upgrade {
+                let (path, notes) = upgrade_global_config(&target)?;
+                println!("Upgraded global config: {}", path.display());
+                for note in notes {
+                    println!("  - {note}");
+                }
+            } else {
+                let created = setup_global_config(&target, force)?;
+                println!("Created global config: {}", created.display());
+            }
             Ok(())
         }
         Some(Commands::Init { force }) => {
@@ -201,13 +219,34 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             println!("Initialized {}", created.display());
             Ok(())
         }
-        Some(Commands::Config { .. }) => {
-            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
-            let out = toml::to_string_pretty(&resolved)
-                .map_err(|e| FlowError::Config(format!("failed to serialize config: {e}")))?;
-            println!("{out}");
-            Ok(())
-        }
+        Some(Commands::Config { action }) => match action {
+            Some(ConfigAction::Upgrade) => {
+                let target = global_path.ok_or_else(|| {
+                    FlowError::Config("could not determine global config directory".into())
+                })?;
+                let (path, notes) = upgrade_global_config(&target)?;
+                println!("Upgraded global config: {}", path.display());
+                for note in notes {
+                    println!("  - {note}");
+                }
+                Ok(())
+            }
+            Some(ConfigAction::Show { profile }) => {
+                let mut resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+                apply_profile_override(&mut resolved, profile)?;
+                let out = toml::to_string_pretty(&resolved)
+                    .map_err(|e| FlowError::Config(format!("failed to serialize config: {e}")))?;
+                println!("{out}");
+                Ok(())
+            }
+            None => {
+                let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+                let out = toml::to_string_pretty(&resolved)
+                    .map_err(|e| FlowError::Config(format!("failed to serialize config: {e}")))?;
+                println!("{out}");
+                Ok(())
+            }
+        },
         Some(Commands::Doctor) => {
             let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
             run_doctor(&resolved).await

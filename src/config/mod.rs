@@ -443,3 +443,51 @@ pub fn setup_global_config(config_path: &Path, force: bool) -> Result<PathBuf, F
     fs::write(config_path, serialized)?;
     Ok(config_path.to_path_buf())
 }
+
+pub fn upgrade_global_config(config_path: &Path) -> Result<(PathBuf, Vec<String>), FlowError> {
+    if !config_path.exists() {
+        let created = setup_global_config(config_path, false)?;
+        return Ok((created, vec!["created new global config.toml".to_string()]));
+    }
+    let raw = fs::read_to_string(config_path)?;
+    let mut cfg: Config = toml::from_str(&raw).map_err(|e| {
+        FlowError::Config(format!("failed to parse {}: {e}", config_path.display()))
+    })?;
+    let defaults = Config::default();
+    let mut notes = Vec::new();
+
+    for (name, def_prof) in &defaults.profiles {
+        if !cfg.profiles.contains_key(name) {
+            cfg.profiles.insert(name.clone(), def_prof.clone());
+            notes.push(format!("added missing profile '{name}'"));
+        }
+    }
+
+    if let Some(agy) = cfg.profiles.get_mut("agy") {
+        if agy.max_prompt_tokens.is_none()
+            && agy.max_chars_per_file.is_none()
+            && agy.max_files_per_step == 3
+        {
+            agy.max_files_per_step = 10;
+            agy.max_skills_per_step = 6;
+            agy.max_prompt_tokens = Some(100_000);
+            agy.max_chars_per_file = Some(40_000);
+            notes.push(
+                "upgraded 'agy' profile defaults (max_files_per_step=10, max_prompt_tokens=100000)"
+                    .to_string(),
+            );
+        }
+    }
+
+    if let Some(parent) = config_path.parent() {
+        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent.join("prompts"))?;
+    }
+    let serialized = toml::to_string_pretty(&cfg)
+        .map_err(|e| FlowError::Config(format!("failed to serialize config.toml: {e}")))?;
+    fs::write(config_path, serialized)?;
+    if notes.is_empty() {
+        notes.push("schema refreshed (existing settings preserved)".to_string());
+    }
+    Ok((config_path.to_path_buf(), notes))
+}

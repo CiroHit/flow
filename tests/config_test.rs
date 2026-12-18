@@ -1,6 +1,8 @@
 use std::fs;
 
-use pi_flow::config::{init_project_config, load_resolved_config, setup_global_config};
+use pi_flow::config::{
+    init_project_config, load_resolved_config, setup_global_config, upgrade_global_config,
+};
 use pi_flow::error::FlowError;
 use tempfile::tempdir;
 
@@ -104,4 +106,40 @@ fn setup_global_config_creates_valid_default_and_respects_force() {
         resolved.project.complete.steps,
         vec!["verify", "archive", "commit", "merge", "push", "deploy", "health"]
     );
+}
+
+#[test]
+fn upgrade_global_config_preserves_custom_providers_and_profiles() {
+    let dir = tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("flow").join("config.toml");
+    fs::create_dir_all(cfg_path.parent().unwrap()).expect("mkdir");
+    fs::write(
+        &cfg_path,
+        r#"
+[providers.parmenide]
+type = "openai-compat"
+base_url = "http://192.168.1.106:8002/v1"
+model = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+context_window = 131072
+max_prompt_tokens = 28000
+
+[profiles.local-fast]
+plan_runner = "pi-dev"
+step_runner = "pi-dev"
+max_files_per_step = 3
+"#,
+    )
+    .expect("write legacy config");
+
+    let (_path, notes) = upgrade_global_config(&cfg_path).expect("upgrade");
+    assert!(notes.iter().any(|n| n.contains("agy")));
+
+    let resolved = load_resolved_config(Some(&cfg_path), dir.path()).expect("reload");
+    assert!(resolved.global.providers.contains_key("parmenide"));
+    assert_eq!(
+        resolved.global.providers["parmenide"].base_url,
+        "http://192.168.1.106:8002/v1"
+    );
+    assert!(resolved.global.profiles.contains_key("agy"));
+    assert_eq!(resolved.active_profile_name, "local-fast");
 }
