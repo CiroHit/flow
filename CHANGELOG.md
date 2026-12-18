@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.12.0] (2026-12-18)
+
+* d42ce97 feat(workflows): add WorkflowConfig per-phase profile orchestration and --workflow CLI
+
+
 ## [0.11.3] (2026-12-18)
 
 * 4646221 feat(config): add flow setup --upgrade and flow config upgrade/show --profile
