@@ -295,12 +295,28 @@ pub fn create_adr_file(repo_dir: &Path, cfg: &ContextConfig, title: &str) -> Flo
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("-");
-    let filename = format!("{:03}-{}.md", max_num + 1, slug);
+    let next_num = max_num + 1;
+    let num_str = format!("{next_num:03}");
+    let date_str = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let filename = format!("{num_str}-{slug}.md");
     let path = adr_dir.join(filename);
-    let body = format!(
-        "# ADR {:03}: {title}\n\n- **Status**: accepted\n\n## Context\nDescribe the problem or constraint.\n\n## Decision\nDescribe the chosen approach.\n\n## Consequences\nTrade-offs and follow-up invariants.\n",
-        max_num + 1
-    );
+    let body = if let Some(tpl_rel) = &cfg.adr_template {
+        let tpl_path = repo_dir.join(tpl_rel);
+        if tpl_path.is_file() {
+            let tpl = std::fs::read_to_string(&tpl_path)?;
+            tpl.replace("{{NUMBER}}", &num_str)
+                .replace("{{TITLE}}", title)
+                .replace("{{DATE}}", &date_str)
+        } else {
+            return Err(FlowError::Config(format!(
+                "ADR template file not found: {tpl_rel}"
+            )));
+        }
+    } else {
+        format!(
+            "# ADR {num_str}: {title}\n\n- **Status**: accepted\n- **Date**: {date_str}\n\n## Context\nDescribe the problem or constraint.\n\n## Decision\nDescribe the chosen approach.\n\n## Consequences\nTrade-offs and follow-up invariants.\n\n## Scope / Files\n- List affected paths or globs.\n"
+        )
+    };
     std::fs::write(&path, body)?;
     Ok(path)
 }

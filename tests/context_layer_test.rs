@@ -34,6 +34,7 @@ fn context_layer_loads_index_matches_rules_and_checks_budgets() {
     let cfg = ContextConfig {
         file: "CONTEXT.md".to_string(),
         adr_dir: "docs/adr".to_string(),
+        adr_template: None,
         max_lines: 20,
         max_tokens: 500,
         max_rule_tokens: 200,

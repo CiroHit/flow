@@ -278,6 +278,7 @@ pub struct ProjectConfig {
 pub struct ContextConfig {
     pub file: String,
     pub adr_dir: String,
+    pub adr_template: Option<String>,
     pub max_lines: usize,
     pub max_tokens: usize,
     pub max_rule_tokens: usize,
@@ -289,6 +290,7 @@ impl Default for ContextConfig {
         Self {
             file: "CONTEXT.md".to_string(),
             adr_dir: "docs/adr".to_string(),
+            adr_template: None,
             max_lines: 100,
             max_tokens: 2000,
             max_rule_tokens: 400,
