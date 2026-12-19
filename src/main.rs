@@ -776,6 +776,13 @@ async fn execute_workflow_with_bump(
         })
         .map(|r| r.id);
 
+    let phase_id = match (store.as_ref(), run_id.as_deref()) {
+        (Some(s), Some(id)) => s
+            .record_phase_start(id, mode_label, &resolved.active_profile_name)
+            .ok(),
+        _ => None,
+    };
+
     let res = run_workflow_with_router(opts, ctx_opts, &router, move |dir| {
         let url = picot_url.clone();
         let proj = proj_name.clone();
@@ -808,6 +815,10 @@ async fn execute_workflow_with_bump(
             }
         };
         let _ = s.update_run_status(id, final_status);
+        if let Some(pid) = phase_id {
+            let exit_code = if res.is_ok() { 0 } else { 1 };
+            let _ = s.record_phase_end(pid, final_status, exit_code);
+        }
     }
 
     res.map(|_| ())
