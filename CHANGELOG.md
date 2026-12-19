@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.13.1] (2026-12-19)
+
+* 2c471da feat(context): add ADR template support with Date and Scope sections
+
+
 ## [0.13.0] (2026-12-19)
 
 * 545876a feat(context): add generic context layer with CONTEXT.md, ADRs, glob rules, and CLI
