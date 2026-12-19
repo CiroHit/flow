@@ -26,16 +26,19 @@ pub fn format_duration(d: Duration) -> String {
     }
 }
 
+pub fn now_time() -> String {
+    Local::now().format("%H:%M:%S").to_string()
+}
+
 pub fn format_turn_banner(prev_elapsed: Option<Duration>) -> String {
-    let ts = now_timestamp();
+    let ts = now_time();
     match prev_elapsed {
-        Some(d) => format!("• turn started [{ts}] (prev turn: {})", format_duration(d)),
-        None => format!("• turn started [{ts}]"),
+        Some(d) => format!("• turn [{ts}] (prev: {})", format_duration(d)),
+        None => format!("• turn [{ts}]"),
     }
 }
 
-const BANNER_RULE: &str =
-    "────────────────────────────────────────────────────────────────────────";
+const BANNER_RULE: &str = "────────────────────────────────────────";
 
 pub fn format_phase_banner(title: &str, detail: Option<&str>) -> String {
     let ts = now_timestamp();
@@ -58,11 +61,11 @@ mod tests {
         assert_eq!(format_duration(Duration::from_secs(3665)), "1h 01m 05s");
 
         let first = format_turn_banner(None);
-        assert!(first.starts_with("• turn started ["));
-        assert!(!first.contains("prev turn:"));
+        assert!(first.starts_with("• turn ["));
+        assert!(!first.contains("prev:"));
 
         let next = format_turn_banner(Some(Duration::from_secs(12)));
-        assert!(next.contains("(prev turn: 12.0s)"));
+        assert!(next.contains("(prev: 12.0s)"));
 
         let phase = format_phase_banner("[1/3] PLAN", Some("prev: 10.0s"));
         assert!(phase.contains("▶ [1/3] PLAN ["));
