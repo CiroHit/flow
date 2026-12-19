@@ -121,7 +121,7 @@ fn parse_task_line(line: &str) -> Option<PlanTask> {
         (true, trimmed.strip_prefix("- [X] ")?)
     };
 
-    let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+    let parts = split_task_sections(rest);
     let head = parts.first().copied().unwrap_or(rest.trim());
     let (id, title) = extract_task_id(head);
 
@@ -201,6 +201,22 @@ fn looks_like_shell_command(candidate: &str) -> bool {
             })
         })
         .unwrap_or(false)
+}
+
+fn split_task_sections(rest: &str) -> Vec<&str> {
+    let mut sections = Vec::new();
+    let mut start = 0usize;
+    for (idx, ch) in rest.char_indices() {
+        if ch == '|' {
+            let after = rest[idx + 1..].trim_start();
+            if after.starts_with("Files:") || after.starts_with("Verify:") {
+                sections.push(rest[start..idx].trim());
+                start = idx + 1;
+            }
+        }
+    }
+    sections.push(rest[start..].trim());
+    sections
 }
 
 fn extract_task_id(head: &str) -> (Option<String>, String) {
