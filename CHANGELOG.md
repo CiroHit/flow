@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.15.2] (2026-12-19)
+
+* ea96ede fix(store): record phase start/end for runs so flow history shows phase metrics
+
+
 ## [0.15.1] (2026-12-19)
 
 * ad6a60c feat(store): persist per-phase token usage columns and surface totals in flow history
