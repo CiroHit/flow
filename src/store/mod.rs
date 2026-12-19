@@ -58,6 +58,17 @@ impl RunStore {
             .map_err(|e| FlowError::Config(format!("failed to set WAL mode: {e}")))?;
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| FlowError::Config(format!("failed to migrate schema: {e}")))?;
+        for col in [
+            "prompt_tokens",
+            "cached_tokens",
+            "completion_tokens",
+            "reasoning_tokens",
+        ] {
+            let _ = conn.execute(
+                &format!("ALTER TABLE phases ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0"),
+                [],
+            );
+        }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -317,7 +328,53 @@ impl RunStore {
         for r in rows {
             parts.push(r.map_err(map_sql)?);
         }
+        if let Ok((p, c, o, r)) = conn.query_row(
+            "SELECT COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(cached_tokens),0),
+                    COALESCE(SUM(completion_tokens),0), COALESCE(SUM(reasoning_tokens),0)
+             FROM phases WHERE run_id = ?1",
+            params![run_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)? as u64,
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, i64>(2)? as u64,
+                    row.get::<_, i64>(3)? as u64,
+                ))
+            },
+        ) {
+            if p + o > 0 {
+                parts.push(crate::ui::format_usage_line(p, c, o, r).trim().to_string());
+            }
+        }
         Ok(parts.join(" "))
+    }
+
+    pub fn record_phase_usage(
+        &self,
+        phase_id: i64,
+        prompt_tokens: u64,
+        cached_tokens: u64,
+        completion_tokens: u64,
+        reasoning_tokens: u64,
+    ) -> Result<(), FlowError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE phases
+             SET prompt_tokens = prompt_tokens + ?1,
+                 cached_tokens = cached_tokens + ?2,
+                 completion_tokens = completion_tokens + ?3,
+                 reasoning_tokens = reasoning_tokens + ?4
+             WHERE id = ?5",
+            params![
+                prompt_tokens as i64,
+                cached_tokens as i64,
+                completion_tokens as i64,
+                reasoning_tokens as i64,
+                phase_id
+            ],
+        )
+        .map_err(map_sql)?;
+        Ok(())
     }
 
     pub fn mark_running_interrupted(&self) -> Result<usize, FlowError> {

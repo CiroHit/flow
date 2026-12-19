@@ -18,6 +18,10 @@ CREATE TABLE IF NOT EXISTS phases (
     started_at TEXT NOT NULL,
     finished_at TEXT,
     exit_code INTEGER,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY(run_id) REFERENCES runs(id)
 );
 
