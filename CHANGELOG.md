@@ -4,6 +4,12 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.13.0] (2026-12-19)
+
+* 545876a feat(context): add generic context layer with CONTEXT.md, ADRs, glob rules, and CLI
+* 1ed0a76 docs: refer to project as flow instead of pi-flow
+
+
 ## [0.12.4] (2026-12-18)
 
 * 5a1c065 docs: update manual with workflows/profiles and add GitHub release workflow
