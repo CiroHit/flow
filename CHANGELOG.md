@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.13.2] (2026-12-19)
+
+* 96d672e fix(plan): include existing tests asserting on modified return values/errors
+
+
 ## [0.13.1] (2026-12-19)
 
 * 2c471da feat(context): add ADR template support with Date and Scope sections
