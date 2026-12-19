@@ -139,6 +139,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: Option<ConfigAction>,
     },
+    /// Manage repository context layer (CONTEXT.md, ADRs, and .flow.toml rules)
+    Context {
+        #[command(subcommand)]
+        action: ContextAction,
+    },
     /// Check dependencies, providers, Harriet, and integrations
     Doctor,
     /// Show recent runs from local SQLite store
@@ -188,6 +193,22 @@ pub enum ConfigAction {
     Upgrade,
 }
 
+#[derive(Debug, Subcommand)]
+pub enum ContextAction {
+    /// Create a compact CONTEXT.md skeleton in the current repository
+    Init {
+        #[arg(long)]
+        force: bool,
+    },
+    /// Check context layer budgets, referenced rule files, and dead globs
+    Check,
+    /// Create the next numbered ADR in docs/adr/
+    Adr {
+        /// Short title of the architectural decision
+        title: String,
+    },
+}
+
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
@@ -228,6 +249,74 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             let created = init_project_config(&cwd, force)?;
             println!("Initialized {}", created.display());
             Ok(())
+        }
+        Some(Commands::Context { action }) => {
+            let repo_dir = std::env::current_dir()?;
+            let cfg = load_resolved_config(global_path.as_deref(), &repo_dir)?;
+            match action {
+                ContextAction::Init { force } => {
+                    let path = pi_flow::context::layer::init_context_skeleton(
+                        &repo_dir,
+                        &cfg.project.context,
+                        force,
+                    )?;
+                    println!("{}", color::ok(&format!("Created {}", path.display())));
+                    Ok(())
+                }
+                ContextAction::Check => {
+                    let repo_files: Vec<String> = std::process::Command::new("git")
+                        .arg("-C")
+                        .arg(&repo_dir)
+                        .args(["ls-files"])
+                        .output()
+                        .ok()
+                        .filter(|o| o.status.success())
+                        .map(|o| {
+                            String::from_utf8_lossy(&o.stdout)
+                                .lines()
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let report = pi_flow::context::layer::check_context_layer(
+                        &repo_dir,
+                        &cfg.project.context,
+                        &repo_files,
+                    );
+                    if report.context_exists {
+                        println!(
+                            "Context: `{}` ({} lines, ~{} tokens, {} ADRs)",
+                            cfg.project.context.file,
+                            report.lines,
+                            report.approx_tokens,
+                            report.adr_count
+                        );
+                    }
+                    for w in &report.warnings {
+                        eprintln!("{}", color::warn(&format!("warn: {w}")));
+                    }
+                    for e in &report.errors {
+                        eprintln!("{}", color::err(&format!("error: {e}")));
+                    }
+                    if !report.is_ok() {
+                        return Err(FlowError::Config(format!(
+                            "context check failed with {} error(s)",
+                            report.errors.len()
+                        )));
+                    }
+                    println!("{}", color::ok("Context layer check passed."));
+                    Ok(())
+                }
+                ContextAction::Adr { title } => {
+                    let path = pi_flow::context::layer::create_adr_file(
+                        &repo_dir,
+                        &cfg.project.context,
+                        &title,
+                    )?;
+                    println!("{}", color::ok(&format!("Created {}", path.display())));
+                    Ok(())
+                }
+            }
         }
         Some(Commands::Config { action }) => match action {
             Some(ConfigAction::Upgrade) => {

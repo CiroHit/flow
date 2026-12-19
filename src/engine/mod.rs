@@ -257,6 +257,11 @@ where
             prompt.push_str(&format!("\n\n## Historical Context\n{ctx}"));
         }
     }
+    if let Some(ctx_layer) =
+        crate::context::layer::load_context_index(&opts.repo_dir, &ctx_opts.project_config.context)
+    {
+        prompt.push_str(&format!("\n\n## Context Layer\n{ctx_layer}"));
+    }
     if let Some(file_map) = repo_file_map(&opts.repo_dir, 120) {
         prompt.push_str(&format!("\n\n## Repository Files\n{file_map}"));
     }
@@ -469,6 +474,19 @@ async fn run_loop_and_handoff(
         }
 
         let verify_feedback = last_verify_failure.take();
+        let step_rules = next.and_then(|t| {
+            crate::context::layer::format_step_rules(
+                &opts.repo_dir,
+                &ctx_opts.project_config.context,
+                &t.files,
+            )
+        });
+        let combined_extra = match (step_rules, verify_feedback) {
+            (Some(rules), Some(fb)) => Some(format!("{rules}\n\n{fb}")),
+            (Some(rules), None) => Some(rules),
+            (None, Some(fb)) => Some(fb),
+            (None, None) => None,
+        };
         let packed = pack_context(&PackRequest {
             base_prompt: &step_prompt,
             repo_dir: &opts.repo_dir,
@@ -477,7 +495,7 @@ async fn run_loop_and_handoff(
             max_prompt_tokens: ctx_opts.max_prompt_tokens,
             max_files_per_step: ctx_opts.max_files_per_step,
             max_chars_per_file: ctx_opts.max_chars_per_file,
-            extra_context: verify_feedback.as_deref(),
+            extra_context: combined_extra.as_deref(),
         });
         for w in &packed.warnings {
             eprintln!("Context warning: {w}");

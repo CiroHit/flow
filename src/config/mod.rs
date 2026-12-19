@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -269,6 +270,31 @@ pub struct ProjectConfig {
     pub git: GitConfig,
     pub deploy: DeployConfig,
     pub complete: CompleteConfig,
+    pub context: ContextConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ContextConfig {
+    pub file: String,
+    pub adr_dir: String,
+    pub max_lines: usize,
+    pub max_tokens: usize,
+    pub max_rule_tokens: usize,
+    pub rules: BTreeMap<String, String>,
+}
+
+impl Default for ContextConfig {
+    fn default() -> Self {
+        Self {
+            file: "CONTEXT.md".to_string(),
+            adr_dir: "docs/adr".to_string(),
+            max_lines: 100,
+            max_tokens: 2000,
+            max_rule_tokens: 400,
+            rules: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -493,6 +519,7 @@ pub fn init_project_config(repo_dir: &Path, force: bool) -> Result<PathBuf, Flow
         },
         deploy: DeployConfig::default(),
         complete: CompleteConfig::default(),
+        context: ContextConfig::default(),
     };
 
     let serialized = toml::to_string_pretty(&cfg)
