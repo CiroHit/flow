@@ -218,6 +218,20 @@ where
     let goal = opts.goal.as_deref().ok_or_else(|| {
         FlowError::Usage("provide a goal or use 'loop' with an existing PLAN.md".into())
     })?;
+    let mode_label = ctx_opts
+        .project_config
+        .workflow
+        .as_deref()
+        .or(ctx_opts.project_config.profile.as_deref())
+        .unwrap_or("default");
+    println!(
+        "{}",
+        color::banner(&format!(
+            "⚡ flow v{} · {mode_label} · {}",
+            env!("CARGO_PKG_VERSION"),
+            ctx_opts.project_name
+        ))
+    );
     if ctx_opts.project_config.git.auto_branch && is_git_repo(&opts.repo_dir) {
         let base_branch = ctx_opts
             .project_config
