@@ -757,7 +757,7 @@ async fn run_complete_phase(
             block_on_stale: false,
         };
         let push_enabled = ctx_opts.project_config.git.remote.is_some();
-        execute_complete_pipeline_with_bump(
+        let res = execute_complete_pipeline_with_bump(
             &opts.repo_dir,
             &ctx_opts.project_config,
             &cato_noop,
@@ -767,7 +767,45 @@ async fn run_complete_phase(
             opts.goal.as_deref(),
             opts.yes,
         )
-        .await?;
+        .await;
+        if let Err(err) = res {
+            let err_msg = err.to_string();
+            let is_verify_fail = err_msg.contains("integration error (verify)");
+            if is_verify_fail {
+                eprintln!(
+                    "{}",
+                    color::warn("Verify gate failed; attempting 1 targeted auto-repair step...")
+                );
+                let repair_prompt = format!(
+                    "The repository verify gate failed during `flow complete`.\n\
+                     Fix ONLY the root cause of the failure below with surgical edits, do NOT alter unrelated files, and stop once fixed.\n\n\
+                     Error output:\n```\n{err_msg}\n```\n"
+                );
+                invoke_phase(
+                    complete_runner,
+                    PhaseKind::Step,
+                    repair_prompt,
+                    opts,
+                    None,
+                    true,
+                    &ctx_opts.step_thinking,
+                )
+                .await?;
+                execute_complete_pipeline_with_bump(
+                    &opts.repo_dir,
+                    &ctx_opts.project_config,
+                    &cato_noop,
+                    ctx_opts.harriet_gate.as_ref(),
+                    push_enabled,
+                    ctx_opts.bump.clone(),
+                    opts.goal.as_deref(),
+                    opts.yes,
+                )
+                .await?;
+            } else {
+                return Err(err);
+            }
+        }
     } else {
         let complete_prompt = prompts::load_prompt("complete")?;
         invoke_phase(

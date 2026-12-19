@@ -293,6 +293,33 @@ impl RunStore {
         Ok(out)
     }
 
+    pub fn phase_summary(&self, run_id: &str) -> Result<String, FlowError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT name, COUNT(*), SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END)
+                 FROM phases WHERE run_id = ?1 GROUP BY name ORDER BY MIN(id)",
+            )
+            .map_err(map_sql)?;
+        let rows = stmt
+            .query_map(params![run_id], |row| {
+                let name: String = row.get(0)?;
+                let total: i64 = row.get(1)?;
+                let ok: i64 = row.get(2)?;
+                Ok(if total == ok {
+                    format!("{name}:{total}")
+                } else {
+                    format!("{name}:{ok}/{total}")
+                })
+            })
+            .map_err(map_sql)?;
+        let mut parts = Vec::new();
+        for r in rows {
+            parts.push(r.map_err(map_sql)?);
+        }
+        Ok(parts.join(" "))
+    }
+
     pub fn mark_running_interrupted(&self) -> Result<usize, FlowError> {
         let now = Utc::now().to_rfc3339();
         let conn = self.lock_conn()?;

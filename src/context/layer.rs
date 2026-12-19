@@ -320,3 +320,40 @@ pub fn create_adr_file(repo_dir: &Path, cfg: &ContextConfig, title: &str) -> Flo
     std::fs::write(&path, body)?;
     Ok(path)
 }
+
+/// Builds a compact, diff-driven prompt to update `CONTEXT.md` using replace-don't-append rules.
+pub fn build_context_sync_prompt(
+    repo_dir: &Path,
+    cfg: &ContextConfig,
+    diff_stat: &str,
+    recent_commits: &str,
+) -> String {
+    let current = std::fs::read_to_string(repo_dir.join(&cfg.file)).unwrap_or_default();
+    let adrs = list_adr_titles(repo_dir, cfg);
+    let adr_block = if adrs.is_empty() {
+        "(none)".to_string()
+    } else {
+        adrs.join("\n")
+    };
+    format!(
+        "Update `{}` surgically to reflect recent architectural or helper changes.\n\
+         Rules:\n\
+         - REPLACE or UPDATE existing bullets in-place; do NOT append chronological logs.\n\
+         - Remove stale file paths or obsolete rules.\n\
+         - Keep `{}` <= {} lines and <= ~{} tokens.\n\
+         - Write documentation in English.\n\n\
+         ## Recent Commits\n{}\n\n\
+         ## Git Diff Stat\n{}\n\n\
+         ## Current ADRs\n{}\n\n\
+         ## Current `{}`\n```markdown\n{}\n```\n",
+        cfg.file,
+        cfg.file,
+        cfg.max_lines,
+        cfg.max_tokens,
+        recent_commits.trim(),
+        diff_stat.trim(),
+        adr_block,
+        cfg.file,
+        current.trim()
+    )
+}

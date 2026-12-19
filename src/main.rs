@@ -207,6 +207,8 @@ pub enum ContextAction {
         /// Short title of the architectural decision
         title: String,
     },
+    /// Generate a diff-driven replace-don't-append prompt to sync CONTEXT.md
+    Sync,
 }
 
 #[tokio::main]
@@ -316,6 +318,34 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                     println!("{}", color::ok(&format!("Created {}", path.display())));
                     Ok(())
                 }
+                ContextAction::Sync => {
+                    let diff_stat = std::process::Command::new("git")
+                        .arg("-C")
+                        .arg(&repo_dir)
+                        .args(["diff", "--stat", "HEAD~3..HEAD"])
+                        .output()
+                        .ok()
+                        .filter(|o| o.status.success())
+                        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                        .unwrap_or_default();
+                    let recent_commits = std::process::Command::new("git")
+                        .arg("-C")
+                        .arg(&repo_dir)
+                        .args(["log", "-n", "5", "--oneline"])
+                        .output()
+                        .ok()
+                        .filter(|o| o.status.success())
+                        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                        .unwrap_or_default();
+                    let prompt = pi_flow::context::layer::build_context_sync_prompt(
+                        &repo_dir,
+                        &cfg.project.context,
+                        &diff_stat,
+                        &recent_commits,
+                    );
+                    println!("{prompt}");
+                    Ok(())
+                }
             }
         }
         Some(Commands::Config { action }) => match action {
@@ -360,7 +390,26 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 println!("No runs recorded in {}.", db_path.display());
             } else {
                 for r in runs {
-                    println!("{} [{}] {} — {:?}", r.id, r.status, r.project, r.goal);
+                    let metrics = store
+                        .phase_summary(&r.id)
+                        .ok()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| format!(" ({s})"))
+                        .unwrap_or_default();
+                    let goal = r
+                        .goal
+                        .as_deref()
+                        .map(|g| g.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .unwrap_or_else(|| "-".to_string());
+                    let short_goal = if goal.chars().count() > 90 {
+                        format!("{}...", goal.chars().take(87).collect::<String>())
+                    } else {
+                        goal
+                    };
+                    println!(
+                        "{} [{}]{metrics} {} — {short_goal}",
+                        r.id, r.status, r.project
+                    );
                 }
             }
             Ok(())
