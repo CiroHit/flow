@@ -70,6 +70,7 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
     let mut assembled = sections.join("\n\n");
 
     if let Some(task) = req.task {
+        let focus_terms = extract_focus_terms(&task.raw_line);
         let mut candidate_files: Vec<String> = task.files.clone();
         for extra_ref in extract_inline_file_refs(&task.raw_line) {
             if !candidate_files
@@ -109,9 +110,18 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
                 warnings.push(format!("insufficient remaining budget for {rel}"));
                 break;
             }
-            let (slice, truncated) = slice_to_char_budget(&content, max_chars);
+            let (slice, truncated, focused) = slice_for_task(&content, max_chars, &focus_terms);
             let total_lines = content.lines().count().max(1);
-            let header = if truncated {
+            let header = if truncated && focused {
+                let shown_lines = slice
+                    .lines()
+                    .filter(|l| !l.starts_with(OMITTED_MARKER_PREFIX))
+                    .count()
+                    .max(1);
+                format!(
+                    "## File: {rel} (truncated, focused {shown_lines}/{total_lines}L around task symbols — use read for rest)"
+                )
+            } else if truncated {
                 let shown_lines = slice.lines().count().max(1);
                 format!(
                     "## File: {rel} (truncated {shown_lines}/{total_lines}L — use read for rest)"
@@ -160,6 +170,208 @@ fn strip_line_ref(raw: &str) -> &str {
         }
     }
     base
+}
+
+const OMITTED_MARKER_PREFIX: &str = "[... ";
+
+/// Identifiers worth locating inside a file: backticked symbols (never paths)
+/// plus bare camelCase / snake_case words from the task description.
+fn extract_focus_terms(raw_line: &str) -> Vec<String> {
+    let body = raw_line.split("| Files:").next().unwrap_or(raw_line);
+    let mut terms: Vec<String> = Vec::new();
+    let mut push = |t: &str| {
+        let t = t.trim();
+        if t.chars().count() >= 4
+            && !t.chars().all(|c| c.is_ascii_digit())
+            && !terms.iter().any(|x| x == t)
+        {
+            terms.push(t.to_string());
+        }
+    };
+    for (idx, segment) in body.split('`').enumerate() {
+        if idx % 2 == 1 {
+            if segment.contains('/') {
+                continue;
+            }
+            for piece in segment.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')) {
+                push(piece);
+            }
+        } else {
+            for word in segment.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')) {
+                let has_underscore = word.contains('_');
+                let camel = word
+                    .chars()
+                    .zip(word.chars().skip(1))
+                    .any(|(a, b)| a.is_lowercase() && b.is_uppercase());
+                if word.chars().count() >= 6 && (has_underscore || camel) {
+                    push(word);
+                }
+            }
+        }
+    }
+    terms.truncate(16);
+    terms
+}
+
+/// Returns `(text, truncated, focused)`. When the file does not fit, keep the head
+/// (imports, signatures) plus windows around lines that mention task symbols; fall
+/// back to head+tail when nothing matches.
+fn slice_for_task(content: &str, max_chars: usize, terms: &[String]) -> (String, bool, bool) {
+    if content.chars().count() <= max_chars {
+        return (content.to_string(), false, false);
+    }
+    if !terms.is_empty() {
+        if let Some(focused) = slice_around_terms(content, max_chars, terms) {
+            return (focused, true, true);
+        }
+    }
+    let (text, truncated) = slice_to_char_budget(content, max_chars);
+    (text, truncated, false)
+}
+
+fn slice_around_terms(content: &str, max_chars: usize, terms: &[String]) -> Option<String> {
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let hits: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| terms.iter().any(|t| l.contains(t.as_str())))
+        .map(|(i, _)| i)
+        .collect();
+    if hits.is_empty() {
+        return None;
+    }
+
+    let cost = |l: &str| l.chars().count() + 1;
+    let mut included = vec![false; lines.len()];
+    let mut used = 0usize;
+    let head_budget = max_chars / 6;
+    for (i, l) in lines.iter().enumerate() {
+        let c = cost(l);
+        if i > 0 && used + c > head_budget {
+            break;
+        }
+        included[i] = true;
+        used += c;
+    }
+
+    let mut hit_included = false;
+    'outer: for &h in &hits {
+        let start = h.saturating_sub(3);
+        let end = (h + 25).min(lines.len() - 1);
+        for i in start..=end {
+            if included[i] {
+                if i == h {
+                    hit_included = true;
+                }
+                continue;
+            }
+            let c = cost(lines[i]);
+            if used + c + 64 > max_chars {
+                break 'outer;
+            }
+            included[i] = true;
+            used += c;
+            if i == h {
+                hit_included = true;
+            }
+        }
+    }
+    if !hit_included {
+        return None;
+    }
+
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        if included[i] {
+            out.push_str(lines[i]);
+            out.push('\n');
+            i += 1;
+        } else {
+            let gap_start = i;
+            while i < lines.len() && !included[i] {
+                i += 1;
+            }
+            out.push_str(&format!(
+                "{OMITTED_MARKER_PREFIX}{} lines omitted ...]\n",
+                i - gap_start
+            ));
+        }
+    }
+    Some(out.trim_end().to_string())
+}
+
+/// Orders repository files so the most useful ones surface first: files named in
+/// the goal, then source code, then tests, then other files, then docs/results.
+pub fn rank_repo_files<'a>(files: &[&'a str], goal: &str) -> Vec<&'a str> {
+    let goal_lc = goal.to_lowercase();
+    let mut keyed: Vec<(u8, usize, &'a str)> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (file_rank(f, &goal_lc), i, *f))
+        .collect();
+    keyed.sort_by_key(|(rank, idx, _)| (*rank, *idx));
+    keyed.into_iter().map(|(_, _, f)| f).collect()
+}
+
+fn file_rank(path: &str, goal_lc: &str) -> u8 {
+    const GENERIC_STEMS: [&str; 10] = [
+        "index", "main", "test", "tests", "readme", "config", "utils", "types", "setup", "mod",
+    ];
+    const LOW_VALUE_DIRS: [&str; 14] = [
+        "docs/",
+        "doc/",
+        "experiments/",
+        "results/",
+        "lessonlearned/",
+        "examples/",
+        "fixtures/",
+        "vendor/",
+        "node_modules/",
+        "dist/",
+        "build/",
+        "target/",
+        ".github/",
+        ".gitea/",
+    ];
+    const CODE_EXTS: [&str; 16] = [
+        "rs", "ts", "tsx", "js", "jsx", "mjs", "py", "go", "java", "kt", "swift", "c", "cpp", "h",
+        "rb", "cs",
+    ];
+
+    let lc = path.to_lowercase();
+    let base = lc.rsplit('/').next().unwrap_or(&lc);
+    let stem = base.split('.').next().unwrap_or(base);
+    let named_in_goal = goal_lc.contains(&lc)
+        || (stem.chars().count() >= 5 && !GENERIC_STEMS.contains(&stem) && goal_lc.contains(stem));
+    if named_in_goal {
+        return 0;
+    }
+    if LOW_VALUE_DIRS
+        .iter()
+        .any(|d| lc.starts_with(d) || lc.contains(&format!("/{d}")))
+    {
+        return 4;
+    }
+    let is_test = lc.starts_with("tests/")
+        || lc.starts_with("test/")
+        || lc.contains("/tests/")
+        || lc.contains("/__tests__/")
+        || stem.ends_with("_test")
+        || base.contains(".test.")
+        || base.contains(".spec.");
+    if is_test {
+        return 2;
+    }
+    let ext = base.rsplit('.').next().unwrap_or("");
+    if CODE_EXTS.contains(&ext) {
+        1
+    } else {
+        3
+    }
 }
 
 fn slice_to_char_budget(content: &str, max_chars: usize) -> (String, bool) {

@@ -77,6 +77,8 @@ max_chars_per_file = 40000
 step_thinking = "minimal"
 ```
 
+When a profile sets `context_window` (e.g. `65536`, `131072`, `262144`) without explicit overrides, `flow` derives `max_prompt_tokens`, `max_files_per_step`, and `max_chars_per_file` automatically (anchored on `65K -> 16K/3/8K`, `131K -> 32K/6/16K`, `262K -> 65K/10/32K`, interpolated in between). Truncated files are focused around symbols named in the task rather than head+tail, the initial 120-file repository map ranks goal-named and source files before tests/docs/results, and the native runner emits turn events plus server-reported token usage (`in`, `cache`, `out`, `think`).
+
 ### Workflows (per-phase profile orchestration)
 Workflows let you combine different profiles for planning vs execution — for example, planning with a large-context model (`agy`) and executing atomic steps with a fast local model (`local-fast`):
 

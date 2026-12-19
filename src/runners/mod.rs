@@ -53,11 +53,24 @@ pub struct PhaseRequest {
 pub enum RunEvent {
     TurnStart,
     Thinking,
-    ToolStart { tool: String, hint: Option<String> },
-    ToolEnd { tool: String, is_error: bool },
+    ToolStart {
+        tool: String,
+        hint: Option<String>,
+    },
+    ToolEnd {
+        tool: String,
+        is_error: bool,
+    },
     TextDelta(String),
     Error(String),
     Info(String),
+    /// Token usage reported by the model server for one request.
+    Usage {
+        prompt_tokens: u64,
+        cached_tokens: u64,
+        completion_tokens: u64,
+        reasoning_tokens: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

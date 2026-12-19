@@ -168,9 +168,16 @@ pub struct ProfileConfig {
     pub max_steps: usize,
     pub max_prompt_tokens: Option<usize>,
     pub max_chars_per_file: Option<usize>,
+    /// Model context window in tokens. When set, prompt tokens, files per step and
+    /// characters per file are derived from it (see `context::budget`) unless
+    /// explicitly configured.
+    pub context_window: Option<usize>,
     pub model: Option<String>,
     pub step_thinking: String,
 }
+
+/// Default `max_files_per_step`; a profile left at this value adopts the derived budget.
+pub const DEFAULT_MAX_FILES_PER_STEP: usize = 3;
 
 impl ProfileConfig {
     pub fn runner_for_phase<'a>(&'a self, legacy_phase_runner: &'a str) -> &'a str {
@@ -188,10 +195,11 @@ impl Default for ProfileConfig {
             handoff_runner: "native:local".to_string(),
             complete_runner: "native:local".to_string(),
             max_skills_per_step: 3,
-            max_files_per_step: 3,
+            max_files_per_step: DEFAULT_MAX_FILES_PER_STEP,
             max_steps: 10,
             max_prompt_tokens: None,
             max_chars_per_file: None,
+            context_window: None,
             model: None,
             step_thinking: "minimal".to_string(),
         }

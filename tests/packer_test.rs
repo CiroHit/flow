@@ -1,6 +1,6 @@
 use std::fs;
 
-use pi_flow::context::packer::{estimate_tokens, pack_context, PackRequest};
+use pi_flow::context::packer::{estimate_tokens, pack_context, rank_repo_files, PackRequest};
 use pi_flow::engine::plan::parse_plan;
 use tempfile::tempdir;
 
@@ -95,4 +95,93 @@ fn packs_referenced_existing_files_from_task_description_when_target_is_new() {
         .prompt
         .contains("## File: src/components/Rassegna.tsx"));
     assert!(packed.prompt.contains("export function Rassegna()"));
+}
+
+#[test]
+fn focuses_truncated_files_around_symbols_named_in_the_task() {
+    let dir = tempdir().expect("tempdir");
+    fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+
+    let mut body = String::new();
+    for i in 0..2000 {
+        if i == 1000 {
+            body.push_str("export function resolveWeatherCode(day) {\n  return day.code;\n}\n");
+        } else {
+            body.push_str(&format!("const filler_{i} = {i};\n"));
+        }
+    }
+    fs::write(dir.path().join("src/weather.ts"), &body).expect("write");
+
+    let plan = parse_plan(
+        "- [ ] **T1**: Fix `resolveWeatherCode` daily mapping | Files: `src/weather.ts` | Verify: `npm test`\n",
+    );
+    let task = plan.next_task().expect("task");
+
+    let packed = pack_context(&PackRequest {
+        base_prompt: "Execute the next task.",
+        repo_dir: dir.path(),
+        task: Some(task),
+        progress_tail_lines: 10,
+        max_prompt_tokens: 4000,
+        max_files_per_step: 3,
+        max_chars_per_file: Some(3000),
+        extra_context: None,
+    });
+
+    assert!(
+        packed.prompt.contains("resolveWeatherCode"),
+        "the function named in the task must survive truncation"
+    );
+    assert!(packed.prompt.contains("around task symbols"));
+    assert!(packed.prompt.contains("lines omitted"));
+    assert!(packed.prompt.contains("const filler_0 = 0;"));
+}
+
+#[test]
+fn falls_back_to_head_and_tail_when_no_symbol_matches() {
+    let dir = tempdir().expect("tempdir");
+    fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    fs::write(dir.path().join("src/big.rs"), "fn line() {}\n".repeat(2000)).expect("write");
+
+    let plan = parse_plan(
+        "- [ ] **T1**: Fix `missingSymbolName` | Files: `src/big.rs` | Verify: `cargo test`\n",
+    );
+    let task = plan.next_task().expect("task");
+    let packed = pack_context(&PackRequest {
+        base_prompt: "Execute the next task.",
+        repo_dir: dir.path(),
+        task: Some(task),
+        progress_tail_lines: 10,
+        max_prompt_tokens: 4000,
+        max_files_per_step: 3,
+        max_chars_per_file: Some(2000),
+        extra_context: None,
+    });
+    assert!(packed.prompt.contains("truncated for token budget"));
+    assert!(!packed.prompt.contains("around task symbols"));
+}
+
+#[test]
+fn ranks_source_before_docs_and_surfaces_files_named_in_the_goal() {
+    let files = vec![
+        "benchmarks/README.md",
+        "docs/guide.md",
+        "experiments/run1/data.csv",
+        "tests/test_scheduler.py",
+        "lhb/agent.py",
+        "lhb/scheduler.py",
+        "pyproject.toml",
+    ];
+    let ranked = rank_repo_files(&files, "Fix the scheduler priority handling");
+
+    // Named in the goal first, then source, then tests, then other files, then docs/results.
+    let pos = |name: &str| ranked.iter().position(|f| *f == name).unwrap();
+    assert_eq!(ranked[0], "lhb/scheduler.py");
+    assert_eq!(ranked[1], "lhb/agent.py");
+    assert_eq!(ranked[2], "tests/test_scheduler.py");
+    assert!(pos("tests/test_scheduler.py") < pos("pyproject.toml"));
+    assert!(pos("pyproject.toml") < pos("docs/guide.md"));
+    assert!(pos("benchmarks/README.md") < pos("docs/guide.md"));
+    assert!(pos("lhb/agent.py") < pos("experiments/run1/data.csv"));
+    assert_eq!(ranked.len(), files.len());
 }

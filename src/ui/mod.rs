@@ -40,6 +40,34 @@ pub fn format_turn_banner(prev_elapsed: Option<Duration>) -> String {
 
 const BANNER_RULE: &str = "────────────────────────────────────────";
 
+/// Compact human count: `842`, `1.2k`, `23.5k`.
+pub fn compact_count(n: u64) -> String {
+    if n < 1000 {
+        n.to_string()
+    } else {
+        format!("{:.1}k", n as f64 / 1000.0)
+    }
+}
+
+/// One short line of token usage, e.g. `  ↳ in 23.5k (cache 512) · out 1.2k (think 857)`.
+pub fn format_usage_line(prompt: u64, cached: u64, completion: u64, reasoning: u64) -> String {
+    let cache = if cached > 0 {
+        format!(" (cache {})", compact_count(cached))
+    } else {
+        String::new()
+    };
+    let think = if reasoning > 0 {
+        format!(" (think {})", compact_count(reasoning))
+    } else {
+        String::new()
+    };
+    format!(
+        "  ↳ in {}{cache} · out {}{think}",
+        compact_count(prompt),
+        compact_count(completion)
+    )
+}
+
 pub fn format_startup_header(mode: &str, project: &str) -> String {
     format!(
         "⚡ flow v{} · {mode} · {project}",
@@ -78,5 +106,13 @@ mod tests {
         assert!(phase.contains("▶ [1/3] PLAN ["));
         assert!(phase.contains("| prev: 10.0s"));
         assert!(phase.contains("────"));
+
+        assert_eq!(compact_count(842), "842");
+        assert_eq!(compact_count(23_474), "23.5k");
+        assert_eq!(
+            format_usage_line(23_474, 512, 1_203, 857),
+            "  ↳ in 23.5k (cache 512) · out 1.2k (think 857)"
+        );
+        assert_eq!(format_usage_line(900, 0, 40, 0), "  ↳ in 900 · out 40");
     }
 }

@@ -119,6 +119,7 @@ impl PhaseRunner for NativeOpenAiRunner {
             let mut final_text = String::new();
 
             for _turn in 0..self.max_tool_turns {
+                let _ = events.send(RunEvent::TurnStart).await;
                 let body = json!({
                     "model": self.provider.model,
                     "messages": messages,
@@ -130,6 +131,9 @@ impl PhaseRunner for NativeOpenAiRunner {
                 });
 
                 let resp = self.post_with_retry(&client, &url, &body).await?;
+                if let Some(usage) = parse_usage(&resp) {
+                    let _ = events.send(usage).await;
+                }
                 let choice = resp
                     .get("choices")
                     .and_then(Value::as_array)
@@ -215,5 +219,79 @@ impl PhaseRunner for NativeOpenAiRunner {
                 self.max_tool_turns
             )))
         })
+    }
+}
+
+/// Extracts the server-reported token usage from an OpenAI-compatible response.
+/// Cached and reasoning counts are optional and default to zero.
+pub fn parse_usage(resp: &Value) -> Option<RunEvent> {
+    let usage = resp.get("usage")?;
+    let prompt = usage
+        .get("prompt_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let completion = usage
+        .get("completion_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if prompt == 0 && completion == 0 {
+        return None;
+    }
+    let cached = usage
+        .pointer("/prompt_tokens_details/cached_tokens")
+        .or_else(|| usage.get("cached_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let reasoning = usage
+        .pointer("/completion_tokens_details/reasoning_tokens")
+        .or_else(|| usage.get("reasoning_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    Some(RunEvent::Usage {
+        prompt_tokens: prompt,
+        cached_tokens: cached,
+        completion_tokens: completion,
+        reasoning_tokens: reasoning,
+    })
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn parses_usage_with_cached_and_reasoning_details() {
+        let resp = json!({
+            "usage": {
+                "prompt_tokens": 23474,
+                "completion_tokens": 1203,
+                "prompt_tokens_details": {"cached_tokens": 512},
+                "completion_tokens_details": {"reasoning_tokens": 857}
+            }
+        });
+        assert_eq!(
+            parse_usage(&resp),
+            Some(RunEvent::Usage {
+                prompt_tokens: 23474,
+                cached_tokens: 512,
+                completion_tokens: 1203,
+                reasoning_tokens: 857
+            })
+        );
+    }
+
+    #[test]
+    fn tolerates_missing_or_empty_usage() {
+        assert_eq!(parse_usage(&json!({})), None);
+        assert_eq!(
+            parse_usage(&json!({"usage": {"prompt_tokens": 10, "completion_tokens": 2}})),
+            Some(RunEvent::Usage {
+                prompt_tokens: 10,
+                cached_tokens: 0,
+                completion_tokens: 2,
+                reasoning_tokens: 0
+            })
+        );
+        assert_eq!(parse_usage(&json!({"usage": {}})), None);
     }
 }

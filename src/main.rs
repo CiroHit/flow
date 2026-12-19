@@ -830,14 +830,32 @@ fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
         .map(|p| p.max_prompt_tokens)
         .min()
         .unwrap_or(28_000);
+    let budget = cfg
+        .active_profile
+        .context_window
+        .map(pi_flow::context::budget::ContextBudget::for_window);
     let max_prompt_tokens = cfg
         .active_profile
         .max_prompt_tokens
+        .or(budget.map(|b| b.max_prompt_tokens))
         .unwrap_or(provider_prompt_tokens);
+    let max_files_per_step = match budget {
+        Some(b)
+            if cfg.active_profile.max_files_per_step
+                == pi_flow::config::DEFAULT_MAX_FILES_PER_STEP =>
+        {
+            b.max_files_per_step
+        }
+        _ => cfg.active_profile.max_files_per_step,
+    };
+    let max_chars_per_file = cfg
+        .active_profile
+        .max_chars_per_file
+        .or(budget.map(|b| b.max_chars_per_file));
     ContextOptions {
         max_prompt_tokens,
-        max_files_per_step: cfg.active_profile.max_files_per_step,
-        max_chars_per_file: cfg.active_profile.max_chars_per_file,
+        max_files_per_step,
+        max_chars_per_file,
         max_skills_per_step: cfg.active_profile.max_skills_per_step,
         pinned_skills: cfg.project.pinned_skills.clone(),
         skills_root: default_skills_root(),
@@ -941,6 +959,7 @@ fn apply_phase_profile_overrides(
         resolved.active_profile.max_steps = prof.max_steps;
         resolved.active_profile.max_prompt_tokens = prof.max_prompt_tokens;
         resolved.active_profile.max_chars_per_file = prof.max_chars_per_file;
+        resolved.active_profile.context_window = prof.context_window;
         resolved.active_profile.step_thinking = prof.step_thinking;
     }
     Ok(())

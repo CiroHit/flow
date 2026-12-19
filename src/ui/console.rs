@@ -8,6 +8,10 @@ use tokio::task::JoinHandle;
 pub struct RenderStats {
     pub turns: usize,
     pub tool_calls: usize,
+    pub prompt_tokens: u64,
+    pub cached_tokens: u64,
+    pub completion_tokens: u64,
+    pub reasoning_tokens: u64,
     pub last_bash_ok_cmd: Option<String>,
     pub edited_after_bash: bool,
 }
@@ -278,6 +282,27 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<Re
                 RunEvent::Info(line) => {
                     end_thinking(&mut in_thinking, &mut think_count);
                     println!("{line}");
+                }
+                RunEvent::Usage {
+                    prompt_tokens,
+                    cached_tokens,
+                    completion_tokens,
+                    reasoning_tokens,
+                } => {
+                    stats.prompt_tokens += prompt_tokens;
+                    stats.cached_tokens += cached_tokens;
+                    stats.completion_tokens += completion_tokens;
+                    stats.reasoning_tokens += reasoning_tokens;
+                    end_thinking(&mut in_thinking, &mut think_count);
+                    println!(
+                        "{}",
+                        color::dim(&crate::ui::format_usage_line(
+                            prompt_tokens,
+                            cached_tokens,
+                            completion_tokens,
+                            reasoning_tokens
+                        ))
+                    );
                 }
             }
         }

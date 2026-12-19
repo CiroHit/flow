@@ -275,7 +275,7 @@ where
     {
         prompt.push_str(&format!("\n\n## Context Layer\n{ctx_layer}"));
     }
-    if let Some(file_map) = repo_file_map(&opts.repo_dir, 120) {
+    if let Some(file_map) = repo_file_map(&opts.repo_dir, 120, goal) {
         prompt.push_str(&format!("\n\n## Repository Files\n{file_map}"));
     }
 
@@ -398,6 +398,10 @@ async fn run_loop_and_handoff(
     let mut stalled = false;
     let mut steps_run = 0;
     let mut total_turns = 0usize;
+    let mut total_prompt_tokens = 0u64;
+    let mut total_cached_tokens = 0u64;
+    let mut total_completion_tokens = 0u64;
+    let mut total_reasoning_tokens = 0u64;
     let mut total_tools = 0usize;
     let loop_started = Instant::now();
     let mut prev_step_elapsed: Option<Duration> = None;
@@ -533,6 +537,10 @@ async fn run_loop_and_handoff(
         steps_run += 1;
         total_turns += stats.turns;
         total_tools += stats.tool_calls;
+        total_prompt_tokens += stats.prompt_tokens;
+        total_cached_tokens += stats.cached_tokens;
+        total_completion_tokens += stats.completion_tokens;
+        total_reasoning_tokens += stats.reasoning_tokens;
         println!(
             "{}",
             color::dim(&format!(
@@ -667,6 +675,17 @@ async fn run_loop_and_handoff(
             format_duration(loop_started.elapsed())
         ))
     );
+    if total_prompt_tokens + total_completion_tokens > 0 {
+        println!(
+            "{}",
+            color::dim(&crate::ui::format_usage_line(
+                total_prompt_tokens,
+                total_cached_tokens,
+                total_completion_tokens,
+                total_reasoning_tokens
+            ))
+        );
+    }
 
     let remaining_before_handoff = PlanDocument::from_file(plan_path)?.count_remaining();
     if !stalled && remaining_before_handoff == 0 {
@@ -946,7 +965,7 @@ fn append_progress_entry(repo_dir: &Path, task: Option<&PlanTask>, verify_cmd: &
     }
 }
 
-fn repo_file_map(repo_dir: &Path, limit: usize) -> Option<String> {
+fn repo_file_map(repo_dir: &Path, limit: usize, goal: &str) -> Option<String> {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(repo_dir)
@@ -965,7 +984,8 @@ fn repo_file_map(repo_dir: &Path, limit: usize) -> Option<String> {
     if files.is_empty() {
         return None;
     }
-    let shown: Vec<&str> = files.iter().copied().take(limit).collect();
+    let ranked = crate::context::packer::rank_repo_files(&files, goal);
+    let shown: Vec<&str> = ranked.iter().copied().take(limit).collect();
     let mut text = shown.join("\n");
     if files.len() > limit {
         text.push_str(&format!("\n... ({} more files)", files.len() - limit));
