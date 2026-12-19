@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.14.1] (2026-12-19)
+
+* fa86964 fix(ui): compact banner rule and turn timestamp for mobile terminals
+
+
 ## [0.14.0] (2026-12-19)
 
 * beda0e6 feat: add complete verify auto-repair, context sync prompt, and history phase metrics
