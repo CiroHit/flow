@@ -40,6 +40,13 @@ pub fn format_turn_banner(prev_elapsed: Option<Duration>) -> String {
 
 const BANNER_RULE: &str = "────────────────────────────────────────";
 
+pub fn format_startup_header(mode: &str, project: &str) -> String {
+    format!(
+        "⚡ flow v{} · {mode} · {project}",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 pub fn format_phase_banner(title: &str, detail: Option<&str>) -> String {
     let ts = now_timestamp();
     let suffix = detail.map(|d| format!(" | {d}")).unwrap_or_default();

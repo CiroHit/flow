@@ -226,10 +226,9 @@ where
         .unwrap_or("default");
     println!(
         "{}",
-        color::banner(&format!(
-            "⚡ flow v{} · {mode_label} · {}",
-            env!("CARGO_PKG_VERSION"),
-            ctx_opts.project_name
+        color::banner(&crate::ui::format_startup_header(
+            mode_label,
+            &ctx_opts.project_name
         ))
     );
     if ctx_opts.project_config.git.auto_branch && is_git_repo(&opts.repo_dir) {

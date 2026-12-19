@@ -429,6 +429,13 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             let started = std::time::Instant::now();
             println!(
                 "{}",
+                color::banner(&pi_flow::ui::format_startup_header(
+                    &resolved.active_profile_name,
+                    &resolved.project_name
+                ))
+            );
+            println!(
+                "{}",
                 color::banner(&format_phase_banner(
                     "ANALYZE",
                     Some(&format!(
