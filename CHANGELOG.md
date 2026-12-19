@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.13.3] (2026-12-19)
+
+* 17d682a fix(plan): preserve || and | operators inside task titles
+
+
 ## [0.13.2] (2026-12-19)
 
 * 96d672e fix(plan): include existing tests asserting on modified return values/errors
