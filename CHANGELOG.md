@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.14.2] (2026-12-19)
+
+* 91be155 feat(ui): print compact single-line version/mode/project header on startup
+
+
 ## [0.14.1] (2026-12-19)
 
 * fa86964 fix(ui): compact banner rule and turn timestamp for mobile terminals
