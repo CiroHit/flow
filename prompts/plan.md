@@ -2,6 +2,7 @@ Read only the files strictly necessary to understand the context of this require
 
 Use the `Repository Files` list provided below instead of running exploratory `ls`/`find` commands.
 DO NOT modify any application code or configuration files during this step.
+When a task modifies return values or error messages of existing functions/actions, include the existing test files that assert on them in `Verify:`.
 Create or update ONLY `PLAN.md` (do NOT create or edit `PROGRESS.md`; `flow` initializes it automatically) using this exact structure:
 1. `## Goal` (concise description of the expected outcome).
 2. `## Non-Negotiable Constraints` (include project constraints and surgical `edit` preference).
