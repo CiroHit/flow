@@ -6,7 +6,15 @@ CREATE TABLE IF NOT EXISTS runs (
     mode TEXT NOT NULL,
     status TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    temperature REAL,
+    top_p REAL,
+    max_tokens INTEGER,
+    thinking_token_budget INTEGER,
+    stream INTEGER,
+    max_turns INTEGER,
+    time_budget_seconds INTEGER,
+    token_budget_seconds INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS phases (
@@ -22,6 +30,7 @@ CREATE TABLE IF NOT EXISTS phases (
     cached_tokens INTEGER NOT NULL DEFAULT 0,
     completion_tokens INTEGER NOT NULL DEFAULT 0,
     reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+    repair_iterations INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY(run_id) REFERENCES runs(id)
 );
 
