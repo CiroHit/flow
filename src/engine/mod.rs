@@ -53,6 +53,8 @@ pub struct WorkflowOptions {
     pub max_steps: usize,
     pub repo_dir: PathBuf,
     pub timeout_sec: u64,
+    pub time_budget_sec: Option<u64>,
+    pub token_budget: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +73,8 @@ pub struct ContextOptions {
     pub step_thinking: String,
     pub bump: Option<BumpRequest>,
     pub usage_totals: Option<std::sync::Arc<std::sync::Mutex<crate::runners::usage::TokenUsage>>>,
+    pub time_budget_sec: Option<u64>,
+    pub token_budget: Option<u64>,
 }
 
 impl Default for ContextOptions {
@@ -90,6 +94,8 @@ impl Default for ContextOptions {
             step_thinking: "minimal".to_string(),
             bump: None,
             usage_totals: None,
+            time_budget_sec: None,
+            token_budget: None,
         }
     }
 }

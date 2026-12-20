@@ -62,6 +62,14 @@ pub struct Cli {
     #[arg(long = "max-steps", value_name = "N")]
     pub max_steps: Option<usize>,
 
+    /// Time budget for the run in seconds
+    #[arg(long = "time-budget", value_name = "SECONDS")]
+    pub time_budget: Option<u64>,
+
+    /// Token budget for the run
+    #[arg(long = "token-budget", value_name = "TOKENS")]
+    pub token_budget: Option<u64>,
+
     /// Show remaining tasks in PLAN.md without running agents
     #[arg(long = "dry-run")]
     pub dry_run: bool,
@@ -93,6 +101,12 @@ pub enum Commands {
     Loop {
         /// Optional max steps limit
         max_steps: Option<usize>,
+        /// Time budget for the loop in seconds
+        #[arg(long = "time-budget", value_name = "SECONDS")]
+        time_budget: Option<u64>,
+        /// Token budget for the loop
+        #[arg(long = "token-budget", value_name = "TOKENS")]
+        token_budget: Option<u64>,
         #[arg(long)]
         complete: bool,
         #[arg(long = "dry-run")]
@@ -636,6 +650,8 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                     max_steps: resolved.active_profile.max_steps,
                     repo_dir: cwd,
                     timeout_sec,
+                    time_budget_sec: None,
+                    token_budget: None,
                 };
                 execute_workflow(opts, &resolved).await?;
             }
@@ -676,6 +692,8 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
         }
         Some(Commands::Loop {
             max_steps,
+            time_budget,
+            token_budget,
             complete,
             dry_run,
             workflow,
@@ -700,6 +718,8 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 max_steps: max_steps.unwrap_or(resolved.active_profile.max_steps),
                 repo_dir: cwd,
                 timeout_sec: provider_timeout_sec(&resolved),
+                time_budget_sec: time_budget,
+                token_budget,
             };
             execute_workflow(opts, &resolved).await
         }
@@ -717,6 +737,8 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 max_steps: 1,
                 repo_dir: cwd,
                 timeout_sec: provider_timeout_sec(&resolved),
+                time_budget_sec: None,
+                token_budget: None,
             };
             execute_workflow_with_bump(opts, &resolved, parsed_bump).await
         }
@@ -794,6 +816,8 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 max_steps,
                 repo_dir: cwd,
                 timeout_sec: provider_timeout_sec(&resolved),
+                time_budget_sec: cli.time_budget,
+                token_budget: cli.token_budget,
             };
             let parsed_bump = cli.bump.as_deref().map(parse_bump_request).transpose()?;
             execute_workflow_with_bump(opts, &resolved, parsed_bump).await
@@ -818,6 +842,8 @@ async fn execute_workflow_with_bump(
     let router = PhaseRouter::from_config(resolved)?;
     let mut ctx_opts = context_options_from(resolved);
     ctx_opts.bump = bump;
+    ctx_opts.time_budget_sec = opts.time_budget_sec;
+    ctx_opts.token_budget = opts.token_budget;
 
     let mode_label = match opts.mode {
         WorkflowMode::PlanAndLoop => "plan_and_loop",
@@ -962,6 +988,8 @@ fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
         step_thinking: cfg.active_profile.step_thinking.clone(),
         bump: None,
         usage_totals: None,
+        time_budget_sec: None,
+        token_budget: None,
     }
 }
 
