@@ -2,6 +2,7 @@ use std::fs;
 
 use pi_flow::config::{
     init_project_config, load_resolved_config, setup_global_config, upgrade_global_config,
+    ContextConfig,
 };
 use pi_flow::error::FlowError;
 use tempfile::tempdir;
@@ -64,6 +65,37 @@ gate = "npm test"
     assert_eq!(resolved.active_profile.max_steps, 5);
     assert_eq!(resolved.project.pinned_skills, vec!["app-blueprint"]);
     assert_eq!(resolved.project.verify.gate.as_deref(), Some("npm test"));
+}
+
+#[test]
+fn context_config_rejects_unknown_fields_and_defaults_when_omitted() {
+    let dir = tempdir().expect("tempdir");
+    let global_path = dir.path().join("config.toml");
+    fs::write(&global_path, "").expect("write global");
+
+    // (a) Unknown field inside [context] must fail with FlowError::Config mentioning the key.
+    fs::write(
+        dir.path().join(".flow.toml"),
+        "[context]\nsome_unknown_field = true\n",
+    )
+    .expect("write project");
+
+    let err = load_resolved_config(Some(&global_path), dir.path()).expect_err("should fail");
+    assert!(matches!(err, FlowError::Config(_)));
+    assert!(err.to_string().contains("some_unknown_field"));
+
+    // (b) When [context] is omitted, defaults are used.
+    fs::write(dir.path().join(".flow.toml"), "project = \"defaults\"\n").expect("rewrite");
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("should load");
+    let defaults = ContextConfig::default();
+    assert_eq!(resolved.project.context, defaults);
+    assert_eq!(resolved.project.context.file, "CONTEXT.md");
+    assert_eq!(resolved.project.context.adr_dir, "docs/adr");
+    assert_eq!(resolved.project.context.max_lines, 100);
+    assert_eq!(resolved.project.context.max_tokens, 2000);
+    assert_eq!(resolved.project.context.max_rule_tokens, 400);
+    assert!(resolved.project.context.rules.is_empty());
+    assert_eq!(resolved.project.context.adr_template, None);
 }
 
 #[test]
