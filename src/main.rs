@@ -783,6 +783,11 @@ async fn execute_workflow_with_bump(
         _ => None,
     };
 
+    let usage_totals = std::sync::Arc::new(std::sync::Mutex::new(
+        pi_flow::runners::usage::TokenUsage::default(),
+    ));
+    ctx_opts.usage_totals = Some(std::sync::Arc::clone(&usage_totals));
+
     let res = run_workflow_with_router(opts, ctx_opts, &router, move |dir| {
         let url = picot_url.clone();
         let proj = proj_name.clone();
@@ -816,6 +821,17 @@ async fn execute_workflow_with_bump(
         };
         let _ = s.update_run_status(id, final_status);
         if let Some(pid) = phase_id {
+            if let Ok(u) = usage_totals.lock() {
+                if !u.is_empty() {
+                    let _ = s.record_phase_usage(
+                        pid,
+                        u.prompt_tokens,
+                        u.cached_tokens,
+                        u.completion_tokens,
+                        u.reasoning_tokens,
+                    );
+                }
+            }
             let exit_code = if res.is_ok() { 0 } else { 1 };
             let _ = s.record_phase_end(pid, final_status, exit_code);
         }
@@ -880,6 +896,7 @@ fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
         project_name: cfg.project_name.clone(),
         step_thinking: cfg.active_profile.step_thinking.clone(),
         bump: None,
+        usage_totals: None,
     }
 }
 

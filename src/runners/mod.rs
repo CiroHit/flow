@@ -2,6 +2,7 @@ pub mod cli;
 pub mod native;
 pub mod pidev;
 pub mod tools;
+pub mod usage;
 
 use std::future::Future;
 use std::path::PathBuf;

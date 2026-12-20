@@ -231,7 +231,10 @@ pub fn parse_ndjson_line_with_repo(
                 .unwrap_or_else(|| val.to_string());
             Some(RunEvent::Error(msg))
         }
-        _ => None,
+        _ => {
+            use crate::runners::usage::UsageAdapter;
+            crate::runners::usage::PiDevUsageAdapter.parse_usage_json(&val)
+        }
     }
 }
 

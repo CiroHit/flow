@@ -116,7 +116,12 @@ impl PhaseRunner for GenericCliAdapter {
             let mut lines = BufReader::new(stdout).lines();
 
             let read_loop = async {
+                use crate::runners::usage::UsageAdapter;
+                let usage_adapter = crate::runners::usage::GenericCliUsageAdapter;
                 while let Some(line) = lines.next_line().await? {
+                    if let Some(usage) = usage_adapter.parse_usage_line(&line) {
+                        let _ = events.send(usage).await;
+                    }
                     if !output_text.is_empty() {
                         output_text.push('\n');
                     }

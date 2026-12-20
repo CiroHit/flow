@@ -70,6 +70,7 @@ pub struct ContextOptions {
     pub project_name: String,
     pub step_thinking: String,
     pub bump: Option<BumpRequest>,
+    pub usage_totals: Option<std::sync::Arc<std::sync::Mutex<crate::runners::usage::TokenUsage>>>,
 }
 
 impl Default for ContextOptions {
@@ -88,6 +89,7 @@ impl Default for ContextOptions {
             project_name: "project".to_string(),
             step_thinking: "minimal".to_string(),
             bump: None,
+            usage_totals: None,
         }
     }
 }
@@ -281,7 +283,7 @@ where
 
     let (staged_dir, disable_defaults) = stage_skills_for_query(ctx_opts, goal)?;
     let skills_path = staged_dir.as_ref().map(|d| d.path().to_path_buf());
-    invoke_phase(
+    let stats = invoke_phase(
         plan_runner,
         PhaseKind::Plan,
         prompt.clone(),
@@ -291,6 +293,16 @@ where
         &ctx_opts.step_thinking,
     )
     .await?;
+    if let Some(totals) = &ctx_opts.usage_totals {
+        if let Ok(mut u) = totals.lock() {
+            u.add_assign_counts(
+                stats.prompt_tokens,
+                stats.cached_tokens,
+                stats.completion_tokens,
+                stats.reasoning_tokens,
+            );
+        }
+    }
     if !plan_path.is_file() {
         eprintln!(
             "{}",
@@ -541,6 +553,16 @@ async fn run_loop_and_handoff(
         total_cached_tokens += stats.cached_tokens;
         total_completion_tokens += stats.completion_tokens;
         total_reasoning_tokens += stats.reasoning_tokens;
+        if let Some(totals) = &ctx_opts.usage_totals {
+            if let Ok(mut u) = totals.lock() {
+                u.add_assign_counts(
+                    stats.prompt_tokens,
+                    stats.cached_tokens,
+                    stats.completion_tokens,
+                    stats.reasoning_tokens,
+                );
+            }
+        }
         println!(
             "{}",
             color::dim(&format!(
