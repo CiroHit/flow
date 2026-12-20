@@ -462,8 +462,14 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                         .ok_or_else(|| FlowError::Config("no runs recorded in store".into()))?,
                 };
                 let phases = store.list_phases(&run.id)?;
-                let manifest =
-                    BenchmarkManifest::from_run(&run, &phases, &resolved, profile.as_deref());
+                let params = store.get_run_params(&run.id)?;
+                let manifest = BenchmarkManifest::from_run(
+                    &run,
+                    &phases,
+                    params.as_ref(),
+                    &resolved,
+                    profile.as_deref(),
+                );
                 if let Some(path) = out {
                     manifest.write_to_file(&path)?;
                     println!("Wrote benchmark manifest: {}", path.display());
