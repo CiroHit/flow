@@ -338,4 +338,56 @@ mod tests {
         assert_eq!(decoded.totals.total_tokens, 5_336);
         assert_eq!(decoded, m);
     }
+
+    #[test]
+    fn from_run_computes_uncached_tokens_and_preserves_repairs() {
+        use crate::config::{Config, ProfileConfig, ProjectConfig};
+        use crate::store::{PhaseRecord, RunRecord};
+
+        let run = RunRecord {
+            id: "run-1".to_string(),
+            project: "pi-flow".to_string(),
+            repo_path: ".".to_string(),
+            goal: None,
+            mode: "benchmark".to_string(),
+            status: "pass".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:01:00Z".to_string(),
+        };
+        let phases = vec![PhaseRecord {
+            id: 1,
+            run_id: run.id.clone(),
+            name: "step".to_string(),
+            runner: "native".to_string(),
+            status: "pass".to_string(),
+            started_at: "2026-01-01T00:00:01Z".to_string(),
+            finished_at: Some("2026-01-01T00:00:02Z".to_string()),
+            exit_code: Some(0),
+            prompt_tokens: 1000,
+            cached_tokens: 250,
+            completion_tokens: 100,
+            reasoning_tokens: 10,
+            repair_iterations: 3,
+        }];
+        let cfg = ResolvedConfig {
+            global: Config::default(),
+            project: ProjectConfig::default(),
+            active_workflow_name: None,
+            active_workflow: None,
+            active_profile_name: "local-fast".to_string(),
+            active_profile: ProfileConfig::default(),
+            project_name: "pi-flow".to_string(),
+        };
+
+        let manifest = BenchmarkManifest::from_run(&run, &phases, None, &cfg, None);
+
+        assert_eq!(manifest.phases.len(), 1);
+        assert_eq!(manifest.phases[0].uncached_prompt_tokens, 750);
+        assert_eq!(manifest.phases[0].repair_iterations, 3);
+        assert_eq!(manifest.totals.uncached_prompt_tokens, 750);
+        assert_eq!(
+            manifest.evaluation.as_ref().unwrap().repair_iterations,
+            Some(3)
+        );
+    }
 }
