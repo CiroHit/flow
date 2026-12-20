@@ -11,6 +11,27 @@ const EMBEDDED_ANALYZE: &str = include_str!("../prompts/analyze.md");
 const EMBEDDED_CRAFT_QUESTIONS: &str = include_str!("../prompts/craft_questions.md");
 const EMBEDDED_CRAFT_SYNTHESIZE: &str = include_str!("../prompts/craft_synthesize.md");
 
+/// Assemble a prompt from static and variable sections, preserving a deterministic
+/// static prefix so KV/prompt caching is maximized.
+///
+/// Ordering contract (strict):
+/// 1. `static_parts` come FIRST, in the given order (e.g. system prompt, tool
+///    schemas, static repo context such as AGENTS.md/PLAN.md excerpts).
+/// 2. `variable_parts` come LAST (e.g. the task line, verification errors,
+///    historical context) because their content changes between runs.
+///
+/// Anything stable across runs must live in `static_parts`; anything run-specific
+/// must live in `variable_parts`. Sections are joined with a blank line and the
+/// result is trimmed.
+pub fn assemble_prompt(static_parts: &[&str], variable_parts: &[String]) -> String {
+    let mut sections: Vec<String> = Vec::with_capacity(static_parts.len() + variable_parts.len());
+    sections.extend(static_parts.iter().map(|s| (*s).to_string()));
+    sections.extend(variable_parts.iter().cloned());
+    let mut out = sections.join("\n\n");
+    out.shrink_to_fit();
+    out.trim().to_string()
+}
+
 /// Load a prompt template by phase name, checking an optional override directory first.
 pub fn load_prompt_from(name: &str, override_dir: Option<&Path>) -> Result<String, FlowError> {
     if let Some(dir) = override_dir {
@@ -72,6 +93,21 @@ mod tests {
         fs::write(dir.path().join("plan.md"), "CUSTOM PLAN $@").expect("write");
         let content = load_prompt_from("plan", Some(dir.path())).expect("override should load");
         assert_eq!(content, "CUSTOM PLAN $@");
+    }
+
+    #[test]
+    fn assemble_prompt_keeps_static_prefix_before_variable_sections() {
+        let static_parts = ["system prompt", "tool schemas", "static repo context"];
+        let variable_parts = vec!["task: do X".to_string(), "error: verify failed".to_string()];
+        let assembled = assemble_prompt(&static_parts, &variable_parts);
+        let static_prefix: String = static_parts.join("\n\n");
+        assert!(
+            assembled.starts_with(&static_prefix),
+            "static prefix must come first: {assembled}"
+        );
+        assert!(assembled.ends_with("error: verify failed"));
+        // Deterministic: identical inputs produce identical output.
+        assert_eq!(assembled, assemble_prompt(&static_parts, &variable_parts));
     }
 
     #[test]

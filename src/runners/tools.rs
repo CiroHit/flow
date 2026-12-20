@@ -7,6 +7,13 @@ use serde_json::{json, Value};
 use crate::error::FlowError;
 use crate::policy::harriet::HarrietPolicyGate;
 
+/// Return the native tool schemas in a deterministic, stable order.
+///
+/// Tool schemas are part of the deterministic static prefix of a prompt
+/// assembly (see `prompts::assemble_prompt`): they never change between runs,
+/// so keeping them byte-identical and at a fixed position in the request
+/// maximizes KV/prompt cache hits. Do not reorder or make these definitions
+/// dynamic (e.g. timestamped or state-dependent) without breaking caching.
 pub fn tool_definitions_json() -> Value {
     json!([
         {
