@@ -42,6 +42,22 @@ pub struct ArtifactRecord {
     pub sha256: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PhaseRecord {
+    pub id: i64,
+    pub run_id: String,
+    pub name: String,
+    pub runner: String,
+    pub status: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub exit_code: Option<i32>,
+    pub prompt_tokens: i64,
+    pub cached_tokens: i64,
+    pub completion_tokens: i64,
+    pub reasoning_tokens: i64,
+}
+
 #[derive(Clone)]
 pub struct RunStore {
     conn: Arc<Mutex<Connection>>,
@@ -294,6 +310,40 @@ impl RunStore {
                     kind: row.get(2)?,
                     url_or_path: row.get(3)?,
                     sha256: row.get(4)?,
+                })
+            })
+            .map_err(map_sql)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(map_sql)?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_phases(&self, run_id: &str) -> Result<Vec<PhaseRecord>, FlowError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, run_id, name, runner, status, started_at, finished_at, exit_code,
+                        prompt_tokens, cached_tokens, completion_tokens, reasoning_tokens
+                 FROM phases WHERE run_id = ?1 ORDER BY id ASC",
+            )
+            .map_err(map_sql)?;
+        let rows = stmt
+            .query_map(params![run_id], |row| {
+                Ok(PhaseRecord {
+                    id: row.get(0)?,
+                    run_id: row.get(1)?,
+                    name: row.get(2)?,
+                    runner: row.get(3)?,
+                    status: row.get(4)?,
+                    started_at: row.get(5)?,
+                    finished_at: row.get(6)?,
+                    exit_code: row.get(7)?,
+                    prompt_tokens: row.get(8)?,
+                    cached_tokens: row.get(9)?,
+                    completion_tokens: row.get(10)?,
+                    reasoning_tokens: row.get(11)?,
                 })
             })
             .map_err(map_sql)?;

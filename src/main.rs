@@ -2,6 +2,7 @@ use std::env;
 
 use clap::{Parser, Subcommand};
 
+use pi_flow::benchmark::BenchmarkManifest;
 use pi_flow::config::{
     default_global_config_path, expand_tilde, init_project_config, load_resolved_config,
     setup_global_config, upgrade_global_config, ResolvedConfig,
@@ -175,6 +176,29 @@ pub enum Commands {
         /// Keep PLAN.md and PROGRESS.md after archiving
         #[arg(long)]
         keep: bool,
+    },
+    /// Export benchmark manifest JSON or print the canonical schema example
+    Benchmark {
+        #[command(subcommand)]
+        action: BenchmarkAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BenchmarkAction {
+    /// Print the canonical example manifest JSON (flow.benchmark.manifest/v1)
+    Schema,
+    /// Export a JSON manifest for a recorded run (defaults to latest run)
+    Manifest {
+        /// Specific run ID to export (defaults to most recent run)
+        #[arg(long)]
+        run_id: Option<String>,
+        /// Optional profile name to record in the manifest
+        #[arg(long)]
+        profile: Option<String>,
+        /// Write JSON manifest to a file instead of stdout
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
     },
 }
 
@@ -414,6 +438,41 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             }
             Ok(())
         }
+        Some(Commands::Benchmark { action }) => match action {
+            BenchmarkAction::Schema => {
+                println!("{}", BenchmarkManifest::example().to_json_pretty()?);
+                Ok(())
+            }
+            BenchmarkAction::Manifest {
+                run_id,
+                profile,
+                out,
+            } => {
+                let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
+                let db_path = expand_tilde(&resolved.global.state.db_path);
+                let store = RunStore::open(&db_path)?;
+                let run = match run_id {
+                    Some(id) => store
+                        .get_run(&id)?
+                        .ok_or_else(|| FlowError::Config(format!("run not found: {id}")))?,
+                    None => store
+                        .list_runs(1)?
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| FlowError::Config("no runs recorded in store".into()))?,
+                };
+                let phases = store.list_phases(&run.id)?;
+                let manifest =
+                    BenchmarkManifest::from_run(&run, &phases, &resolved, profile.as_deref());
+                if let Some(path) = out {
+                    manifest.write_to_file(&path)?;
+                    println!("Wrote benchmark manifest: {}", path.display());
+                } else {
+                    println!("{}", manifest.to_json_pretty()?);
+                }
+                Ok(())
+            }
+        },
         Some(Commands::Analyze {
             query,
             picot,

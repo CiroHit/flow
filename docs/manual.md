@@ -177,3 +177,5 @@ Tip: keep per-step `Verify:` commands fast and targeted (`npx vitest run <file> 
 | `flow archive [--keep]` | Archive `PLAN.md` + `PROGRESS.md` into `docs/specs/YYYY-MM-DD-<slug>.md` |
 | `flow analyze "<query>" [--picot] [--out file.md] [--profile name]` | Read-only analysis (`read,grep,find,ls`) + ready-to-run `flow` commands |
 | `flow history` | Show recent runs stored in SQLite (`~/.local/state/flow/runs.db`) |
+| `flow benchmark schema` | Print the canonical `flow.benchmark.manifest/v1` JSON example |
+| `flow benchmark manifest [--run-id ID] [--profile name] [--out file.json]` | Export a JSON benchmark manifest for a recorded run (defaults to latest run) |

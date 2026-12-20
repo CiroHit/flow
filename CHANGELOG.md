@@ -4,6 +4,10 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.16.0] (2026-12-20)
+
+* feat(benchmark): add `flow.benchmark.manifest/v1` schema, `RunStore::list_phases`, and `flow benchmark schema|manifest` subcommands
+
 ## [0.15.3] (2026-12-20)
 
 * 595d761 feat(runners,store): add UsageAdapter pattern for pi-dev/CLI/OpenAI and persist phase tokens
