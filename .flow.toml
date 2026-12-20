@@ -1,0 +1,42 @@
+project = "flow"
+workflow = "hybrid"
+profile = "local-fast"
+pinned_skills = []
+
+[verify]
+gate = "make check"
+
+[git]
+remote = "origin"
+branch = "main"
+auto_branch = true
+branch_prefix = "flow/"
+auto_commit_step = true
+step_no_verify = true
+merge_strategy = "no-ff"
+
+[deploy]
+cmd = "make install"
+
+[complete]
+steps = [
+    "verify",
+    "archive",
+    "commit",
+    "merge",
+    "push",
+    "deploy",
+]
+
+[context]
+file = "CONTEXT.md"
+adr_dir = "docs/adr"
+max_lines = 100
+max_tokens = 2000
+max_rule_tokens = 400
+
+[context.rules]
+"src/**" = "Keep code minimal, run cargo fmt and clippy clean (-D warnings). All documentation and ADRs in English."
+"src/context/**" = "Keep context loading stack-agnostic, deterministic, and bounded by hard budgets."
+"src/runners/**" = "Use the UsageAdapter trait for token usage parsing; emit RunEvent::TurnStart and RunEvent::Usage."
+"tests/**" = "Isolate tests in TempDir; never mutate ~/.config/flow or ~/.local/state/flow/runs.db."

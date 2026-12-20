@@ -39,6 +39,20 @@ echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","del
     format!("{}:{orig_path}", bin_dir.display())
 }
 
+/// Returns a `Command` for the flow binary with `HOME`, `XDG_STATE_HOME`, and
+/// `XDG_CONFIG_HOME` pointed at a per-test temp dir, so no test ever touches
+/// the real `~/.local/state/flow/runs.db` or `~/.config/flow`.
+fn isolated_cmd(dir: &std::path::Path) -> Command {
+    let home = dir.join("home");
+    fs::create_dir_all(home.join(".local").join("state")).expect("mkdir home");
+    fs::create_dir_all(home.join(".config")).expect("mkdir config");
+    let mut cmd = Command::new(bin_path());
+    cmd.env("HOME", &home)
+        .env("XDG_STATE_HOME", home.join(".local").join("state"))
+        .env("XDG_CONFIG_HOME", home.join(".config"));
+    cmd
+}
+
 #[test]
 fn cli_e2e_v1_parity() {
     let dir = tempdir().expect("tempdir");
@@ -63,14 +77,14 @@ max_steps = 10
     let path_env = setup_mock_pi(dir.path());
 
     // 1. --help
-    let help = Command::new(bin_path())
+    let help = isolated_cmd(dir.path())
         .arg("--help")
         .output()
         .expect("help");
     assert!(help.status.success());
 
     // 2. init + config
-    let init = Command::new(bin_path())
+    let init = isolated_cmd(dir.path())
         .arg("init")
         .current_dir(&repo)
         .output()
@@ -78,7 +92,7 @@ max_steps = 10
     assert!(init.status.success(), "init failed: {:?}", init);
     assert!(repo.join(".flow.toml").is_file());
 
-    let cfg = Command::new(bin_path())
+    let cfg = isolated_cmd(dir.path())
         .args(["config", "show"])
         .current_dir(&repo)
         .output()
@@ -86,7 +100,7 @@ max_steps = 10
     assert!(cfg.status.success());
 
     // 3. plan-only
-    let plan = Command::new(bin_path())
+    let plan = isolated_cmd(dir.path())
         .args(["Build X", "--plan-only"])
         .env("PATH", &path_env)
         .env("PI_FLOW_CONFIG", &global_cfg)
@@ -102,7 +116,7 @@ max_steps = 10
 
     // 4. dry-run (both `loop` and `LOOP`)
     for kw in ["loop", "LOOP"] {
-        let dry = Command::new(bin_path())
+        let dry = isolated_cmd(dir.path())
             .args([kw, "--dry-run"])
             .env("PATH", &path_env)
             .current_dir(&repo)
@@ -114,7 +128,7 @@ max_steps = 10
     }
 
     // 5. loop to completion
-    let loop_out = Command::new(bin_path())
+    let loop_out = isolated_cmd(dir.path())
         .args(["loop"])
         .env("PATH", &path_env)
         .env("PI_FLOW_CONFIG", &global_cfg)
@@ -130,7 +144,7 @@ max_steps = 10
     assert!(!plan_after.contains("- [ ] "));
 
     // 6. complete
-    let comp = Command::new(bin_path())
+    let comp = isolated_cmd(dir.path())
         .args(["complete"])
         .env("PATH", &path_env)
         .env("PI_FLOW_CONFIG", &global_cfg)
