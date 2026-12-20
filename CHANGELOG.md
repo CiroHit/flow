@@ -2,6 +2,10 @@
 
 All notable changes to `pi-flow` are documented in this file using [Semantic Versioning](https://semver.org/).
 
+## [0.16.1] - 2026-12-20
+
+- Release v0.16.1
+
 ## [Unreleased]
 
 ## [0.16.0] (2026-12-20)
