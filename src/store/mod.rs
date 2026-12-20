@@ -523,6 +523,19 @@ impl RunStore {
         Ok(())
     }
 
+    /// Increment `repair_iterations` for the currently running phase of `run_id`
+    /// (used when a verify→fix retry is triggered during the step loop).
+    pub fn increment_running_phase_repair(&self, run_id: &str) -> Result<(), FlowError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE phases SET repair_iterations = repair_iterations + 1
+             WHERE run_id = ?1 AND status = 'running'",
+            params![run_id],
+        )
+        .map_err(map_sql)?;
+        Ok(())
+    }
+
     pub fn mark_running_interrupted(&self) -> Result<usize, FlowError> {
         let now = Utc::now().to_rfc3339();
         let conn = self.lock_conn()?;

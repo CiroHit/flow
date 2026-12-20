@@ -878,6 +878,8 @@ async fn execute_workflow_with_bump(
         pi_flow::runners::usage::TokenUsage::default(),
     ));
     ctx_opts.usage_totals = Some(std::sync::Arc::clone(&usage_totals));
+    ctx_opts.run_id = run_id.clone();
+    ctx_opts.db_path = Some(db_path.clone());
 
     let res = run_workflow_with_router(opts, ctx_opts, &router, move |dir| {
         let url = picot_url.clone();
@@ -990,6 +992,8 @@ fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
         usage_totals: None,
         time_budget_sec: None,
         token_budget: None,
+        run_id: None,
+        db_path: None,
     }
 }
 
