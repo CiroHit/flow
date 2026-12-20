@@ -1021,8 +1021,9 @@ fn apply_workflow_override(
             })?;
         resolved.active_profile_name = wf.step.clone();
         resolved.active_profile = step_prof;
-        resolved.active_workflow_name = Some(wf_name);
+        resolved.active_workflow_name = Some(wf_name.clone());
         resolved.active_workflow = Some(wf);
+        resolved.project.workflow = Some(wf_name);
     }
     Ok(())
 }
