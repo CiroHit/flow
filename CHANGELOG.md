@@ -2,6 +2,10 @@
 
 All notable changes to `pi-flow` are documented in this file using [Semantic Versioning](https://semver.org/).
 
+## [0.17.1] - 2026-12-20
+
+* fix(cli): sync `resolved.project.workflow` in `apply_workflow_override` so startup header reflects `--workflow` overrides
+
 ## [0.17.0] - 2026-12-20
 
 * feat(benchmark,store): persist generation/budget parameters and `repair_iterations` in `RunStore` and surface them in `BenchmarkManifest::from_run`
