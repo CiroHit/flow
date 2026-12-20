@@ -78,6 +78,50 @@ fn context_layer_loads_index_matches_rules_and_checks_budgets() {
 }
 
 #[test]
+fn custom_adr_template_renders_placeholders() {
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path();
+
+    let cfg = ContextConfig {
+        adr_template: Some("templates/adr.md".to_string()),
+        ..Default::default()
+    };
+    std::fs::create_dir_all(repo.join("templates")).unwrap();
+    std::fs::write(
+        repo.join("templates/adr.md"),
+        "# ADR {{NUMBER}}: {{TITLE}}\n\nDate: {{DATE}}\n",
+    )
+    .unwrap();
+
+    let adr_path = create_adr_file(repo, &cfg, "Custom Template").unwrap();
+    assert!(adr_path.ends_with("docs/adr/001-custom-template.md"));
+    let body = std::fs::read_to_string(&adr_path).unwrap();
+    assert!(body.contains("# ADR 001: Custom Template"));
+
+    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+    assert!(body.contains(&format!("Date: {date}")));
+    assert!(!body.contains("{{"));
+}
+
+#[test]
+fn create_adr_file_errors_when_template_missing() {
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path();
+
+    let cfg = ContextConfig {
+        adr_template: Some("templates/missing.md".to_string()),
+        ..Default::default()
+    };
+
+    let err = create_adr_file(repo, &cfg, "No Template").unwrap_err();
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("templates/missing.md"),
+        "expected missing template path in error, got: {msg}"
+    );
+}
+
+#[test]
 fn context_check_fails_when_line_budget_exceeded() {
     let dir = TempDir::new().unwrap();
     let repo = dir.path();

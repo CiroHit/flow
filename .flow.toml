@@ -22,7 +22,6 @@ cmd = "make install"
 steps = [
     "verify",
     "archive",
-    "bump",
     "commit",
     "merge",
     "push",
