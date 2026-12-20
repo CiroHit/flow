@@ -82,8 +82,10 @@ fn custom_adr_template_renders_placeholders() {
     let dir = TempDir::new().unwrap();
     let repo = dir.path();
 
-    let mut cfg = ContextConfig::default();
-    cfg.adr_template = Some("templates/adr.md".to_string());
+    let cfg = ContextConfig {
+        adr_template: Some("templates/adr.md".to_string()),
+        ..Default::default()
+    };
     std::fs::create_dir_all(repo.join("templates")).unwrap();
     std::fs::write(
         repo.join("templates/adr.md"),
@@ -106,8 +108,10 @@ fn create_adr_file_errors_when_template_missing() {
     let dir = TempDir::new().unwrap();
     let repo = dir.path();
 
-    let mut cfg = ContextConfig::default();
-    cfg.adr_template = Some("templates/missing.md".to_string());
+    let cfg = ContextConfig {
+        adr_template: Some("templates/missing.md".to_string()),
+        ..Default::default()
+    };
 
     let err = create_adr_file(repo, &cfg, "No Template").unwrap_err();
     let msg = format!("{err}");
