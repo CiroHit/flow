@@ -21,6 +21,11 @@ impl TokenUsage {
     pub fn is_empty(&self) -> bool {
         self.prompt_tokens == 0 && self.completion_tokens == 0
     }
+
+    /// Total tokens billed against `--token-budget` (prompt + completion).
+    pub fn total_tokens(&self) -> u64 {
+        self.prompt_tokens.saturating_add(self.completion_tokens)
+    }
 }
 
 /// Adapter trait for extracting token usage from coding-agent / LLM runner outputs.

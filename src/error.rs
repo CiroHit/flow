@@ -25,6 +25,9 @@ pub enum FlowError {
     #[error("workflow stalled: task count did not decrease")]
     Stalled,
 
+    #[error("budget exceeded: {0}")]
+    BudgetExceeded(String),
+
     #[error("integration error ({0}): {1}")]
     Integration(&'static str, String),
 
@@ -39,6 +42,7 @@ impl FlowError {
             FlowError::Runner(_)
             | FlowError::PolicyDenied(_)
             | FlowError::Stalled
+            | FlowError::BudgetExceeded(_)
             | FlowError::Integration(_, _)
             | FlowError::Io(_) => ExitCode::RuntimeOrPolicy,
         }

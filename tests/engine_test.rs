@@ -84,6 +84,8 @@ async fn full_cycle_completes_all_steps_and_skips_llm_handoff() {
         max_steps: 10,
         repo_dir: dir.path().to_path_buf(),
         timeout_sec: 10,
+        time_budget_sec: None,
+        token_budget: None,
     };
 
     let outcome = run_workflow(opts, &runner, |_| Box::pin(async { Ok(()) }))
@@ -127,6 +129,8 @@ async fn stall_guard_triggers_handoff_and_returns_stalled() {
         max_steps: 10,
         repo_dir: dir.path().to_path_buf(),
         timeout_sec: 10,
+        time_budget_sec: None,
+        token_budget: None,
     };
 
     let err = run_workflow(opts, &runner, |_| Box::pin(async { Ok(()) }))
@@ -158,6 +162,8 @@ async fn max_steps_pauses_cleanly_with_remaining_tasks_and_handoff() {
         max_steps: 2,
         repo_dir: dir.path().to_path_buf(),
         timeout_sec: 10,
+        time_budget_sec: None,
+        token_budget: None,
     };
 
     let outcome = run_workflow(opts, &runner, |_| Box::pin(async { Ok(()) }))
@@ -191,6 +197,8 @@ async fn plan_only_and_dry_run_never_invoke_step() {
         max_steps: 10,
         repo_dir: dir.path().to_path_buf(),
         timeout_sec: 10,
+        time_budget_sec: None,
+        token_budget: None,
     };
     let res1 = run_workflow(plan_only_opts, &runner, |_| Box::pin(async { Ok(()) }))
         .await
@@ -208,6 +216,8 @@ async fn plan_only_and_dry_run_never_invoke_step() {
         max_steps: 10,
         repo_dir: dir.path().to_path_buf(),
         timeout_sec: 10,
+        time_budget_sec: None,
+        token_budget: None,
     };
     let res2 = run_workflow(dry_opts, &runner, |_| Box::pin(async { Ok(()) }))
         .await

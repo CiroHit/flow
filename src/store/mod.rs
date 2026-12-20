@@ -23,6 +23,18 @@ pub struct RunRecord {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct RunParams {
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub max_tokens: Option<i64>,
+    pub thinking_token_budget: Option<i64>,
+    pub stream: Option<bool>,
+    pub max_turns: Option<i64>,
+    pub time_budget_seconds: Option<i64>,
+    pub token_budget_seconds: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EventRecord {
     pub id: i64,
@@ -56,6 +68,7 @@ pub struct PhaseRecord {
     pub cached_tokens: i64,
     pub completion_tokens: i64,
     pub reasoning_tokens: i64,
+    pub repair_iterations: i64,
 }
 
 #[derive(Clone)]
@@ -79,11 +92,24 @@ impl RunStore {
             "cached_tokens",
             "completion_tokens",
             "reasoning_tokens",
+            "repair_iterations",
         ] {
             let _ = conn.execute(
                 &format!("ALTER TABLE phases ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0"),
                 [],
             );
+        }
+        for col in [
+            "temperature REAL",
+            "top_p REAL",
+            "max_tokens INTEGER",
+            "thinking_token_budget INTEGER",
+            "stream INTEGER",
+            "max_turns INTEGER",
+            "time_budget_seconds INTEGER",
+            "token_budget_seconds INTEGER",
+        ] {
+            let _ = conn.execute(&format!("ALTER TABLE runs ADD COLUMN {col}"), []);
         }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -325,7 +351,8 @@ impl RunStore {
         let mut stmt = conn
             .prepare(
                 "SELECT id, run_id, name, runner, status, started_at, finished_at, exit_code,
-                        prompt_tokens, cached_tokens, completion_tokens, reasoning_tokens
+                        prompt_tokens, cached_tokens, completion_tokens, reasoning_tokens,
+                        repair_iterations
                  FROM phases WHERE run_id = ?1 ORDER BY id ASC",
             )
             .map_err(map_sql)?;
@@ -344,6 +371,7 @@ impl RunStore {
                     cached_tokens: row.get(9)?,
                     completion_tokens: row.get(10)?,
                     reasoning_tokens: row.get(11)?,
+                    repair_iterations: row.get(12)?,
                 })
             })
             .map_err(map_sql)?;
@@ -422,6 +450,87 @@ impl RunStore {
                 reasoning_tokens as i64,
                 phase_id
             ],
+        )
+        .map_err(map_sql)?;
+        Ok(())
+    }
+
+    pub fn set_run_params(&self, run_id: &str, params: &RunParams) -> Result<(), FlowError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE runs
+             SET temperature = ?2,
+                 top_p = ?3,
+                 max_tokens = ?4,
+                 thinking_token_budget = ?5,
+                 stream = ?6,
+                 max_turns = ?7,
+                 time_budget_seconds = ?8,
+                 token_budget_seconds = ?9
+             WHERE id = ?1",
+            params![
+                run_id,
+                params.temperature,
+                params.top_p,
+                params.max_tokens,
+                params.thinking_token_budget,
+                params.stream.map(i64::from),
+                params.max_turns,
+                params.time_budget_seconds,
+                params.token_budget_seconds,
+            ],
+        )
+        .map_err(map_sql)?;
+        Ok(())
+    }
+
+    pub fn get_run_params(&self, run_id: &str) -> Result<Option<RunParams>, FlowError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT temperature, top_p, max_tokens, thinking_token_budget, stream,
+                        max_turns, time_budget_seconds, token_budget_seconds
+                 FROM runs WHERE id = ?1",
+            )
+            .map_err(map_sql)?;
+        let mut rows = stmt.query(params![run_id]).map_err(map_sql)?;
+        if let Some(row) = rows.next().map_err(map_sql)? {
+            Ok(Some(RunParams {
+                temperature: row.get(0).map_err(map_sql)?,
+                top_p: row.get(1).map_err(map_sql)?,
+                max_tokens: row.get(2).map_err(map_sql)?,
+                thinking_token_budget: row.get(3).map_err(map_sql)?,
+                stream: row
+                    .get::<_, Option<i64>>(4)
+                    .map_err(map_sql)?
+                    .map(|v| v != 0),
+                max_turns: row.get(5).map_err(map_sql)?,
+                time_budget_seconds: row.get(6).map_err(map_sql)?,
+                token_budget_seconds: row.get(7).map_err(map_sql)?,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn increment_repair_iterations(&self, phase_id: i64) -> Result<(), FlowError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE phases SET repair_iterations = repair_iterations + 1 WHERE id = ?1",
+            params![phase_id],
+        )
+        .map_err(map_sql)?;
+        Ok(())
+    }
+
+    /// Increment `repair_iterations` for the currently running phase of `run_id`
+    /// (used when a verify→fix retry is triggered during the step loop).
+    pub fn increment_running_phase_repair(&self, run_id: &str) -> Result<(), FlowError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE phases SET repair_iterations = repair_iterations + 1
+             WHERE run_id = ?1 AND status = 'running'",
+            params![run_id],
         )
         .map_err(map_sql)?;
         Ok(())

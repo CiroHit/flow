@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::ResolvedConfig;
 use crate::error::FlowError;
-use crate::store::{PhaseRecord, RunRecord};
+use crate::store::{PhaseRecord, RunParams, RunRecord};
 
-pub const MANIFEST_SCHEMA_VERSION: &str = "flow.benchmark.manifest/v1";
+pub const MANIFEST_SCHEMA_VERSION: &str = "flow.benchmark.manifest/v2";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BenchmarkManifest {
@@ -81,6 +81,7 @@ pub struct PhaseTelemetry {
     pub uncached_prompt_tokens: u64,
     pub completion_tokens: u64,
     pub reasoning_tokens: u64,
+    pub repair_iterations: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -106,11 +107,13 @@ impl BenchmarkManifest {
     pub fn from_run(
         run: &RunRecord,
         phases: &[PhaseRecord],
+        params: Option<&RunParams>,
         cfg: &ResolvedConfig,
         profile_name: Option<&str>,
     ) -> Self {
         let mut telemetry = Vec::with_capacity(phases.len());
         let mut totals = TokenTotals::default();
+        let mut repair_total: u64 = 0;
 
         for p in phases {
             let prompt = p.prompt_tokens.max(0) as u64;
@@ -118,6 +121,8 @@ impl BenchmarkManifest {
             let uncached = prompt.saturating_sub(cached);
             let completion = p.completion_tokens.max(0) as u64;
             let reasoning = p.reasoning_tokens.max(0) as u64;
+            let repairs = p.repair_iterations.max(0) as u64;
+            repair_total += repairs;
 
             totals.prompt_tokens += prompt;
             totals.cached_tokens += cached;
@@ -137,6 +142,7 @@ impl BenchmarkManifest {
                 uncached_prompt_tokens: uncached,
                 completion_tokens: completion,
                 reasoning_tokens: reasoning,
+                repair_iterations: repairs,
             });
         }
         totals.total_tokens = totals.prompt_tokens + totals.completion_tokens;
@@ -170,7 +176,10 @@ impl BenchmarkManifest {
                 runner: Some(step_runner.to_string()),
                 provider: step_runner.split_once(':').map(|(_, p)| p.to_string()),
                 model: cfg.active_profile.model.clone(),
-                max_turns: Some(20),
+                max_turns: params
+                    .and_then(|p| p.max_turns)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .or(Some(20)),
                 max_steps: Some(cfg.active_profile.max_steps as u32),
                 auto_branch: cfg.project.git.auto_branch,
                 auto_commit_step: cfg.project.git.auto_commit_step,
@@ -179,24 +188,38 @@ impl BenchmarkManifest {
                 skills: Vec::new(),
             },
             generation: GenerationParams {
-                temperature: None,
-                top_p: None,
-                max_tokens: None,
+                temperature: params.and_then(|p| p.temperature),
+                top_p: params.and_then(|p| p.top_p),
+                max_tokens: params
+                    .and_then(|p| p.max_tokens)
+                    .and_then(|v| u32::try_from(v).ok()),
                 reasoning_effort: Some(cfg.active_profile.step_thinking.clone()),
-                thinking_token_budget: None,
-                stream: None,
+                thinking_token_budget: params
+                    .and_then(|p| p.thinking_token_budget)
+                    .and_then(|v| u32::try_from(v).ok()),
+                stream: params.and_then(|p| p.stream),
             },
             tools: ToolsSpec {
                 exposed: default_tools.clone(),
                 allowed: default_tools,
             },
             budgets: BudgetLimits {
-                time_budget_seconds: None,
-                token_budget: cfg.active_profile.max_prompt_tokens.map(|v| v as u64),
+                time_budget_seconds: params
+                    .and_then(|p| p.time_budget_seconds)
+                    .and_then(|v| u64::try_from(v).ok()),
+                token_budget: params
+                    .and_then(|p| p.max_tokens)
+                    .and_then(|v| u64::try_from(v).ok())
+                    .or_else(|| cfg.active_profile.max_prompt_tokens.map(|v| v as u64)),
             },
             phases: telemetry,
             totals,
-            evaluation: None,
+            evaluation: Some(EvaluationOutcome {
+                checks_passed: None,
+                checks_total: None,
+                repair_iterations: u32::try_from(repair_total).ok(),
+                final_status: Some(run.status.clone()),
+            }),
         }
     }
 
@@ -265,6 +288,7 @@ impl BenchmarkManifest {
                 uncached_prompt_tokens: 3_584,
                 completion_tokens: 1_240,
                 reasoning_tokens: 855,
+                repair_iterations: 1,
             }],
             totals: TokenTotals {
                 prompt_tokens: 4_096,

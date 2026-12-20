@@ -53,6 +53,8 @@ pub struct WorkflowOptions {
     pub max_steps: usize,
     pub repo_dir: PathBuf,
     pub timeout_sec: u64,
+    pub time_budget_sec: Option<u64>,
+    pub token_budget: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +73,13 @@ pub struct ContextOptions {
     pub step_thinking: String,
     pub bump: Option<BumpRequest>,
     pub usage_totals: Option<std::sync::Arc<std::sync::Mutex<crate::runners::usage::TokenUsage>>>,
+    pub time_budget_sec: Option<u64>,
+    pub token_budget: Option<u64>,
+    /// Optional `run_id` used to record `repair_iterations` (verify→fix retries)
+    /// against the running phase in the RunStore.
+    pub run_id: Option<String>,
+    /// Path to the RunStore SQLite DB (used to record repair iterations).
+    pub db_path: Option<std::path::PathBuf>,
 }
 
 impl Default for ContextOptions {
@@ -90,6 +99,10 @@ impl Default for ContextOptions {
             step_thinking: "minimal".to_string(),
             bump: None,
             usage_totals: None,
+            time_budget_sec: None,
+            token_budget: None,
+            run_id: None,
+            db_path: None,
         }
     }
 }
@@ -429,6 +442,36 @@ async fn run_loop_and_handoff(
         ))
     );
     for i in 1..=opts.max_steps {
+        if let Some(budget_sec) = ctx_opts.time_budget_sec {
+            let elapsed = loop_started.elapsed().as_secs();
+            if elapsed > budget_sec {
+                eprintln!(
+                    "{}",
+                    color::warn(&format!(
+                        "Time budget exceeded: {elapsed}s elapsed > {budget_sec}s (--time-budget); stopping step loop."
+                    ))
+                );
+                return Err(FlowError::BudgetExceeded(format!(
+                    "time budget of {budget_sec}s exceeded ({elapsed}s elapsed)"
+                )));
+            }
+        }
+        if let Some(budget_tokens) = ctx_opts.token_budget {
+            if let Some(totals) = &ctx_opts.usage_totals {
+                let used = totals.lock().map(|u| u.total_tokens()).unwrap_or(0);
+                if used > budget_tokens {
+                    eprintln!(
+                        "{}",
+                        color::warn(&format!(
+                            "Token budget exceeded: {used} tokens accumulated > {budget_tokens} (--token-budget); stopping step loop."
+                        ))
+                    );
+                    return Err(FlowError::BudgetExceeded(format!(
+                        "token budget of {budget_tokens} exceeded ({used} tokens accumulated)"
+                    )));
+                }
+            }
+        }
         let doc = PlanDocument::from_file(plan_path)?;
         let before = doc.count_remaining();
         if before == 0 {
@@ -629,7 +672,13 @@ async fn run_loop_and_handoff(
                     }
                     if attempts_used < MAX_TASK_RETRIES {
                         let next_attempt = attempts_used + 1;
-                        retry_state = Some((task_label, next_attempt));
+                        retry_state = Some((task_label.clone(), next_attempt));
+                        if let (Some(run_id), Some(db_path)) = (&ctx_opts.run_id, &ctx_opts.db_path)
+                        {
+                            if let Ok(store) = crate::store::RunStore::open(db_path) {
+                                let _ = store.increment_running_phase_repair(run_id);
+                            }
+                        }
                         last_verify_failure = Some(if !err_output.is_empty() {
                             format!(
                                 "Previous attempt failed Verify `{verify_cmd}`:\n```\n{err_output}\n```\nFix the issue and make sure Verify passes."
