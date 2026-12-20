@@ -13,7 +13,13 @@ fn manifest_from_run_populates_store_data() {
     let store = RunStore::open(&db_path).expect("open store");
 
     let run = store
-        .create_run("my-app", dir.path().to_str().unwrap(), Some("Fix bug"), "full", "completed")
+        .create_run(
+            "my-app",
+            dir.path().to_str().unwrap(),
+            Some("Fix bug"),
+            "full",
+            "completed",
+        )
         .expect("create run");
 
     // Generation/budget parameters persisted for the run.
@@ -53,18 +59,19 @@ fn manifest_from_run_populates_store_data() {
         .record_phase_end(fix_id, "completed", 0)
         .expect("fix end");
 
-    let stored_run = store.get_run(&run.id).expect("get run").expect("run exists");
+    let stored_run = store
+        .get_run(&run.id)
+        .expect("get run")
+        .expect("run exists");
     let phases = store.list_phases(&run.id).expect("list phases");
-    let stored_params = store.get_run_params(&run.id).expect("params").expect("params exist");
+    let stored_params = store
+        .get_run_params(&run.id)
+        .expect("params")
+        .expect("params exist");
 
     let cfg = load_resolved_config(None, dir.path()).expect("load config");
-    let manifest = BenchmarkManifest::from_run(
-        &stored_run,
-        &phases,
-        Some(&stored_params),
-        &cfg,
-        None,
-    );
+    let manifest =
+        BenchmarkManifest::from_run(&stored_run, &phases, Some(&stored_params), &cfg, None);
 
     // Schema and identity fields.
     assert_eq!(manifest.schema_version, MANIFEST_SCHEMA_VERSION);
@@ -132,7 +139,13 @@ fn manifest_from_run_without_params_uses_defaults() {
     let store = RunStore::open(&db_path).expect("open store");
 
     let run = store
-        .create_run("plain-app", dir.path().to_str().unwrap(), None, "full", "running")
+        .create_run(
+            "plain-app",
+            dir.path().to_str().unwrap(),
+            None,
+            "full",
+            "running",
+        )
         .expect("create run");
     let phase_id = store
         .record_phase_start(&run.id, "verify", "pi-dev")
@@ -141,15 +154,17 @@ fn manifest_from_run_without_params_uses_defaults() {
         .record_phase_end(phase_id, "completed", 0)
         .expect("phase end");
 
-    let stored_run = store.get_run(&run.id).expect("get run").expect("run exists");
+    let stored_run = store
+        .get_run(&run.id)
+        .expect("get run")
+        .expect("run exists");
     let phases = store.list_phases(&run.id).expect("list phases");
     let params = store.get_run_params(&run.id).expect("params");
     // Row exists, but all fields unset (backward-compatible defaults).
     assert_eq!(params, Some(RunParams::default()));
 
     let cfg = load_resolved_config(None, dir.path()).expect("load config");
-    let manifest =
-        BenchmarkManifest::from_run(&stored_run, &phases, params.as_ref(), &cfg, None);
+    let manifest = BenchmarkManifest::from_run(&stored_run, &phases, params.as_ref(), &cfg, None);
 
     assert_eq!(manifest.generation.temperature, None);
     assert_eq!(manifest.generation.max_tokens, None);

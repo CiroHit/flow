@@ -104,7 +104,13 @@ fn store_phase_usage_accumulates() {
     let store = RunStore::open(&db_path).expect("open");
 
     let run = store
-        .create_run("usage-app", dir.path().to_str().unwrap(), None, "full", "running")
+        .create_run(
+            "usage-app",
+            dir.path().to_str().unwrap(),
+            None,
+            "full",
+            "running",
+        )
         .expect("create run");
     let phase_id = store
         .record_phase_start(&run.id, "fix", "pi-dev")
