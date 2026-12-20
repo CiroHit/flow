@@ -5,8 +5,10 @@
 ## Architecture
 - `src/config/` — TOML config resolution (`config.toml` + `.flow.toml`, `ContextConfig`, `ProfileConfig`, `WorkflowConfig`).
 - `src/context/` — `budget.rs` (dynamic sizing from `context_window`), `layer.rs` (`CONTEXT.md`, ADRs, glob rules, `check`), `packer.rs` (symbol-focused truncation, ranked file map), `skills.rs`.
-- `src/engine/` — Orchestrator (`plan`, `step loop`, `handoff`, `complete`, auto-repair on verify failure, `plan.rs` parser).
-- `src/runners/` — `pidev.rs`, `cli.rs`, `native.rs`, `usage.rs` (`UsageAdapter` trait for token usage parsing).
+- `src/engine/` — Orchestrator (`plan`, `step loop`, `handoff`, `complete`, auto-repair on verify failure, `plan.rs` parser, `router.rs` profile/workflow routing).
+- `src/runners/` — `pidev.rs`, `cli.rs`, `native.rs`, `tools.rs`, `usage.rs` (`UsageAdapter` trait for token usage parsing).
+- `src/integrations/` — git, cato, picot, memory, deploy, version adapters.
+- `src/policy/` — harriet integration; `src/benchmark.rs` benchmark manifest/CLI; `src/doctor.rs`, `src/prompts.rs`.
 - `src/store/` — SQLite run/phase/event store with token usage columns.
 - `src/ui/` — ANSI CLI output, compact mobile-friendly banners, `format_usage_line`.
 
@@ -20,3 +22,13 @@
 - Always pass `make check` (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`).
 - Write all documentation, ADRs, and commit messages in English.
 - Never let tests write to the user's real `~/.local/state/flow/runs.db`.
+
+## ADR Index (docs/adr/)
+- 001 Dogfood flow with context layer and Rust invariants.
+- 002 Rust single-binary CLI, no TUI.
+- 003 Deterministic PLAN → STEP LOOP → COMPLETE orchestrator, fail-closed verify gate.
+- 004 Multi-phase profile and workflow routing (local, hybrid, agy, native).
+- 005 Generic Context Layer (`CONTEXT.md`, ADR index, glob rules, hard budgets).
+- 006 Dynamic budget from `context_window`, symbol-focused truncation, ranked file map.
+- 007 `UsageAdapter` trait + SQLite per-phase token persistence.
+- 008 Benchmark manifest/CLI and test isolation invariants.
