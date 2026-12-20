@@ -4,7 +4,10 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [0.17.0] - 2026-12-20
 
-- Release v0.17.0
+* feat(benchmark,store): persist generation/budget parameters and `repair_iterations` in `RunStore` and surface them in `BenchmarkManifest::from_run`
+* feat(engine,cli): add `--time-budget <SECONDS>` and `--token-budget <TOKENS>` enforcement to `flow` and `flow loop`
+* feat(prompts): keep deterministic static prefix before variable task/error sections for KV/prompt caching
+* test(benchmark): add integration tests for `BenchmarkManifest::from_run` with a real SQLite `RunStore`
 
 ## [0.16.1] - 2026-12-20
 

@@ -171,8 +171,8 @@ Tip: keep per-step `Verify:` commands fast and targeted (`npx vitest run <file> 
 | `flow config upgrade` | Add missing defaults to global `config.toml` without clobbering custom entries |
 | `flow doctor` | Check dependencies, providers, and integrations |
 | `flow craft "<idea>" [--profile name]` | 1-shot read-only Q&A to refine a rough idea into a `flow` goal |
-| `flow "<goal>" [--workflow name \| --profile name]` | Branch `flow/*` → `PLAN` → `STEP LOOP` (auto-commit) |
-| `flow loop [N]` / `--resume` | Resume existing `PLAN.md` with crash-safe recovery |
+| `flow "<goal>" [--workflow name \| --profile name] [--time-budget S] [--token-budget T]` | Branch `flow/*` → `PLAN` → `STEP LOOP` (auto-commit) |
+| `flow loop [N] [--time-budget S] [--token-budget T]` / `--resume` | Resume existing `PLAN.md` with crash-safe recovery |
 | `flow complete` | Run `[complete].steps` (`verify`, `archive`, `commit`, `merge`, `push`, `deploy`, `health`) |
 | `flow archive [--keep]` | Archive `PLAN.md` + `PROGRESS.md` into `docs/specs/YYYY-MM-DD-<slug>.md` |
 | `flow analyze "<query>" [--picot] [--out file.md] [--profile name]` | Read-only analysis (`read,grep,find,ls`) + ready-to-run `flow` commands |
