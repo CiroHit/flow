@@ -4,6 +4,11 @@ All notable changes to `pi-flow` are documented in this file using [Semantic Ver
 
 ## [Unreleased]
 
+## [0.15.3] (2026-12-20)
+
+* 595d761 feat(runners,store): add UsageAdapter pattern for pi-dev/CLI/OpenAI and persist phase tokens
+
+
 ## [0.15.2] (2026-12-19)
 
 * ea96ede fix(store): record phase start/end for runs so flow history shows phase metrics
