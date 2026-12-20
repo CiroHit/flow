@@ -96,3 +96,32 @@ fn store_run_params_and_repair_iterations() {
     assert_eq!(phases.len(), 1);
     assert_eq!(phases[0].repair_iterations, 2);
 }
+
+#[test]
+fn store_phase_usage_accumulates() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("runs.db");
+    let store = RunStore::open(&db_path).expect("open");
+
+    let run = store
+        .create_run("usage-app", dir.path().to_str().unwrap(), None, "full", "running")
+        .expect("create run");
+    let phase_id = store
+        .record_phase_start(&run.id, "fix", "pi-dev")
+        .expect("phase start");
+
+    store
+        .record_phase_usage(phase_id, 100, 40, 25, 10)
+        .expect("usage 1");
+    store
+        .record_phase_usage(phase_id, 200, 60, 75, 5)
+        .expect("usage 2");
+
+    let phases = store.list_phases(&run.id).expect("list phases");
+    assert_eq!(phases.len(), 1);
+    let phase = &phases[0];
+    assert_eq!(phase.prompt_tokens, 300);
+    assert_eq!(phase.cached_tokens, 100);
+    assert_eq!(phase.completion_tokens, 100);
+    assert_eq!(phase.reasoning_tokens, 15);
+}
