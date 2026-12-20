@@ -4,7 +4,6 @@ use std::process::Command;
 
 use tempfile::tempdir;
 
-
 fn bin_path() -> &'static str {
     env!("CARGO_BIN_EXE_flow")
 }
