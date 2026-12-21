@@ -162,5 +162,7 @@ async fn generic_cli_adapter_keeps_skip_permissions_without_allowlist() {
         .await
         .expect("should succeed");
 
-    assert!(res.output_text.contains("ARG=--dangerously-skip-permissions"));
+    assert!(res
+        .output_text
+        .contains("ARG=--dangerously-skip-permissions"));
 }

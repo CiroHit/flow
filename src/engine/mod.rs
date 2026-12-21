@@ -628,7 +628,8 @@ async fn run_loop_and_handoff(
                 let (verified, err_output) = if already_verified {
                     (true, String::new())
                 } else {
-                    run_step_verify(&opts.repo_dir, verify_cmd)
+                    run_step_verify(&opts.repo_dir, verify_cmd, ctx_opts.harriet_gate.as_ref())
+                        .await
                 };
                 if verified {
                     retry_state = None;
@@ -1082,33 +1083,104 @@ fn ensure_progress_initialized(repo_dir: &Path, goal: &str, doc: &PlanDocument) 
     let _ = std::fs::write(&progress_path, body);
 }
 
-fn run_step_verify(repo_dir: &Path, cmd: &str) -> (bool, String) {
-    match std::process::Command::new("sh")
-        .arg("-c")
-        .arg(cmd)
-        .current_dir(repo_dir)
-        .output()
+/// Maximum bytes retained from each of stdout and stderr of the verify
+/// command before truncation.
+const VERIFY_OUTPUT_CAP: usize = 32 * 1024;
+
+/// Wall-clock timeout for verify commands run by [`run_step_verify`].
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Run a verify command with an explicit timeout and capped output.
+///
+/// When a [`HarrietPolicyGate`] is active the command is gated through it
+/// first (deny/rewrite semantics, same as the `run_cmd` tool); a denied
+/// verify fails closed. The child is spawned via `tokio::process::Command`
+/// with `kill_on_drop`, and stdout/stderr are drained concurrently on the
+/// Tokio runtime, each capped at [`VERIFY_OUTPUT_CAP`] bytes.
+///
+/// Returns `(verified, error_tail)` where `error_tail` is empty on success
+/// and otherwise the (capped) combined output or failure reason.
+pub async fn run_step_verify(
+    repo_dir: &Path,
+    cmd: &str,
+    gate: Option<&HarrietPolicyGate>,
+) -> (bool, String) {
+    // Gate through the policy engine first when active.
+    let effective_cmd = match gate {
+        Some(g) => match g.enforce_bash(repo_dir, cmd) {
+            Ok(c) => c,
+            Err(e) => return (false, format!("verify blocked by policy gate: {e}")),
+        },
+        None => cmd.to_string(),
+    };
+
+    use tokio::io::{AsyncRead, AsyncReadExt};
+
+    async fn drain_limited<R>(mut pipe: Option<R>, cap: usize) -> Vec<u8>
+    where
+        R: AsyncRead + Unpin,
     {
-        Ok(out) if out.status.success() => (true, String::new()),
-        Ok(out) => {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let combined = format!("{stdout}\n{stderr}");
-            let trimmed = combined.trim();
-            let tail: String = if trimmed.len() > 1500 {
-                trimmed
-                    .chars()
-                    .rev()
-                    .take(1500)
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect()
-            } else {
-                trimmed.to_string()
-            };
-            (false, tail)
+        let mut buf = Vec::new();
+        if let Some(ref mut p) = pipe {
+            let _ = p.take(cap as u64).read_to_end(&mut buf).await;
         }
-        Err(e) => (false, format!("failed to spawn verify command: {e}")),
+        buf
     }
+
+    let mut child = match tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(&effective_cmd)
+        .current_dir(repo_dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return (false, format!("failed to spawn verify command: {e}")),
+    };
+
+    let stdout_fut = drain_limited(child.stdout.take(), VERIFY_OUTPUT_CAP);
+    let stderr_fut = drain_limited(child.stderr.take(), VERIFY_OUTPUT_CAP);
+    let wait_fut = child.wait();
+
+    let joined = async { (stdout_fut.await, stderr_fut.await, wait_fut.await) };
+    let (stdout, stderr, status) = match tokio::time::timeout(VERIFY_TIMEOUT, joined).await {
+        Ok(res) => res,
+        Err(_elapsed) => {
+            return (
+                false,
+                format!(
+                    "verify command timed out after {}s",
+                    VERIFY_TIMEOUT.as_secs()
+                ),
+            )
+        }
+    };
+    let status = match status {
+        Ok(s) => s,
+        Err(e) => return (false, format!("failed to wait for verify command: {e}")),
+    };
+
+    if status.success() {
+        return (true, String::new());
+    }
+
+    let stdout = String::from_utf8_lossy(&stdout);
+    let stderr = String::from_utf8_lossy(&stderr);
+    let combined = format!("{stdout}\n{stderr}");
+    let trimmed = combined.trim();
+    let tail: String = if trimmed.len() > 1500 {
+        trimmed
+            .chars()
+            .rev()
+            .take(1500)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect()
+    } else {
+        trimmed.to_string()
+    };
+    (false, tail)
 }

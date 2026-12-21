@@ -1,7 +1,9 @@
 use std::fs;
 use std::sync::{Arc, Mutex};
 
-use pi_flow::engine::{run_workflow, WorkflowMode, WorkflowOptions, WorkflowOutcome};
+use pi_flow::engine::{
+    run_step_verify, run_workflow, WorkflowMode, WorkflowOptions, WorkflowOutcome,
+};
 use pi_flow::error::FlowError;
 use pi_flow::runners::{BoxFuture, PhaseKind, PhaseRequest, PhaseResult, PhaseRunner, RunEvent};
 use tempfile::tempdir;
@@ -91,6 +93,19 @@ fn safe_resolve_path_blocks_symlink_escape_via_existing_ancestor() {
     fs::create_dir_all(repo.path().join("src")).expect("mkdir");
     let ok = safe_resolve_path(repo.path(), "src/new.rs").expect("resolve");
     assert!(ok.starts_with(fs::canonicalize(repo.path()).unwrap()));
+}
+
+#[tokio::test]
+async fn run_step_verify_reports_success_and_failure_without_gate() {
+    let dir = tempdir().expect("tempdir");
+
+    let (ok, err) = run_step_verify(dir.path(), "echo fine", None).await;
+    assert!(ok);
+    assert!(err.is_empty());
+
+    let (ok, err) = run_step_verify(dir.path(), "echo boom >&2; exit 3", None).await;
+    assert!(!ok);
+    assert!(err.contains("boom"), "got: {err}");
 }
 
 #[tokio::test]
