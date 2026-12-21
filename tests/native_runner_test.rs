@@ -362,8 +362,7 @@ async fn request_max_turns_overrides_runner_default() {
 
     // 2. max_turns: None falls back to the runner's max_tool_turns: a run
     // with 3 tool-call turns exceeds the default runner cap of 2 and errors.
-    let (url2, state2) =
-        spawn_mock_openai_with_state(MockMode::BoundedToolLoop, 3).await;
+    let (url2, state2) = spawn_mock_openai_with_state(MockMode::BoundedToolLoop, 3).await;
     let mut cfg2 = ProviderConfig::default_local();
     cfg2.base_url = url2;
     let mut runner2 = NativeOpenAiRunner::new("native:mock", cfg2);
