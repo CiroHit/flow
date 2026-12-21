@@ -306,16 +306,7 @@ where
         &ctx_opts.step_thinking,
     )
     .await?;
-    if let Some(totals) = &ctx_opts.usage_totals {
-        if let Ok(mut u) = totals.lock() {
-            u.add_assign_counts(
-                stats.prompt_tokens,
-                stats.cached_tokens,
-                stats.completion_tokens,
-                stats.reasoning_tokens,
-            );
-        }
-    }
+    record_usage(ctx_opts, &stats);
     if !plan_path.is_file() {
         eprintln!(
             "{}",
@@ -324,7 +315,7 @@ where
         let retry_prompt = format!(
             "{prompt}\n\nIMPORTANT: Your previous attempt did not write `PLAN.md` to disk. Use the write tool NOW to create `PLAN.md` in the repository root and stop."
         );
-        invoke_phase(
+        let retry_stats = invoke_phase(
             plan_runner,
             PhaseKind::Plan,
             retry_prompt,
@@ -334,6 +325,7 @@ where
             &ctx_opts.step_thinking,
         )
         .await?;
+        record_usage(ctx_opts, &retry_stats);
     }
     drop(staged_dir);
     println!(
@@ -596,16 +588,7 @@ async fn run_loop_and_handoff(
         total_cached_tokens += stats.cached_tokens;
         total_completion_tokens += stats.completion_tokens;
         total_reasoning_tokens += stats.reasoning_tokens;
-        if let Some(totals) = &ctx_opts.usage_totals {
-            if let Ok(mut u) = totals.lock() {
-                u.add_assign_counts(
-                    stats.prompt_tokens,
-                    stats.cached_tokens,
-                    stats.completion_tokens,
-                    stats.reasoning_tokens,
-                );
-            }
-        }
+        record_usage(ctx_opts, &stats);
         println!(
             "{}",
             color::dim(&format!(
@@ -778,7 +761,7 @@ async fn run_loop_and_handoff(
             ))
         );
         let handoff_started = Instant::now();
-        invoke_phase(
+        let handoff_stats = invoke_phase(
             handoff_runner,
             PhaseKind::Handoff,
             handoff_prompt,
@@ -788,6 +771,7 @@ async fn run_loop_and_handoff(
             &ctx_opts.step_thinking,
         )
         .await?;
+        record_usage(ctx_opts, &handoff_stats);
         println!(
             "{}",
             color::dim(&format!(
@@ -885,7 +869,7 @@ async fn run_complete_phase(
                      Fix ONLY the root cause of the failure below with surgical edits, do NOT alter unrelated files, and stop once fixed.\n\n\
                      Error output:\n```\n{err_msg}\n```\n"
                 );
-                invoke_phase(
+                let repair_stats = invoke_phase(
                     complete_runner,
                     PhaseKind::Step,
                     repair_prompt,
@@ -895,6 +879,7 @@ async fn run_complete_phase(
                     &ctx_opts.step_thinking,
                 )
                 .await?;
+                record_usage(ctx_opts, &repair_stats);
                 execute_complete_pipeline_with_bump(
                     &opts.repo_dir,
                     &ctx_opts.project_config,
@@ -933,6 +918,20 @@ async fn run_complete_phase(
     );
 
     Ok(())
+}
+
+/// Accumulate the token usage of a phase invocation into `ctx_opts.usage_totals`.
+fn record_usage(ctx_opts: &ContextOptions, stats: &RenderStats) {
+    if let Some(totals) = &ctx_opts.usage_totals {
+        if let Ok(mut u) = totals.lock() {
+            u.add_assign_counts(
+                stats.prompt_tokens,
+                stats.cached_tokens,
+                stats.completion_tokens,
+                stats.reasoning_tokens,
+            );
+        }
+    }
 }
 
 fn stage_skills_for_query(
