@@ -25,6 +25,19 @@ use pi_flow::store::{RunParams, RunStore};
 use pi_flow::ui::console::spawn_console_renderer;
 use pi_flow::ui::{color, format_duration, format_phase_banner, format_subphase_banner};
 
+/// Write a line to stdout, tolerating a closed pipe (e.g. `flow history | head`)
+/// instead of panicking on BrokenPipe.
+fn write_stdout_line(line: &str) -> Result<(), FlowError> {
+    use std::io::Write;
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    match writeln!(handle, "{line}") {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(FlowError::Io(e)),
+    }
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "flow",
@@ -426,7 +439,7 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             let store = RunStore::open(&db_path)?;
             let runs = store.list_runs(20)?;
             if runs.is_empty() {
-                println!("No runs recorded in {}.", db_path.display());
+                write_stdout_line(&format!("No runs recorded in {}.", db_path.display()))?;
             } else {
                 for r in runs {
                     let metrics = store
@@ -445,17 +458,17 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                     } else {
                         goal
                     };
-                    println!(
+                    write_stdout_line(&format!(
                         "{} [{}]{metrics} {} — {short_goal}",
                         r.id, r.status, r.project
-                    );
+                    ))?;
                 }
             }
             Ok(())
         }
         Some(Commands::Benchmark { action }) => match action {
             BenchmarkAction::Schema => {
-                println!("{}", BenchmarkManifest::example().to_json_pretty()?);
+                write_stdout_line(&BenchmarkManifest::example().to_json_pretty()?)?;
                 Ok(())
             }
             BenchmarkAction::Manifest {
@@ -487,9 +500,9 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 );
                 if let Some(path) = out {
                     manifest.write_to_file(&path)?;
-                    println!("Wrote benchmark manifest: {}", path.display());
+                    write_stdout_line(&format!("Wrote benchmark manifest: {}", path.display()))?;
                 } else {
-                    println!("{}", manifest.to_json_pretty()?);
+                    write_stdout_line(&manifest.to_json_pretty()?)?;
                 }
                 Ok(())
             }
