@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -172,11 +173,34 @@ pub fn safe_resolve_path(repo_dir: &Path, rel: &str) -> Result<PathBuf, FlowErro
     Ok(resolved)
 }
 
-pub fn execute_tool(repo_dir: &Path, name: &str, args: &Value) -> Result<String, FlowError> {
-    execute_tool_with_policy(repo_dir, name, args, None)
+/// Synchronous facade preserving the previous public contract of the tool
+/// dispatcher (used by sync tests and CLI entry points). `run_cmd` is
+/// implemented on `tokio::process::Command`; when no Tokio runtime context
+/// is active the future is driven on a private current-thread runtime.
+pub fn execute_tool_blocking(
+    repo_dir: &Path,
+    name: &str,
+    args: &Value,
+    policy: Option<&HarrietPolicyGate>,
+) -> Result<String, FlowError> {
+    let fut = execute_tool_with_policy(repo_dir, name, args, policy);
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => handle.block_on(fut),
+        Err(_) => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| FlowError::Runner(format!("tokio runtime init: {e}")))?
+            .block_on(fut),
+    }
 }
 
-pub fn execute_tool_with_policy(
+/// Keep the previous 3-argument synchronous `execute_tool` contract for
+/// callers and tests that do not need a policy gate.
+pub fn execute_tool(repo_dir: &Path, name: &str, args: &Value) -> Result<String, FlowError> {
+    execute_tool_blocking(repo_dir, name, args, None)
+}
+
+pub async fn execute_tool_with_policy(
     repo_dir: &Path,
     name: &str,
     args: &Value,
@@ -258,22 +282,73 @@ pub fn execute_tool_with_policy(
                 Some(gate) => gate.enforce_bash(repo_dir, cmd)?,
                 None => cmd.to_string(),
             };
-            let out = Command::new("bash")
-                .arg("-c")
-                .arg(&effective_cmd)
-                .current_dir(repo_dir)
-                .output()?;
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            Ok(format!(
-                "exit={}\nstdout:\n{}\nstderr:\n{}",
-                out.status.code().unwrap_or(1),
-                stdout,
-                stderr
-            ))
+            run_cmd_bounded(repo_dir, &effective_cmd).await
         }
         other => Err(FlowError::Usage(format!("unknown native tool: {other}"))),
     }
+}
+
+/// Maximum bytes retained from each of stdout and stderr before truncation.
+const RUN_CMD_OUTPUT_CAP: usize = 32 * 1024;
+
+/// Wall-clock timeout for `run_cmd` tool invocations.
+const RUN_CMD_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Run a command with an explicit timeout and capped stdout/stderr output.
+///
+/// The child is spawned via `tokio::process::Command`; stdout and stderr are
+/// drained concurrently with `wait()` on the Tokio runtime (no worker thread
+/// blocks on child-process I/O), each capped at [`RUN_CMD_OUTPUT_CAP`] bytes.
+/// `kill_on_drop` guarantees the child is killed if we time out or bail out.
+///
+/// The synchronous contract of `execute_tool` is preserved: the result string
+/// keeps the same `exit=`/`stdout:`/`stderr:` shape, with stdout/stderr now
+/// truncated to the cap.
+async fn run_cmd_bounded(repo_dir: &Path, cmd: &str) -> Result<String, FlowError> {
+    use tokio::io::{AsyncRead, AsyncReadExt};
+
+    async fn drain_limited<R>(mut pipe: Option<R>, cap: usize) -> Vec<u8>
+    where
+        R: AsyncRead + Unpin,
+    {
+        let mut buf = Vec::new();
+        if let Some(ref mut p) = pipe {
+            let _ = p.take(cap as u64).read_to_end(&mut buf).await;
+        }
+        buf
+    }
+
+    let mut child = tokio::process::Command::new("bash")
+        .arg("-c")
+        .arg(cmd)
+        .current_dir(repo_dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+
+    let stdout_fut = drain_limited(child.stdout.take(), RUN_CMD_OUTPUT_CAP);
+    let stderr_fut = drain_limited(child.stderr.take(), RUN_CMD_OUTPUT_CAP);
+    let wait_fut = child.wait();
+
+    let joined = async { (stdout_fut.await, stderr_fut.await, wait_fut.await) };
+    let (stdout, stderr, status) = tokio::time::timeout(RUN_CMD_TIMEOUT, joined)
+        .await
+        .map_err(|_elapsed| {
+            FlowError::Runner(format!(
+                "run_cmd timed out after {}s",
+                RUN_CMD_TIMEOUT.as_secs()
+            ))
+        })?;
+    let status = status?;
+
+    let exit = status.code().unwrap_or(1);
+    Ok(format!(
+        "exit={}\nstdout:\n{}\nstderr:\n{}",
+        exit,
+        String::from_utf8_lossy(&stdout),
+        String::from_utf8_lossy(&stderr)
+    ))
 }
 
 fn run_git(repo_dir: &Path, args: &[&str]) -> Result<String, FlowError> {
@@ -295,6 +370,47 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn run_cmd_returns_stdout_and_exit_contract() {
+        let dir = tempdir().expect("tempdir");
+        let out = run_cmd_bounded(dir.path(), "echo hello")
+            .await
+            .expect("run");
+        assert!(out.starts_with("exit=0\nstdout:\n"), "got: {out}");
+        assert!(out.contains("hello"));
+
+        let out = run_cmd_bounded(dir.path(), "echo boom >&2; exit 3")
+            .await
+            .expect("run");
+        assert!(out.starts_with("exit=3\n"), "got: {out}");
+        assert!(out.contains("boom"));
+    }
+
+    #[tokio::test]
+    async fn run_cmd_completes_under_async_context() {
+        let dir = tempdir().expect("tempdir");
+        let out = run_cmd_bounded(dir.path(), "echo hello")
+            .await
+            .expect("run");
+        assert!(out.contains("hello"));
+    }
+
+    #[tokio::test]
+    async fn run_cmd_caps_large_output() {
+        let dir = tempdir().expect("tempdir");
+        let out = run_cmd_bounded(dir.path(), "head -c 100000 /dev/zero | tr '\\0' 'a'")
+            .await
+            .expect("run");
+        let stdout_part = out.split("stdout:\n").nth(1).unwrap();
+        let stdout_bytes = stdout_part
+            .split("stderr:\n")
+            .next()
+            .unwrap()
+            .trim_end()
+            .len();
+        assert!(stdout_bytes <= RUN_CMD_OUTPUT_CAP);
+    }
 
     #[test]
     fn resolves_plain_relative_path_inside_root() {

@@ -194,7 +194,9 @@ impl PhaseRunner for NativeOpenAiRunner {
                         name,
                         &parsed_args,
                         self.policy.as_ref(),
-                    ) {
+                    )
+                    .await
+                    {
                         Ok(out) => (out, false),
                         Err(e) => (format!("ERROR: {e}"), true),
                     };

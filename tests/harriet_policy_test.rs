@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use pi_flow::error::FlowError;
 use pi_flow::policy::harriet::{HarrietPolicyGate, PolicyMode, PolicyOutcome};
-use pi_flow::runners::tools::execute_tool_with_policy;
+use pi_flow::runners::tools::execute_tool_blocking;
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -70,7 +70,7 @@ fn harriet_gate_handles_allow_deny_rewrite_observe_and_missing_binary() {
         binary: rewrite_bin,
         mode: PolicyMode::Enforce,
     };
-    let out = execute_tool_with_policy(
+    let out = execute_tool_blocking(
         dir.path(),
         "run_cmd",
         &json!({"command": "echo ORIGINAL"}),
