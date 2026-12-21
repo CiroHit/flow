@@ -115,7 +115,8 @@ impl PhaseRunner for NativeOpenAiRunner {
                 "role": "user",
                 "content": req.prompt
             })];
-            let tools = tool_definitions_json();
+            let tools =
+                filter_tool_definitions(tool_definitions_json(), req.tools_allowlist.as_deref());
             let mut final_text = String::new();
 
             for _turn in 0..self.max_tool_turns {
@@ -169,6 +170,14 @@ impl PhaseRunner for NativeOpenAiRunner {
                     let id = tc.get("id").and_then(Value::as_str).unwrap_or("call_0");
                     let func = tc.get("function").unwrap_or(&Value::Null);
                     let name = func.get("name").and_then(Value::as_str).unwrap_or("");
+                    if !tool_allowed(req.tools_allowlist.as_deref(), name) {
+                        messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": tc.get("id").and_then(Value::as_str).unwrap_or("call_0"),
+                            "content": format!("ERROR: tool '{name}' is not allowed by tools_allowlist")
+                        }));
+                        continue;
+                    }
                     let raw_args = func
                         .get("arguments")
                         .and_then(Value::as_str)
@@ -222,6 +231,34 @@ impl PhaseRunner for NativeOpenAiRunner {
             )))
         })
     }
+}
+
+/// Returns true when `name` is permitted by the allowlist (`None` allows all).
+/// The allowlist is a comma-separated list of tool names.
+pub fn tool_allowed(allowlist: Option<&str>, name: &str) -> bool {
+    match allowlist {
+        None => true,
+        Some(list) => list.split(',').map(str::trim).any(|t| t == name),
+    }
+}
+
+/// Filters a tool schema array down to the allowlisted tool names.
+pub fn filter_tool_definitions(defs: Value, allowlist: Option<&str>) -> Value {
+    let Some(list) = allowlist else {
+        return defs;
+    };
+    let items = defs.as_array().cloned().unwrap_or_default();
+    Value::Array(
+        items
+            .into_iter()
+            .filter(|tool| {
+                tool.pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .map(|n| tool_allowed(Some(list), n))
+                    .unwrap_or(true)
+            })
+            .collect(),
+    )
 }
 
 /// Extracts the server-reported token usage from an OpenAI-compatible response.

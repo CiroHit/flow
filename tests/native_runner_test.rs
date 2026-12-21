@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 struct MockServerState {
     turn: Arc<AtomicUsize>,
     mode: MockMode,
+    last_body: Arc<tokio::sync::Mutex<Option<Value>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -25,12 +26,14 @@ enum MockMode {
     Direct,
     ToolThenFinal,
     InfiniteLoop,
+    DisallowedToolThenFinal,
 }
 
 async fn chat_completions(
     State(state): State<MockServerState>,
-    Json(_body): Json<Value>,
+    Json(body): Json<Value>,
 ) -> Json<Value> {
+    *state.last_body.lock().await = Some(body);
     let t = state.turn.fetch_add(1, Ordering::SeqCst);
     match state.mode {
         MockMode::Direct => Json(json!({
@@ -61,6 +64,29 @@ async fn chat_completions(
                 }))
             }
         }
+        MockMode::DisallowedToolThenFinal => {
+            if t == 0 {
+                Json(json!({
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{
+                                "id": "call_denied",
+                                "type": "function",
+                                "function": { "name": "write_file", "arguments": "{\"path\":\"PROGRESS.md\",\"content\":\"x\"}" }
+                            }]
+                        }
+                    }]
+                }))
+            } else {
+                Json(json!({
+                    "choices": [{
+                        "message": { "role": "assistant", "content": "Done without write" }
+                    }]
+                }))
+            }
+        }
         MockMode::InfiniteLoop => Json(json!({
             "choices": [{
                 "message": {
@@ -77,20 +103,21 @@ async fn chat_completions(
     }
 }
 
-async fn spawn_mock_openai(mode: MockMode) -> String {
+async fn spawn_mock_openai(mode: MockMode) -> (String, Arc<tokio::sync::Mutex<Option<Value>>>) {
     let state = MockServerState {
         turn: Arc::new(AtomicUsize::new(0)),
         mode,
+        last_body: Arc::new(tokio::sync::Mutex::new(None)),
     };
     let app = Router::new()
         .route("/chat/completions", post(chat_completions))
-        .with_state(state);
+        .with_state(state.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    format!("http://{addr}")
+    (format!("http://{addr}"), state.last_body)
 }
 
 #[tokio::test]
@@ -98,7 +125,7 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
     let dir = tempdir().expect("tempdir");
 
     // 1. Direct response
-    let url1 = spawn_mock_openai(MockMode::Direct).await;
+    let (url1, _cap1) = spawn_mock_openai(MockMode::Direct).await;
     let mut cfg1 = ProviderConfig::default_local();
     cfg1.base_url = url1;
     let runner1 = NativeOpenAiRunner::new("native:mock", cfg1);
@@ -124,7 +151,7 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
     assert_eq!(res1.output_text, "Direct answer OK");
 
     // 2. Tool call -> second turn -> final
-    let url2 = spawn_mock_openai(MockMode::ToolThenFinal).await;
+    let (url2, _cap2) = spawn_mock_openai(MockMode::ToolThenFinal).await;
     let mut cfg2 = ProviderConfig::default_local();
     cfg2.base_url = url2;
     let runner2 = NativeOpenAiRunner::new("native:mock", cfg2);
@@ -150,7 +177,7 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
     assert_eq!(res2.output_text, "Checked status OK");
 
     // 3. Infinite loop stops at max_tool_turns
-    let url3 = spawn_mock_openai(MockMode::InfiniteLoop).await;
+    let (url3, _cap3) = spawn_mock_openai(MockMode::InfiniteLoop).await;
     let mut cfg3 = ProviderConfig::default_local();
     cfg3.base_url = url3;
     let mut runner3 = NativeOpenAiRunner::new("native:mock", cfg3);
@@ -175,6 +202,82 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
         .await
         .expect_err("should hit max_tool_turns");
     assert!(matches!(err3, FlowError::Runner(m) if m.contains("max_tool_turns")));
+}
+
+#[tokio::test]
+async fn allowlist_filters_advertised_tools_and_blocks_dispatch() {
+    let dir = tempdir().expect("tempdir");
+    let (url, cap) = spawn_mock_openai(MockMode::DisallowedToolThenFinal).await;
+    let mut cfg = ProviderConfig::default_local();
+    cfg.base_url = url;
+    let runner = NativeOpenAiRunner::new("native:mock", cfg);
+    let (tx, _rx) = mpsc::channel(16);
+    let res = runner
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "go".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tools_allowlist: Some("read_file".to_string()),
+                thinking: None,
+                timeout_sec: 5,
+            },
+            tx,
+        )
+        .await
+        .expect("allowlisted run should succeed");
+    assert_eq!(res.output_text, "Done without write");
+
+    // Disallowed tool must not have been executed.
+    assert!(!dir.path().join("PROGRESS.md").exists());
+
+    // Disallowed tool must not have been advertised in the request body.
+    let body = cap.lock().await.clone().expect("request captured");
+    let tools = body
+        .get("tools")
+        .and_then(Value::as_array)
+        .expect("tools array");
+    let names: Vec<&str> = tools
+        .iter()
+        .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+        .collect();
+    assert!(
+        names.contains(&"read_file"),
+        "read_file should be advertised"
+    );
+    assert!(
+        !names.contains(&"write_file"),
+        "write_file must not be advertised when not allowlisted"
+    );
+}
+
+#[test]
+fn tool_allowed_respects_comma_separated_allowlist() {
+    use pi_flow::runners::native::{filter_tool_definitions, tool_allowed};
+
+    assert!(tool_allowed(None, "anything"));
+    assert!(tool_allowed(Some("read_file, write_file"), "write_file"));
+    assert!(!tool_allowed(Some("read_file, write_file"), "git_status"));
+    assert!(tool_allowed(Some(" read_file "), "read_file"));
+
+    let defs = json!([
+        { "type": "function", "function": { "name": "read_file" } },
+        { "type": "function", "function": { "name": "write_file" } }
+    ]);
+    let filtered = filter_tool_definitions(defs.clone(), None);
+    assert_eq!(filtered, defs);
+    let filtered = filter_tool_definitions(defs, Some("read_file"));
+    let names: Vec<&str> = filtered
+        .as_array()
+        .expect("array")
+        .iter()
+        .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+        .collect();
+    assert_eq!(names, vec!["read_file"]);
 }
 
 #[test]
