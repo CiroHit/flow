@@ -125,17 +125,51 @@ pub fn safe_resolve_path(repo_dir: &Path, rel: &str) -> Result<PathBuf, FlowErro
         }
     }
     let root = fs::canonicalize(repo_dir)?;
-    let joined = root.join(p);
-    if joined.exists() {
-        let canon = fs::canonicalize(&joined)?;
-        if !canon.starts_with(&root) {
-            return Err(FlowError::PolicyDenied(format!(
-                "path escapes repository root: {rel}"
-            )));
+
+    // Find the deepest existing ancestor so symlinked directories inside the
+    // path are resolved before the missing tail is re-appended.
+    let mut existing: Vec<Component> = Vec::new();
+    let mut missing: Vec<Component> = Vec::new();
+    let mut found_existing = false;
+    for comp in p.components() {
+        if !found_existing {
+            let mut candidate = root.clone();
+            for done in &existing {
+                candidate.push(done.as_os_str());
+            }
+            candidate.push(comp.as_os_str());
+            if candidate.symlink_metadata().is_ok() {
+                existing.push(comp);
+                continue;
+            }
+            found_existing = true;
         }
-        return Ok(canon);
+        missing.push(comp);
     }
-    Ok(joined)
+
+    let mut resolved = root.clone();
+    for comp in &existing {
+        resolved.push(comp.as_os_str());
+    }
+    // Canonicalize the deepest existing ancestor: this collapses any symlink
+    // components so the remaining (possibly not yet existing) segments are
+    // appended to a fully resolved base.
+    let mut resolved = fs::canonicalize(&resolved)?;
+    if !resolved.starts_with(&root) {
+        return Err(FlowError::PolicyDenied(format!(
+            "path escapes repository root: {rel}"
+        )));
+    }
+    for comp in &missing {
+        resolved.push(comp.as_os_str());
+    }
+    // Final containment check also for not-yet-existing paths (symlink escape).
+    if !resolved.starts_with(&root) {
+        return Err(FlowError::PolicyDenied(format!(
+            "path escapes repository root: {rel}"
+        )));
+    }
+    Ok(resolved)
 }
 
 pub fn execute_tool(repo_dir: &Path, name: &str, args: &Value) -> Result<String, FlowError> {
@@ -253,5 +287,61 @@ fn run_git(repo_dir: &Path, args: &[&str]) -> Result<String, FlowError> {
         Ok(stdout)
     } else {
         Ok(format!("exit={}: {stderr}", out.status.code().unwrap_or(1)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use tempfile::tempdir;
+
+    #[test]
+    fn resolves_plain_relative_path_inside_root() {
+        let dir = tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+        fs::write(dir.path().join("src/a.rs"), "x").expect("write");
+        let got = safe_resolve_path(dir.path(), "src/a.rs").expect("resolve");
+        assert_eq!(got, fs::canonicalize(dir.path().join("src/a.rs")).unwrap());
+    }
+
+    #[test]
+    fn rejects_symlink_escape_for_existing_file() {
+        let dir = tempdir().expect("tempdir");
+        let outside = tempdir().expect("outside tempdir");
+        fs::write(outside.path().join("secret.txt"), "secret").expect("write");
+        symlink(
+            outside.path().join("secret.txt"),
+            dir.path().join("link.txt"),
+        )
+        .expect("symlink");
+        let err = safe_resolve_path(dir.path(), "link.txt").expect_err("should reject");
+        assert!(matches!(err, FlowError::PolicyDenied(_)), "got: {err:?}");
+    }
+
+    #[test]
+    fn rejects_symlink_escape_for_missing_file_under_linked_dir() {
+        let dir = tempdir().expect("tempdir");
+        let outside = tempdir().expect("outside tempdir");
+        symlink(outside.path(), dir.path().join("link")).expect("symlink");
+        // The final file does not exist, but the ancestor symlink escapes root.
+        let err = safe_resolve_path(dir.path(), "link/new/file.txt").expect_err("should reject");
+        assert!(matches!(err, FlowError::PolicyDenied(_)), "got: {err:?}");
+    }
+
+    #[test]
+    fn allows_missing_file_under_real_directory() {
+        let dir = tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("sub")).expect("mkdir");
+        let got = safe_resolve_path(dir.path(), "sub/new/file.txt").expect("resolve");
+        assert!(got.starts_with(fs::canonicalize(dir.path()).unwrap()));
+        assert!(got.ends_with("sub/new/file.txt"));
+    }
+
+    #[test]
+    fn rejects_traversal_and_absolute_paths() {
+        let dir = tempdir().expect("tempdir");
+        assert!(safe_resolve_path(dir.path(), "../escape").is_err());
+        assert!(safe_resolve_path(dir.path(), "/etc/passwd").is_err());
     }
 }

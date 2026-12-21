@@ -70,6 +70,29 @@ impl PhaseRunner for MockRunner {
     }
 }
 
+#[test]
+fn safe_resolve_path_blocks_symlink_escape_via_existing_ancestor() {
+    use pi_flow::runners::tools::safe_resolve_path;
+
+    let repo = tempdir().expect("repo tempdir");
+    let outside = tempdir().expect("outside tempdir");
+    std::os::unix::fs::symlink(outside.path(), repo.path().join("link")).expect("symlink");
+
+    // Existing file behind the symlinked ancestor must be rejected.
+    fs::write(outside.path().join("secret.txt"), "secret").expect("write");
+    let err = safe_resolve_path(repo.path(), "link/secret.txt").expect_err("must reject");
+    assert!(matches!(err, FlowError::PolicyDenied(_)), "got: {err:?}");
+
+    // Missing file under the symlinked ancestor must be rejected too.
+    let err = safe_resolve_path(repo.path(), "link/new/file.txt").expect_err("must reject");
+    assert!(matches!(err, FlowError::PolicyDenied(_)), "got: {err:?}");
+
+    // Legitimate paths still resolve.
+    fs::create_dir_all(repo.path().join("src")).expect("mkdir");
+    let ok = safe_resolve_path(repo.path(), "src/new.rs").expect("resolve");
+    assert!(ok.starts_with(fs::canonicalize(repo.path()).unwrap()));
+}
+
 #[tokio::test]
 async fn full_cycle_completes_all_steps_and_skips_llm_handoff() {
     let dir = tempdir().expect("tempdir");
