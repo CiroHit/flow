@@ -178,3 +178,150 @@ async fn complete_pipeline_commits_and_merges_and_aborts_before_merge_on_verify_
     );
     assert!(dir.path().join("feature.txt").is_file());
 }
+
+fn init_repo_with_flow_branch(dir: &std::path::Path) -> String {
+    for args in [
+        vec!["init", "-b", "main"],
+        vec!["config", "user.email", "t@example.com"],
+        vec!["config", "user.name", "T"],
+    ] {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(&args)
+            .status()
+            .expect("git")
+            .success());
+    }
+    fs::write(dir.join("README.md"), "base\n").expect("write");
+    for args in [
+        vec!["add", "README.md"],
+        vec!["commit", "-m", "chore: base"],
+    ] {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(&args)
+            .status()
+            .expect("git")
+            .success());
+    }
+    ensure_workflow_branch(dir, "Push Test", "main", "flow/")
+        .expect("branch")
+        .expect("created")
+}
+
+fn remote_refs(remote: &std::path::Path) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(remote)
+        .args(["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+        .output()
+        .expect("for-each-ref");
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+#[tokio::test]
+async fn push_step_pushes_current_flow_branch_when_merge_not_configured() {
+    let dir = tempdir().expect("tempdir");
+    let remote_dir = tempdir().expect("tempdir");
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(remote_dir.path())
+        .args(["init", "--bare", "-b", "main"])
+        .status()
+        .expect("bare init")
+        .success());
+    let branch = init_repo_with_flow_branch(dir.path());
+    fs::write(dir.path().join("feature.txt"), "ok\n").expect("write");
+    for args in [
+        vec!["add", "feature.txt"],
+        vec!["commit", "-m", "feat: feature"],
+    ] {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(&args)
+            .status()
+            .expect("git")
+            .success());
+    }
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args([
+            "remote",
+            "add",
+            "origin",
+            remote_dir.path().to_str().unwrap()
+        ])
+        .status()
+        .expect("remote add")
+        .success());
+
+    let cato = CatoGate {
+        enabled: false,
+        binary: "cato".into(),
+        block_on_stale: false,
+    };
+    let mut project = ProjectConfig::default();
+    project.complete.steps = vec!["push".into()];
+    execute_complete_pipeline(dir.path(), &project, &cato, None, true)
+        .await
+        .expect("push should succeed");
+    assert!(remote_refs(remote_dir.path()).contains(branch.as_str()));
+}
+
+#[tokio::test]
+async fn push_step_pushes_configured_branch_when_merge_configured() {
+    let dir = tempdir().expect("tempdir");
+    let remote_dir = tempdir().expect("tempdir");
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(remote_dir.path())
+        .args(["init", "--bare", "-b", "main"])
+        .status()
+        .expect("bare init")
+        .success());
+    let branch = init_repo_with_flow_branch(dir.path());
+    fs::write(dir.path().join("feature.txt"), "ok\n").expect("write");
+    for args in [
+        vec!["add", "feature.txt"],
+        vec!["commit", "-m", "feat: feature"],
+    ] {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(&args)
+            .status()
+            .expect("git")
+            .success());
+    }
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args([
+            "remote",
+            "add",
+            "origin",
+            remote_dir.path().to_str().unwrap()
+        ])
+        .status()
+        .expect("remote add")
+        .success());
+
+    let cato = CatoGate {
+        enabled: false,
+        binary: "cato".into(),
+        block_on_stale: false,
+    };
+    let mut project = ProjectConfig::default();
+    project.complete.steps = vec!["merge".into(), "push".into()];
+    execute_complete_pipeline(dir.path(), &project, &cato, None, true)
+        .await
+        .expect("merge+push should succeed");
+    // merge switched us to main; the configured branch (main) is pushed
+    let refs = remote_refs(remote_dir.path());
+    assert!(refs.contains("main"));
+    assert!(!refs.contains(branch.as_str()));
+}
