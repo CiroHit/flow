@@ -6,7 +6,7 @@ use pi_flow::benchmark::BenchmarkManifest;
 use pi_flow::config::{
     apply_profile_override, default_global_config_path, expand_tilde, init_project_config,
     load_resolved_config, provider_prompt_tokens, provider_timeout_sec, setup_global_config,
-    upgrade_global_config, ResolvedConfig,
+    upgrade_global_config, used_provider, ResolvedConfig,
 };
 use pi_flow::context::skills::default_skills_root;
 use pi_flow::doctor::run_doctor;
@@ -21,7 +21,7 @@ use pi_flow::integrations::version::{parse_bump_request, BumpRequest};
 use pi_flow::policy::harriet::HarrietPolicyGate;
 use pi_flow::prompts::load_prompt;
 use pi_flow::runners::{PhaseKind, PhaseRequest};
-use pi_flow::store::RunStore;
+use pi_flow::store::{RunParams, RunStore};
 use pi_flow::ui::console::spawn_console_renderer;
 use pi_flow::ui::{color, format_duration, format_phase_banner, format_subphase_banner};
 
@@ -867,6 +867,22 @@ async fn execute_workflow_with_bump(
             .ok()
         })
         .map(|r| r.id);
+
+    if let (Some(s), Some(id)) = (store.as_ref(), run_id.as_deref()) {
+        let provider = used_provider(resolved);
+        let run_params = RunParams {
+            temperature: provider.map(|p| p.temperature as f64),
+            top_p: provider.map(|p| p.top_p as f64),
+            max_tokens: provider.map(|p| p.max_tokens as i64),
+            thinking_token_budget: None,
+            stream: None,
+            max_turns: Some(resolved.active_profile.max_steps as i64),
+            time_budget_seconds: opts.time_budget_sec.map(|v| v as i64),
+            token_budget: opts.token_budget.map(|v| v as i64),
+            token_budget_seconds: None,
+        };
+        let _ = s.set_run_params(id, &run_params);
+    }
 
     let phase_id = match (store.as_ref(), run_id.as_deref()) {
         (Some(s), Some(id)) => s

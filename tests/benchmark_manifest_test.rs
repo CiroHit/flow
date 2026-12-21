@@ -31,6 +31,7 @@ fn manifest_from_run_populates_store_data() {
         stream: Some(true),
         max_turns: Some(7),
         time_budget_seconds: Some(300),
+        token_budget: Some(65_536),
         token_budget_seconds: Some(900),
     };
     store.set_run_params(&run.id, &params).expect("set params");
@@ -90,9 +91,10 @@ fn manifest_from_run_populates_store_data() {
     assert_eq!(manifest.generation.stream, Some(true));
     assert_eq!(manifest.execution.max_turns, Some(7));
 
-    // Budgets come from stored params.
+    // Budgets come from stored params: token_budget is the real token budget,
+    // not the generation max_tokens (which is 8192 above).
     assert_eq!(manifest.budgets.time_budget_seconds, Some(300));
-    assert_eq!(manifest.budgets.token_budget, Some(8192));
+    assert_eq!(manifest.budgets.token_budget, Some(65_536));
 
     // Phase telemetry reflects recorded usage and repair iterations.
     assert_eq!(manifest.phases.len(), 2);
