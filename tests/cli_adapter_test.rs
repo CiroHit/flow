@@ -84,3 +84,83 @@ async fn generic_cli_adapter_captures_output_and_errors_and_timeout() {
         .expect_err("should timeout");
     assert!(matches!(err, FlowError::Runner(m) if m.contains("timed out")));
 }
+
+fn write_echo_script(dir: &std::path::Path) -> std::path::PathBuf {
+    let script = dir.join("echo-args.sh");
+    fs::write(
+        &script,
+        "#!/usr/bin/env bash\nfor a in \"$@\"; do echo \"ARG=$a\"; done\n",
+    )
+    .expect("write");
+    let mut perms = fs::metadata(&script).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script, perms).expect("chmod");
+    script
+}
+
+#[tokio::test]
+async fn generic_cli_adapter_omits_skip_permissions_in_readonly_allowlist_mode() {
+    let dir = tempdir().expect("tempdir");
+    let script = write_echo_script(dir.path());
+
+    let mut adapter = GenericCliAdapter::agy();
+    adapter.binary = script;
+
+    let (tx, _rx) = mpsc::channel(16);
+    let res = adapter
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Plan,
+                prompt: "readonly-prompt".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: true,
+                disable_extensions: true,
+                disable_mcp: true,
+                tools_allowlist: Some("read,grep,find,ls".to_string()),
+                thinking: Some("low".into()),
+                timeout_sec: 5,
+            },
+            tx,
+        )
+        .await
+        .expect("should succeed");
+
+    assert!(res.output_text.contains("ARG=-p"));
+    assert!(res.output_text.contains("ARG=readonly-prompt"));
+    assert!(
+        !res.output_text.contains("--dangerously-skip-permissions"),
+        "read-only mode must not pass --dangerously-skip-permissions"
+    );
+}
+
+#[tokio::test]
+async fn generic_cli_adapter_keeps_skip_permissions_without_allowlist() {
+    let dir = tempdir().expect("tempdir");
+    let script = write_echo_script(dir.path());
+
+    let mut adapter = GenericCliAdapter::agy();
+    adapter.binary = script;
+
+    let (tx, _rx) = mpsc::channel(16);
+    let res = adapter
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Plan,
+                prompt: "full-prompt".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tools_allowlist: None,
+                thinking: None,
+                timeout_sec: 5,
+            },
+            tx,
+        )
+        .await
+        .expect("should succeed");
+
+    assert!(res.output_text.contains("ARG=--dangerously-skip-permissions"));
+}
