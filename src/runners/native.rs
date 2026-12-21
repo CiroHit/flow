@@ -7,6 +7,7 @@ use crate::config::ProviderConfig;
 use crate::error::FlowError;
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::runners::tools::{execute_tool_with_policy, tool_definitions_json};
+use crate::runners::usage::{OpenAiUsageAdapter, UsageAdapter};
 use crate::runners::{BoxFuture, PhaseRequest, PhaseResult, PhaseRunner, RunEvent};
 
 #[derive(Debug, Clone)]
@@ -132,7 +133,7 @@ impl PhaseRunner for NativeOpenAiRunner {
                 });
 
                 let resp = self.post_with_retry(&client, &url, &body).await?;
-                if let Some(usage) = parse_usage(&resp) {
+                if let Some(usage) = OpenAiUsageAdapter.parse_usage_json(&resp) {
                     let _ = events.send(usage).await;
                 }
                 let choice = resp
@@ -261,39 +262,6 @@ pub fn filter_tool_definitions(defs: Value, allowlist: Option<&str>) -> Value {
     )
 }
 
-/// Extracts the server-reported token usage from an OpenAI-compatible response.
-/// Cached and reasoning counts are optional and default to zero.
-pub fn parse_usage(resp: &Value) -> Option<RunEvent> {
-    let usage = resp.get("usage")?;
-    let prompt = usage
-        .get("prompt_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let completion = usage
-        .get("completion_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    if prompt == 0 && completion == 0 {
-        return None;
-    }
-    let cached = usage
-        .pointer("/prompt_tokens_details/cached_tokens")
-        .or_else(|| usage.get("cached_tokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let reasoning = usage
-        .pointer("/completion_tokens_details/reasoning_tokens")
-        .or_else(|| usage.get("reasoning_tokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    Some(RunEvent::Usage {
-        prompt_tokens: prompt,
-        cached_tokens: cached,
-        completion_tokens: completion,
-        reasoning_tokens: reasoning,
-    })
-}
-
 #[cfg(test)]
 mod usage_tests {
     use super::*;
@@ -309,7 +277,7 @@ mod usage_tests {
             }
         });
         assert_eq!(
-            parse_usage(&resp),
+            OpenAiUsageAdapter.parse_usage_json(&resp),
             Some(RunEvent::Usage {
                 prompt_tokens: 23474,
                 cached_tokens: 512,
@@ -321,9 +289,10 @@ mod usage_tests {
 
     #[test]
     fn tolerates_missing_or_empty_usage() {
-        assert_eq!(parse_usage(&json!({})), None);
+        assert_eq!(OpenAiUsageAdapter.parse_usage_json(&json!({})), None);
         assert_eq!(
-            parse_usage(&json!({"usage": {"prompt_tokens": 10, "completion_tokens": 2}})),
+            OpenAiUsageAdapter
+                .parse_usage_json(&json!({"usage": {"prompt_tokens": 10, "completion_tokens": 2}})),
             Some(RunEvent::Usage {
                 prompt_tokens: 10,
                 cached_tokens: 0,
@@ -331,6 +300,9 @@ mod usage_tests {
                 reasoning_tokens: 0
             })
         );
-        assert_eq!(parse_usage(&json!({"usage": {}})), None);
+        assert_eq!(
+            OpenAiUsageAdapter.parse_usage_json(&json!({"usage": {}})),
+            None
+        );
     }
 }

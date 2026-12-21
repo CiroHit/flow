@@ -171,3 +171,59 @@ echo '{{"type":"agent_end","messages":[]}}'
         .expect("--tools flag missing");
     assert_eq!(lines.get(pos + 1).copied(), Some("read,grep,find,ls"));
 }
+
+#[tokio::test]
+async fn pidev_adapter_emits_single_normalized_usage_event() {
+    let dir = tempdir().expect("tempdir");
+    let script = dir.path().join("pi-usage-mock");
+    fs::write(
+        &script,
+        r#"#!/usr/bin/env bash
+echo '{"type":"message_end","usage":{"input":100,"output":10,"cacheRead":50}}'
+echo '{"type":"turn_end","usage":{"input":100,"output":10,"cacheRead":50}}'
+echo '{"type":"agent_end","usage":{"input":12400,"output":620,"cacheRead":9800,"thinkingTokens":210}}'
+"#,
+    )
+    .expect("write script");
+    let mut perms = fs::metadata(&script).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script, perms).expect("chmod");
+
+    let adapter = PiDevAdapter::new(&script);
+    let (tx, mut rx) = mpsc::channel(16);
+
+    adapter
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "test".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: true,
+                disable_extensions: true,
+                disable_mcp: true,
+                tools_allowlist: None,
+                thinking: None,
+                timeout_sec: 10,
+            },
+            tx,
+        )
+        .await
+        .expect("should succeed");
+
+    let mut usage_events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(ev, RunEvent::Usage { .. }) {
+            usage_events.push(ev);
+        }
+    }
+    assert_eq!(
+        usage_events,
+        vec![RunEvent::Usage {
+            prompt_tokens: 22200,
+            cached_tokens: 9800,
+            completion_tokens: 620,
+            reasoning_tokens: 210,
+        }]
+    );
+}
