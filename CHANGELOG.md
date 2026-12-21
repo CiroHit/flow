@@ -2,6 +2,10 @@
 
 All notable changes to `pi-flow` are documented in this file using [Semantic Versioning](https://semver.org/).
 
+## [0.20.0] - 2026-12-21
+
+- Release v0.20.0
+
 ## [0.19.2] - 2026-12-21
 
 * chore(release): publish opt-in defaults for `[harriet]` and `[integrations.memory]` and updated manual
