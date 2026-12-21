@@ -217,7 +217,7 @@ pub struct HarrietConfig {
 impl Default for HarrietConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             binary: "harriet".to_string(),
             mode: "enforce".to_string(),
         }
@@ -256,7 +256,7 @@ pub struct MemoryConfig {
 
 impl Default for MemoryConfig {
     fn default() -> Self {
-        Self { ph_enabled: true }
+        Self { ph_enabled: false }
     }
 }
 

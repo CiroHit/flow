@@ -113,6 +113,26 @@ flow --plan-profile agy --step-profile local-fast "Implement feature X"
 flow config show --profile agy
 ```
 
+### Optional Integrations & Policy Gate
+All sections below are optional and **disabled by default (opt-in)** so `flow` works out of the box without personal services:
+- `[harriet]`: `enabled = false`, `mode = "enforce"` (when enabled, fail-closed if the `harriet` binary is missing).
+- `[integrations.picot]`: `auto_publish_plan = false` (only used when `--picot` / `flow picot` is invoked or enabled).
+- `[integrations.memory]`: `ph_enabled = false` (when enabled, degrades gracefully if offline).
+
+```toml
+[harriet]
+enabled = false             # Default: false (mode = "enforce" | "observe")
+binary = "harriet"
+mode = "enforce"
+
+[integrations.picot]
+url = "http://localhost:3030"
+auto_publish_plan = false   # Default: false
+
+[integrations.memory]
+ph_enabled = false          # Default: false (degrades gracefully if offline)
+```
+
 ---
 
 ## 3. Project Configuration (`.flow.toml`)

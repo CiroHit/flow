@@ -2,6 +2,11 @@
 
 All notable changes to `pi-flow` are documented in this file using [Semantic Versioning](https://semver.org/).
 
+## [0.19.1] - 2026-12-21
+
+* fix(config): make `[harriet]` and `[integrations.memory]` opt-in (`enabled = false`, `ph_enabled = false`) by default for out-of-the-box external use
+* docs(manual): add Optional Integrations & Policy Gate section documenting opt-in defaults
+
 ## [0.19.0] - 2026-12-21
 
 * feat(plan,engine,config): add language-agnostic planning & execution guardrails (`max_turns_per_step`, `plan_gate_mode`, `[verify].error_profile`)
