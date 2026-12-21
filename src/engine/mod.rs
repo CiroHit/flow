@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use crate::config::ProjectConfig;
+use crate::config::{effective_max_turns_per_step, ProjectConfig};
 use crate::context::packer::{pack_context, PackRequest};
 use crate::context::skills::{scan_skills_dir, select_skills, stage_selected_skills};
 use crate::engine::plan::{validate_plan, PlanDocument, PlanTask};
@@ -611,7 +611,7 @@ async fn run_loop_and_handoff(
             ))
         );
 
-        let max_turns = ctx_opts.project_config.max_turns_per_step.unwrap_or(25);
+        let max_turns = effective_max_turns_per_step(&ctx_opts.project_config);
         if stats.turns > max_turns {
             eprintln!(
                 "{}",

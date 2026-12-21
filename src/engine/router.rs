@@ -125,7 +125,9 @@ pub fn resolve_runner_with_model(
             })?;
         let policy = HarrietPolicyGate::from_config(&cfg.global.harriet);
         return Ok(Arc::new(
-            NativeOpenAiRunner::new(spec, provider).with_policy(policy),
+            NativeOpenAiRunner::new(spec, provider)
+                .with_max_turns(cfg.project.max_turns_per_step)
+                .with_policy(policy),
         ));
     }
     Err(FlowError::Config(format!(

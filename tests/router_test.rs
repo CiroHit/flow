@@ -131,3 +131,37 @@ fn profile_override_under_workflow_replaces_workflow_routing() {
     assert_eq!(router.for_phase(PhaseKind::Plan).name(), "pi-dev");
     assert_eq!(router.for_phase(PhaseKind::Step).name(), "pi-dev");
 }
+
+#[test]
+fn native_runner_receives_project_turn_cap_and_engine_check_stays_aligned() {
+    let mut project = ProjectConfig::default();
+    assert_eq!(
+        pi_flow::config::effective_max_turns_per_step(&project),
+        pi_flow::runners::native::DEFAULT_MAX_TOOL_TURNS
+    );
+
+    // Below default: project cap wins.
+    project.max_turns_per_step = Some(7);
+    assert_eq!(pi_flow::config::effective_max_turns_per_step(&project), 7);
+
+    // Above the safety cap: clamped so runner stop and handoff stop stay aligned.
+    project.max_turns_per_step = Some(usize::MAX);
+    assert_eq!(
+        pi_flow::config::effective_max_turns_per_step(&project),
+        pi_flow::runners::native::MAX_TOOL_TURNS_SAFETY_CAP
+    );
+
+    // Router construction with an explicit project cap still resolves native runners.
+    project.max_turns_per_step = Some(30);
+    let cfg = ResolvedConfig {
+        global: Config::default(),
+        project,
+        active_workflow_name: None,
+        active_workflow: None,
+        active_profile_name: "local-fast".into(),
+        active_profile: Config::default().profiles["local-fast"].clone(),
+        project_name: "my-app".into(),
+    };
+    let router = PhaseRouter::from_config(&cfg).expect("router with turn cap");
+    assert_eq!(router.for_phase(PhaseKind::Step).name(), "pi-dev");
+}

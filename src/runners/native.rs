@@ -10,6 +10,19 @@ use crate::runners::tools::{execute_tool_with_policy, tool_definitions_json};
 use crate::runners::usage::{OpenAiUsageAdapter, UsageAdapter};
 use crate::runners::{BoxFuture, PhaseRequest, PhaseResult, PhaseRunner, RunEvent};
 
+/// Default tool-turn cap applied when no explicit cap is configured.
+pub const DEFAULT_MAX_TOOL_TURNS: usize = 25;
+/// Hard safety cap: configured turn limits are clamped to this maximum.
+pub const MAX_TOOL_TURNS_SAFETY_CAP: usize = 100;
+
+/// Resolves the effective tool-turn cap from an optional configured value:
+/// `None` falls back to [`DEFAULT_MAX_TOOL_TURNS`], and any provided value is
+/// clamped to [`MAX_TOOL_TURNS_SAFETY_CAP`].
+pub fn resolve_max_tool_turns(cap: Option<usize>) -> usize {
+    cap.unwrap_or(DEFAULT_MAX_TOOL_TURNS)
+        .min(MAX_TOOL_TURNS_SAFETY_CAP)
+}
+
 #[derive(Debug, Clone)]
 pub struct NativeOpenAiRunner {
     pub name_label: String,
@@ -29,10 +42,17 @@ impl NativeOpenAiRunner {
         Self {
             name_label: name_label.into(),
             provider,
-            max_tool_turns: 25,
+            max_tool_turns: DEFAULT_MAX_TOOL_TURNS,
             api_key,
             policy: None,
         }
+    }
+
+    /// Overrides the tool-turn cap. The value is clamped to
+    /// [`MAX_TOOL_TURNS_SAFETY_CAP`]; `None` restores the default.
+    pub fn with_max_turns(mut self, cap: Option<usize>) -> Self {
+        self.max_tool_turns = resolve_max_tool_turns(cap);
+        self
     }
 
     pub fn with_policy(mut self, policy: HarrietPolicyGate) -> Self {
@@ -260,6 +280,40 @@ pub fn filter_tool_definitions(defs: Value, allowlist: Option<&str>) -> Value {
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod native_runner_test {
+    use super::*;
+
+    fn runner() -> NativeOpenAiRunner {
+        NativeOpenAiRunner::new("test", ProviderConfig::default())
+    }
+
+    #[test]
+    fn defaults_to_25_turns() {
+        assert_eq!(runner().max_tool_turns, 25);
+        assert_eq!(resolve_max_tool_turns(None), 25);
+    }
+
+    #[test]
+    fn clamps_cap_below_safety_max() {
+        assert_eq!(resolve_max_tool_turns(Some(10)), 10);
+        assert_eq!(resolve_max_tool_turns(Some(25)), 25);
+        assert_eq!(runner().with_max_turns(Some(7)).max_tool_turns, 7);
+    }
+
+    #[test]
+    fn clamps_cap_above_safety_max() {
+        assert_eq!(
+            resolve_max_tool_turns(Some(usize::MAX)),
+            MAX_TOOL_TURNS_SAFETY_CAP
+        );
+        assert_eq!(
+            runner().with_max_turns(Some(usize::MAX)).max_tool_turns,
+            MAX_TOOL_TURNS_SAFETY_CAP
+        );
+    }
 }
 
 #[cfg(test)]

@@ -18,6 +18,9 @@ use tokio::sync::mpsc;
 struct MockServerState {
     turn: Arc<AtomicUsize>,
     mode: MockMode,
+    /// For `MockMode::BoundedToolLoop`: number of tool-call turns emitted
+    /// before the final text response.
+    loop_total: usize,
     last_body: Arc<tokio::sync::Mutex<Option<Value>>>,
 }
 
@@ -27,6 +30,7 @@ enum MockMode {
     ToolThenFinal,
     InfiniteLoop,
     DisallowedToolThenFinal,
+    BoundedToolLoop,
 }
 
 async fn chat_completions(
@@ -100,13 +104,45 @@ async fn chat_completions(
                 }
             }]
         })),
+        MockMode::BoundedToolLoop => {
+            if t < state.loop_total {
+                Json(json!({
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{
+                                "id": "call_bounded",
+                                "type": "function",
+                                "function": { "name": "list_files", "arguments": "{\"path\":\".\"}" }
+                            }]
+                        }
+                    }]
+                }))
+            } else {
+                Json(json!({
+                    "choices": [{
+                        "message": { "role": "assistant", "content": "Bounded loop finished OK" }
+                    }]
+                }))
+            }
+        }
     }
 }
 
 async fn spawn_mock_openai(mode: MockMode) -> (String, Arc<tokio::sync::Mutex<Option<Value>>>) {
+    let (url, state) = spawn_mock_openai_with_state(mode, 0).await;
+    (url, state.last_body)
+}
+
+async fn spawn_mock_openai_with_state(
+    mode: MockMode,
+    loop_total: usize,
+) -> (String, MockServerState) {
     let state = MockServerState {
         turn: Arc::new(AtomicUsize::new(0)),
         mode,
+        loop_total,
         last_body: Arc::new(tokio::sync::Mutex::new(None)),
     };
     let app = Router::new()
@@ -117,7 +153,7 @@ async fn spawn_mock_openai(mode: MockMode) -> (String, Arc<tokio::sync::Mutex<Op
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    (format!("http://{addr}"), state.last_body)
+    (format!("http://{addr}"), state)
 }
 
 #[tokio::test]
@@ -252,6 +288,75 @@ async fn allowlist_filters_advertised_tools_and_blocks_dispatch() {
     assert!(
         !names.contains(&"write_file"),
         "write_file must not be advertised when not allowlisted"
+    );
+}
+
+#[tokio::test]
+async fn bounded_cap_via_with_max_turns_stops_infinite_loop() {
+    let dir = tempdir().expect("tempdir");
+    let (url, _body) = spawn_mock_openai(MockMode::InfiniteLoop).await;
+    let mut cfg = ProviderConfig::default_local();
+    cfg.base_url = url;
+    // Low cap (< 25) applied through the additive builder API.
+    let runner = NativeOpenAiRunner::new("native:mock", cfg).with_max_turns(Some(2));
+    let (tx, _rx) = mpsc::channel(16);
+    let err = runner
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "loop".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tools_allowlist: None,
+                thinking: None,
+                timeout_sec: 5,
+            },
+            tx,
+        )
+        .await
+        .expect_err("cap of 2 must stop the infinite tool loop");
+    assert!(matches!(err, FlowError::Runner(m) if m.contains("max_tool_turns")));
+}
+
+#[tokio::test]
+async fn high_cap_via_with_max_turns_allows_more_than_25_tool_loop_turns() {
+    let dir = tempdir().expect("tempdir");
+    // Mock emits 27 tool-call turns (> 25 default cap) then a final text.
+    let loop_turns = 27usize;
+    let (url, state) = spawn_mock_openai_with_state(MockMode::BoundedToolLoop, loop_turns).await;
+    let mut cfg = ProviderConfig::default_local();
+    cfg.base_url = url;
+    let runner = NativeOpenAiRunner::new("native:mock", cfg).with_max_turns(Some(30));
+    let (tx, mut rx) = mpsc::channel(16);
+    // Drain events so sends never block once the buffer fills over 27+ turns.
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let res = runner
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "many turns".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tools_allowlist: None,
+                thinking: None,
+                timeout_sec: 15,
+            },
+            tx,
+        )
+        .await
+        .expect("cap of 30 must allow > 25 tool-loop turns");
+    assert_eq!(res.output_text, "Bounded loop finished OK");
+    // The server saw every tool turn plus the final response: > 25 turns.
+    assert!(
+        state.turn.load(Ordering::SeqCst) > 25,
+        "expected more than 25 mock turns, got {}",
+        state.turn.load(Ordering::SeqCst)
     );
 }
 
