@@ -47,6 +47,8 @@ pub struct PhaseRequest {
     pub tools_allowlist: Option<String>,
     pub thinking: Option<String>,
     pub timeout_sec: u64,
+    /// Optional per-phase turn cap; runners fall back to their default when `None`.
+    pub max_turns: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

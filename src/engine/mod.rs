@@ -305,6 +305,7 @@ where
         skills_path.clone(),
         disable_defaults,
         &ctx_opts.step_thinking,
+        ctx_opts.project_config.max_turns_per_step,
     )
     .await?;
     record_usage(ctx_opts, &stats);
@@ -324,6 +325,7 @@ where
             skills_path,
             disable_defaults,
             &ctx_opts.step_thinking,
+            ctx_opts.project_config.max_turns_per_step,
         )
         .await?;
         record_usage(ctx_opts, &retry_stats);
@@ -588,6 +590,7 @@ async fn run_loop_and_handoff(
             skills_path,
             disable_defaults,
             &ctx_opts.step_thinking,
+            ctx_opts.project_config.max_turns_per_step,
         )
         .await?;
         drop(staged_dir);
@@ -805,6 +808,7 @@ async fn run_loop_and_handoff(
             None,
             true,
             &ctx_opts.step_thinking,
+            ctx_opts.project_config.max_turns_per_step,
         )
         .await?;
         record_usage(ctx_opts, &handoff_stats);
@@ -881,54 +885,54 @@ async fn run_complete_phase(
             block_on_stale: false,
         };
         let push_enabled = ctx_opts.project_config.git.remote.is_some();
-        let res = execute_complete_pipeline_with_bump(
-            &opts.repo_dir,
-            &ctx_opts.project_config,
-            &cato_noop,
-            ctx_opts.harriet_gate.as_ref(),
-            push_enabled,
-            ctx_opts.bump.clone(),
-            opts.goal.as_deref(),
-            opts.yes,
-        )
-        .await;
-        if let Err(err) = res {
-            let err_msg = err.to_string();
-            let is_verify_fail = err_msg.contains("integration error (verify)");
-            if is_verify_fail {
-                eprintln!(
-                    "{}",
-                    color::warn("Verify gate failed; attempting 1 targeted auto-repair step...")
-                );
-                let repair_prompt = format!(
-                    "The repository verify gate failed during `flow complete`.\n\
-                     Fix ONLY the root cause of the failure below with surgical edits, do NOT alter unrelated files, and stop once fixed.\n\n\
-                     Error output:\n```\n{err_msg}\n```\n"
-                );
-                let repair_stats = invoke_phase(
-                    complete_runner,
-                    PhaseKind::Step,
-                    repair_prompt,
-                    opts,
-                    None,
-                    true,
-                    &ctx_opts.step_thinking,
-                )
-                .await?;
-                record_usage(ctx_opts, &repair_stats);
-                execute_complete_pipeline_with_bump(
-                    &opts.repo_dir,
-                    &ctx_opts.project_config,
-                    &cato_noop,
-                    ctx_opts.harriet_gate.as_ref(),
-                    push_enabled,
-                    ctx_opts.bump.clone(),
-                    opts.goal.as_deref(),
-                    opts.yes,
-                )
-                .await?;
-            } else {
-                return Err(err);
+        const MAX_COMPLETE_REPAIRS: usize = 2;
+        let mut repair_attempt = 0usize;
+        loop {
+            let res = execute_complete_pipeline_with_bump(
+                &opts.repo_dir,
+                &ctx_opts.project_config,
+                &cato_noop,
+                ctx_opts.harriet_gate.as_ref(),
+                push_enabled,
+                ctx_opts.bump.clone(),
+                opts.goal.as_deref(),
+                opts.yes,
+            )
+            .await;
+            match res {
+                Ok(()) => break,
+                Err(err) => {
+                    let err_msg = err.to_string();
+                    let is_verify_fail = err_msg.contains("integration error (verify)");
+                    if is_verify_fail && repair_attempt < MAX_COMPLETE_REPAIRS {
+                        repair_attempt += 1;
+                        eprintln!(
+                            "{}",
+                            color::warn(&format!(
+                                "Verify gate failed; attempting targeted auto-repair step ({repair_attempt}/{MAX_COMPLETE_REPAIRS})..."
+                            ))
+                        );
+                        let repair_prompt = format!(
+                            "The repository verify gate failed during `flow complete`.\n\
+                             Fix ONLY the root cause of the failure below with surgical edits, do NOT alter unrelated files, and stop once fixed.\n\n\
+                             Error output:\n```\n{err_msg}\n```\n"
+                        );
+                        let repair_stats = invoke_phase(
+                            complete_runner,
+                            PhaseKind::Step,
+                            repair_prompt,
+                            opts,
+                            None,
+                            true,
+                            &ctx_opts.step_thinking,
+                            ctx_opts.project_config.max_turns_per_step,
+                        )
+                        .await?;
+                        record_usage(ctx_opts, &repair_stats);
+                    } else {
+                        return Err(err);
+                    }
+                }
             }
         }
     } else {
@@ -941,6 +945,7 @@ async fn run_complete_phase(
             None,
             true,
             &ctx_opts.step_thinking,
+            ctx_opts.project_config.max_turns_per_step,
         )
         .await?;
     }
@@ -988,6 +993,7 @@ fn stage_skills_for_query(
     Ok((staged, true))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn invoke_phase(
     runner: &dyn PhaseRunner,
     phase: PhaseKind,
@@ -996,6 +1002,7 @@ async fn invoke_phase(
     skills_dir: Option<PathBuf>,
     disable_default_skills: bool,
     step_thinking: &str,
+    max_turns: Option<usize>,
 ) -> Result<RenderStats, FlowError> {
     let (tx, rx) = mpsc::channel::<RunEvent>(64);
     let ui_task = spawn_console_renderer(rx);
@@ -1023,6 +1030,7 @@ async fn invoke_phase(
         tools_allowlist: None,
         thinking,
         timeout_sec: opts.timeout_sec,
+        max_turns,
     };
     let res = runner.run(req, tx).await;
     let stats = ui_task.await.unwrap_or_default();

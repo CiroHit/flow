@@ -37,6 +37,7 @@ async fn generic_cli_adapter_captures_output_and_errors_and_timeout() {
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 5,
+                max_turns: None,
             },
             tx,
         )
@@ -77,6 +78,7 @@ async fn generic_cli_adapter_captures_output_and_errors_and_timeout() {
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 1,
+                max_turns: None,
             },
             tx2,
         )
@@ -120,6 +122,7 @@ async fn generic_cli_adapter_omits_skip_permissions_in_readonly_allowlist_mode()
                 tools_allowlist: Some("read,grep,find,ls".to_string()),
                 thinking: Some("low".into()),
                 timeout_sec: 5,
+                max_turns: None,
             },
             tx,
         )
@@ -156,6 +159,7 @@ async fn generic_cli_adapter_keeps_skip_permissions_without_allowlist() {
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 5,
+                max_turns: None,
             },
             tx,
         )
