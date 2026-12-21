@@ -502,6 +502,78 @@ pub fn load_resolved_config(
     })
 }
 
+/// Apply a CLI `--profile` override: the explicit profile wins over any workflow,
+/// so the active workflow is cleared and `project.workflow`/`project.profile` are
+/// updated to keep the engine banner consistent with the real resolved profile.
+pub fn apply_profile_override(
+    resolved: &mut ResolvedConfig,
+    profile: Option<String>,
+) -> Result<(), FlowError> {
+    if let Some(prof_name) = profile {
+        let prof = resolved
+            .global
+            .profiles
+            .get(&prof_name)
+            .cloned()
+            .ok_or_else(|| FlowError::Config(format!("unknown profile '{prof_name}' in config")))?;
+        resolved.active_workflow_name = None;
+        resolved.active_workflow = None;
+        resolved.active_profile_name = prof_name.clone();
+        resolved.active_profile = prof;
+        resolved.project.workflow = None;
+        resolved.project.profile = Some(prof_name);
+    }
+    Ok(())
+}
+
+/// Runner specs of the phases actually driven by the active profile/workflow.
+pub fn active_runner_specs(resolved: &ResolvedConfig) -> Vec<String> {
+    let mut specs = Vec::new();
+    if let Some(wf) = &resolved.active_workflow {
+        let mut push_for = |prof_name: &str, field: fn(&ProfileConfig) -> &str| {
+            if let Some(p) = resolved.global.profiles.get(prof_name) {
+                specs.push(p.runner_for_phase(field(p)).to_string());
+            }
+        };
+        push_for(&wf.plan, |p| &p.plan_runner);
+        push_for(&wf.step, |p| &p.step_runner);
+        push_for(&wf.triage, |p| &p.triage_runner);
+        push_for(&wf.handoff, |p| &p.handoff_runner);
+        push_for(&wf.complete, |p| &p.complete_runner);
+    } else {
+        let p = &resolved.active_profile;
+        specs.push(p.runner_for_phase(&p.plan_runner).to_string());
+        specs.push(p.runner_for_phase(&p.step_runner).to_string());
+        specs.push(p.runner_for_phase(&p.triage_runner).to_string());
+        specs.push(p.runner_for_phase(&p.handoff_runner).to_string());
+        specs.push(p.runner_for_phase(&p.complete_runner).to_string());
+    }
+    specs
+}
+
+/// The provider actually used by the runner specs of the active profile/workflow
+/// (first `native:<provider>` spec wins). Providers unused by the active
+/// configuration are never considered.
+pub fn used_provider(resolved: &ResolvedConfig) -> Option<&ProviderConfig> {
+    active_runner_specs(resolved)
+        .iter()
+        .filter_map(|s| s.strip_prefix("native:"))
+        .filter_map(|name| resolved.global.providers.get(name))
+        .next()
+}
+
+/// Timeout in seconds of the provider actually used (0 means "no timeout").
+pub fn provider_timeout_sec(resolved: &ResolvedConfig) -> u64 {
+    used_provider(resolved).map(|p| p.timeout_sec).unwrap_or(0)
+}
+
+/// `max_prompt_tokens` of the provider actually used, with the historical fallback.
+pub fn provider_prompt_tokens(resolved: &ResolvedConfig) -> usize {
+    used_provider(resolved)
+        .map(|p| p.max_prompt_tokens)
+        .unwrap_or(28_000)
+}
+
 pub fn init_project_config(repo_dir: &Path, force: bool) -> Result<PathBuf, FlowError> {
     let path = repo_dir.join(".flow.toml");
     if path.exists() && !force {

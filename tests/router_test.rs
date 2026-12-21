@@ -104,3 +104,30 @@ fn routes_hybrid_workflow_across_distinct_profiles() {
     assert_eq!(router.for_phase(PhaseKind::Handoff).name(), "native:local");
     assert_eq!(router.for_phase(PhaseKind::Complete).name(), "native:local");
 }
+
+#[test]
+fn profile_override_under_workflow_replaces_workflow_routing() {
+    let global = Config::default();
+    let mut resolved = ResolvedConfig {
+        active_workflow_name: Some("hybrid".into()),
+        active_workflow: Some(global.workflows["hybrid"].clone()),
+        active_profile_name: "local-fast".into(),
+        active_profile: global.profiles["local-fast"].clone(),
+        global,
+        project: ProjectConfig::default(),
+        project_name: "my-app".into(),
+    };
+
+    pi_flow::config::apply_profile_override(&mut resolved, Some("local-fast".into()))
+        .expect("override");
+
+    assert!(resolved.active_workflow.is_none());
+    assert!(resolved.active_workflow_name.is_none());
+    assert_eq!(resolved.project.workflow, None);
+    assert_eq!(resolved.project.profile.as_deref(), Some("local-fast"));
+
+    // Router now follows the overridden profile only (hybrid plan was agy).
+    let router = PhaseRouter::from_config(&resolved).expect("router after override");
+    assert_eq!(router.for_phase(PhaseKind::Plan).name(), "pi-dev");
+    assert_eq!(router.for_phase(PhaseKind::Step).name(), "pi-dev");
+}

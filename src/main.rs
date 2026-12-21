@@ -4,8 +4,9 @@ use clap::{Parser, Subcommand};
 
 use pi_flow::benchmark::BenchmarkManifest;
 use pi_flow::config::{
-    default_global_config_path, expand_tilde, init_project_config, load_resolved_config,
-    setup_global_config, upgrade_global_config, ResolvedConfig,
+    apply_profile_override, default_global_config_path, expand_tilde, init_project_config,
+    load_resolved_config, provider_prompt_tokens, provider_timeout_sec, setup_global_config,
+    upgrade_global_config, ResolvedConfig,
 };
 use pi_flow::context::skills::default_skills_root;
 use pi_flow::doctor::run_doctor;
@@ -933,23 +934,8 @@ async fn execute_workflow_with_bump(
     res.map(|_| ())
 }
 
-fn provider_timeout_sec(cfg: &ResolvedConfig) -> u64 {
-    cfg.global
-        .providers
-        .values()
-        .map(|p| p.timeout_sec)
-        .max()
-        .unwrap_or(0)
-}
-
 fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
-    let provider_prompt_tokens = cfg
-        .global
-        .providers
-        .values()
-        .map(|p| p.max_prompt_tokens)
-        .min()
-        .unwrap_or(28_000);
+    let provider_prompt_tokens = provider_prompt_tokens(cfg);
     let budget = cfg
         .active_profile
         .context_window
@@ -1024,25 +1010,6 @@ fn apply_workflow_override(
         resolved.active_workflow_name = Some(wf_name.clone());
         resolved.active_workflow = Some(wf);
         resolved.project.workflow = Some(wf_name);
-    }
-    Ok(())
-}
-
-fn apply_profile_override(
-    resolved: &mut ResolvedConfig,
-    profile: Option<String>,
-) -> Result<(), FlowError> {
-    if let Some(prof_name) = profile {
-        let prof = resolved
-            .global
-            .profiles
-            .get(&prof_name)
-            .cloned()
-            .ok_or_else(|| FlowError::Config(format!("unknown profile '{prof_name}' in config")))?;
-        resolved.active_workflow_name = None;
-        resolved.active_workflow = None;
-        resolved.active_profile_name = prof_name;
-        resolved.active_profile = prof;
     }
     Ok(())
 }
