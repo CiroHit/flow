@@ -2,6 +2,10 @@
 
 All notable changes to `pi-flow` are documented in this file using [Semantic Versioning](https://semver.org/).
 
+## [0.19.2] - 2026-12-21
+
+* chore(release): publish opt-in defaults for `[harriet]` and `[integrations.memory]` and updated manual
+
 ## [0.19.1] - 2026-12-21
 
 * fix(config): make `[harriet]` and `[integrations.memory]` opt-in (`enabled = false`, `ph_enabled = false`) by default for out-of-the-box external use
