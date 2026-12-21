@@ -532,6 +532,13 @@ pub fn apply_profile_override(
     Ok(())
 }
 
+/// Effective per-step turn cap, shared by the native runner (via
+/// `NativeOpenAiRunner::with_max_turns`) and the engine end-of-step check,
+/// so runner stop and handoff stop stay aligned. Clamped to the safety cap.
+pub fn effective_max_turns_per_step(project: &ProjectConfig) -> usize {
+    crate::runners::native::resolve_max_tool_turns(project.max_turns_per_step)
+}
+
 /// Runner specs of the phases actually driven by the active profile/workflow.
 pub fn active_runner_specs(resolved: &ResolvedConfig) -> Vec<String> {
     let mut specs = Vec::new();
