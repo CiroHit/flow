@@ -274,6 +274,10 @@ pub struct ProjectConfig {
     pub workflow: Option<String>,
     pub profile: Option<String>,
     pub pinned_skills: Vec<String>,
+    /// Optional per-step turn cap (default: 25 when omitted).
+    pub max_turns_per_step: Option<usize>,
+    /// Plan Gate mode for decomposition warnings: "warn" (default) or "block".
+    pub plan_gate_mode: Option<String>,
     pub verify: VerifyConfig,
     pub git: GitConfig,
     pub deploy: DeployConfig,
@@ -311,6 +315,8 @@ impl Default for ContextConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct VerifyConfig {
     pub gate: Option<String>,
+    /// Optional diagnostic extractor preset: "auto" (default), "generic", "cargo", "ts", "python", or "java".
+    pub error_profile: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -593,6 +599,8 @@ pub fn init_project_config(repo_dir: &Path, force: bool) -> Result<PathBuf, Flow
         workflow: Some("local".to_string()),
         profile: Some("local-fast".to_string()),
         pinned_skills: Vec::new(),
+        max_turns_per_step: None,
+        plan_gate_mode: None,
         verify: VerifyConfig::default(),
         git: GitConfig {
             remote: Some("origin".to_string()),
@@ -606,7 +614,14 @@ pub fn init_project_config(repo_dir: &Path, force: bool) -> Result<PathBuf, Flow
 
     let serialized = toml::to_string_pretty(&cfg)
         .map_err(|e| FlowError::Config(format!("failed to serialize .flow.toml: {e}")))?;
-    fs::write(&path, serialized)?;
+    let with_comments = format!(
+        "{serialized}\n# Optional execution & planning guardrails (uncomment to override defaults):\n\
+         # max_turns_per_step = 25          # Per-step turn cap (default: 25) to avoid runaway retry loops\n\
+         # plan_gate_mode = \"warn\"          # Plan Gate mode: \"warn\" (default) or \"block\" on risky combined refactors\n\
+         # [verify]\n\
+         # error_profile = \"auto\"           # Diagnostic extractor: \"auto\" | \"generic\" | \"cargo\" | \"ts\" | \"python\" | \"java\"\n"
+    );
+    fs::write(&path, with_comments)?;
     Ok(path)
 }
 
@@ -628,7 +643,14 @@ pub fn setup_global_config(config_path: &Path, force: bool) -> Result<PathBuf, F
     }
     let serialized = toml::to_string_pretty(&cfg)
         .map_err(|e| FlowError::Config(format!("failed to serialize config.toml: {e}")))?;
-    fs::write(config_path, serialized)?;
+    let with_comments = format!(
+        "{serialized}\n# Optional project-level guardrails (can be set per repo in .flow.toml):\n\
+         # max_turns_per_step = 25          # Default per-step turn cap across runners (native & external)\n\
+         # plan_gate_mode = \"warn\"          # \"warn\" (default) or \"block\" when a task mixes signature change + call-sites + tests\n\
+         # [verify]\n\
+         # error_profile = \"auto\"           # Diagnostic extractor: \"auto\" | \"generic\" | \"cargo\" | \"ts\" | \"python\" | \"java\"\n"
+    );
+    fs::write(config_path, with_comments)?;
     Ok(config_path.to_path_buf())
 }
 

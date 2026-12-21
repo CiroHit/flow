@@ -2,6 +2,12 @@
 
 All notable changes to `pi-flow` are documented in this file using [Semantic Versioning](https://semver.org/).
 
+## [0.19.0] - 2026-12-21
+
+* feat(plan,engine,config): add language-agnostic planning & execution guardrails (`max_turns_per_step`, `plan_gate_mode`, `[verify].error_profile`)
+* feat(engine): add `verify_extract` compact multi-language error extractor (`auto`, `generic`, `cargo`, `ts`, `python`, `java`)
+* feat(config): include commented guardrail defaults in `flow init` and `flow setup` templates; align `NativeOpenAiRunner::max_tool_turns` to 25
+
 ## [0.18.0] - 2026-12-21
 
 - Release v0.18.0

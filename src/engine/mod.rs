@@ -1,5 +1,6 @@
 pub mod plan;
 pub mod router;
+pub mod verify_extract;
 
 use std::future::Future;
 use std::io::{self, Write};
@@ -369,6 +370,17 @@ where
         for w in &gate_warnings {
             eprintln!("{}", color::warn(&format!("Plan Gate warning: {w}")));
         }
+        if ctx_opts
+            .project_config
+            .plan_gate_mode
+            .as_deref()
+            .is_some_and(|m| m.eq_ignore_ascii_case("block"))
+        {
+            return Err(FlowError::PolicyDenied(format!(
+                "Plan Gate blocked plan with {} warning(s) (plan_gate_mode = \"block\")",
+                gate_warnings.len()
+            )));
+        }
     }
     println!();
 
@@ -599,6 +611,26 @@ async fn run_loop_and_handoff(
             ))
         );
 
+        let max_turns = ctx_opts.project_config.max_turns_per_step.unwrap_or(25);
+        if stats.turns > max_turns {
+            eprintln!(
+                "{}",
+                color::warn(&format!(
+                    "Step {i} exceeded max_turns_per_step ({} > {max_turns}); stopping and recording handoff.",
+                    stats.turns
+                ))
+            );
+            append_progress_diagnostic(
+                &opts.repo_dir,
+                next,
+                &format!(
+                    "Stopped step: turn cap exceeded ({} > max_turns_per_step={max_turns}). Split this task before resuming.",
+                    stats.turns
+                ),
+            );
+            stalled = true;
+            break;
+        }
         let mut after = PlanDocument::from_file(plan_path)?.count_remaining();
         let mut retry_on_verify_failure = false;
         if after >= before {
@@ -664,8 +696,12 @@ async fn run_loop_and_handoff(
                             }
                         }
                         last_verify_failure = Some(if !err_output.is_empty() {
+                            let compact = crate::engine::verify_extract::extract_verify_diagnostics(
+                                &err_output,
+                                ctx_opts.project_config.verify.error_profile.as_deref(),
+                            );
                             format!(
-                                "Previous attempt failed Verify `{verify_cmd}`:\n```\n{err_output}\n```\nFix the issue and make sure Verify passes."
+                                "Previous attempt failed Verify `{verify_cmd}`:\n```\n{compact}\n```\nFix the issue and make sure Verify passes."
                             )
                         } else {
                             format!(
@@ -991,6 +1027,28 @@ async fn invoke_phase(
     let res = runner.run(req, tx).await;
     let stats = ui_task.await.unwrap_or_default();
     res.map(|_| stats)
+}
+
+fn append_progress_diagnostic(repo_dir: &Path, task: Option<&PlanTask>, note: &str) {
+    use std::io::Write;
+    let progress_path = repo_dir.join("PROGRESS.md");
+    let label = task
+        .map(|t| match &t.id {
+            Some(id) => format!("{id} — {}", t.title),
+            None => t.title.clone(),
+        })
+        .unwrap_or_else(|| "Task".to_string());
+    let entry = format!(
+        "\n## {label} [{}]\n- **Guardrail**: {note}\n",
+        now_timestamp()
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&progress_path)
+    {
+        let _ = f.write_all(entry.as_bytes());
+    }
 }
 
 fn append_progress_entry(repo_dir: &Path, task: Option<&PlanTask>, verify_cmd: &str) {

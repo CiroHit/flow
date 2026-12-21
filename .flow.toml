@@ -40,3 +40,9 @@ max_rule_tokens = 400
 "src/context/**" = "Keep context loading stack-agnostic, deterministic, and bounded by hard budgets."
 "src/runners/**" = "Use the UsageAdapter trait for token usage parsing; emit RunEvent::TurnStart and RunEvent::Usage."
 "tests/**" = "Isolate tests in TempDir; never mutate ~/.config/flow or ~/.local/state/flow/runs.db."
+
+# Optional execution & planning guardrails (uncomment to override defaults):
+# max_turns_per_step = 25          # Per-step turn cap (default: 25) to avoid runaway retry loops
+# plan_gate_mode = "warn"          # Plan Gate mode: "warn" (default) or "block" on risky combined refactors
+# [verify]
+# error_profile = "auto"           # Diagnostic extractor: "auto" | "generic" | "cargo" | "ts" | "python" | "java"

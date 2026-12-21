@@ -29,7 +29,7 @@ impl NativeOpenAiRunner {
         Self {
             name_label: name_label.into(),
             provider,
-            max_tool_turns: 20,
+            max_tool_turns: 25,
             api_key,
             policy: None,
         }

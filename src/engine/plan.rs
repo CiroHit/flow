@@ -268,8 +268,50 @@ pub fn validate_plan(doc: &PlanDocument, max_files_per_step: usize) -> Vec<Strin
                 warnings.push(format!("{label}: unsafe path '{f}'"));
             }
         }
+        if looks_like_combined_signature_migration(task) {
+            warnings.push(format!(
+                "{label}: combines signature/sync-contract change with call-site migration and/or tests in one step; split into (A) new API/shim, (B) migrate call-sites per module, (C) remove shim & update tests"
+            ));
+        }
     }
     warnings
+}
+
+/// Language-agnostic heuristic detecting tasks that mix a public contract/concurrency
+/// change with call-site migration and test updates in the same micro-task.
+fn looks_like_combined_signature_migration(task: &PlanTask) -> bool {
+    let lower = task.title.to_lowercase();
+    let changes_contract = [
+        "sync -> async",
+        "sync to async",
+        "make async",
+        "to async",
+        "completablefuture",
+        "promise<",
+        "signature",
+        "interface ",
+        "trait ",
+        "protocol ",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw));
+    let migrates_callers = [
+        "call-site",
+        "call site",
+        "caller",
+        "callers",
+        "all call",
+        "update all",
+        "migrate",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw));
+    let touches_tests = lower.contains("test")
+        || task
+            .files
+            .iter()
+            .any(|f| f.contains("test") || f.contains("spec"));
+    changes_contract && (migrates_callers && touches_tests)
 }
 
 pub fn archive_plan_to_spec(

@@ -179,3 +179,11 @@ Tip: keep per-step `Verify:` commands fast and targeted (`npx vitest run <file> 
 | `flow history` | Show recent runs stored in SQLite (`~/.local/state/flow/runs.db`) |
 | `flow benchmark schema` | Print the canonical `flow.benchmark.manifest/v1` JSON example |
 | `flow benchmark manifest [--run-id ID] [--profile name] [--out file.json]` | Export a JSON benchmark manifest for a recorded run (defaults to latest run) |
+
+### Optional Planning & Execution Guardrails (Language-Agnostic)
+
+All keys are optional (`#[serde(default)]`) and keep existing `.flow.toml` files backwards-compatible:
+
+- `max_turns_per_step = 25` — per-step turn cap (aligned with `NativeOpenAiRunner`). If exceeded, `flow` stops cleanly, logs a diagnostic note to `PROGRESS.md`, and triggers handoff without corrupting `PLAN.md`.
+- `plan_gate_mode = "warn"` — `"warn"` (default) or `"block"`. Flags tasks that mix a signature/concurrency contract change (e.g. `sync -> async`), call-site migration, and test updates in one step.
+- `[verify].error_profile = "auto"` — diagnostic extractor used on failed verify retries (`"auto"`, `"generic"`, `"cargo"`, `"ts"`, `"python"`, `"java"`): sends a short head + top 3 diagnostic lines + short tail instead of noisy logs.
