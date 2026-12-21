@@ -140,7 +140,8 @@ impl PhaseRunner for NativeOpenAiRunner {
                 filter_tool_definitions(tool_definitions_json(), req.tools_allowlist.as_deref());
             let mut final_text = String::new();
 
-            for _turn in 0..self.max_tool_turns {
+            let max_turns = req.max_turns.unwrap_or(self.max_tool_turns);
+            for _turn in 0..max_turns {
                 let _ = events.send(RunEvent::TurnStart).await;
                 let body = json!({
                     "model": self.provider.model,
@@ -248,7 +249,7 @@ impl PhaseRunner for NativeOpenAiRunner {
 
             Err(FlowError::Runner(format!(
                 "native runner exceeded max_tool_turns ({})",
-                self.max_tool_turns
+                max_turns
             )))
         })
     }

@@ -327,6 +327,76 @@ async fn bounded_cap_via_with_max_turns_stops_infinite_loop() {
 }
 
 #[tokio::test]
+async fn request_max_turns_overrides_runner_default() {
+    let dir = tempdir().expect("tempdir");
+
+    // 1. Low per-request cap stops an InfiniteLoop even with a high runner cap.
+    let (url1, _body1) = spawn_mock_openai(MockMode::InfiniteLoop).await;
+    let mut cfg1 = ProviderConfig::default_local();
+    cfg1.base_url = url1;
+    let runner1 = NativeOpenAiRunner::new("native:mock", cfg1).with_max_turns(Some(30));
+    let (tx1, _rx1) = mpsc::channel(16);
+    let err1 = runner1
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "loop".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tools_allowlist: None,
+                thinking: None,
+                timeout_sec: 15,
+                max_turns: Some(2),
+            },
+            tx1,
+        )
+        .await
+        .expect_err("per-request cap of 2 must stop the infinite tool loop");
+    assert!(
+        matches!(&err1, FlowError::Runner(m) if m.contains("max_tool_turns (2)")),
+        "error must report the per-request cap, got: {err1:?}"
+    );
+
+    // 2. max_turns: None falls back to the runner's max_tool_turns: a run
+    // with 3 tool-call turns exceeds the default runner cap of 2 and errors.
+    let (url2, state2) =
+        spawn_mock_openai_with_state(MockMode::BoundedToolLoop, 3).await;
+    let mut cfg2 = ProviderConfig::default_local();
+    cfg2.base_url = url2;
+    let mut runner2 = NativeOpenAiRunner::new("native:mock", cfg2);
+    runner2.max_tool_turns = 2;
+    let (tx2, _rx2) = mpsc::channel(16);
+    let err2 = runner2
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "bounded".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tools_allowlist: None,
+                thinking: None,
+                timeout_sec: 15,
+                max_turns: None,
+            },
+            tx2,
+        )
+        .await
+        .expect_err("max_turns None must fall back to max_tool_turns");
+    assert!(
+        matches!(&err2, FlowError::Runner(m) if m.contains("max_tool_turns (2)")),
+        "fallback error must report max_tool_turns, got: {err2:?}"
+    );
+    // The runner cap was actually used: exactly 2 mock turns were served.
+    assert_eq!(state2.turn.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn high_cap_via_with_max_turns_allows_more_than_25_tool_loop_turns() {
     let dir = tempdir().expect("tempdir");
     // Mock emits 27 tool-call turns (> 25 default cap) then a final text.
