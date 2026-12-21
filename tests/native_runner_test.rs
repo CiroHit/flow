@@ -179,6 +179,7 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 5,
+                max_turns: None,
             },
             tx1,
         )
@@ -205,6 +206,7 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 5,
+                max_turns: None,
             },
             tx2,
         )
@@ -232,6 +234,7 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 5,
+                max_turns: None,
             },
             tx3,
         )
@@ -261,6 +264,7 @@ async fn allowlist_filters_advertised_tools_and_blocks_dispatch() {
                 tools_allowlist: Some("read_file".to_string()),
                 thinking: None,
                 timeout_sec: 5,
+                max_turns: None,
             },
             tx,
         )
@@ -313,6 +317,7 @@ async fn bounded_cap_via_with_max_turns_stops_infinite_loop() {
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 5,
+                max_turns: None,
             },
             tx,
         )
@@ -346,6 +351,7 @@ async fn high_cap_via_with_max_turns_allows_more_than_25_tool_loop_turns() {
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 15,
+                max_turns: None,
             },
             tx,
         )

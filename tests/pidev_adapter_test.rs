@@ -47,6 +47,7 @@ echo '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","d
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 10,
+                max_turns: None,
             },
             tx,
         )
@@ -105,6 +106,7 @@ exit 7
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 10,
+                max_turns: None,
             },
             tx,
         )
@@ -157,6 +159,7 @@ echo '{{"type":"agent_end","messages":[]}}'
                 tools_allowlist: Some("read,grep,find,ls".into()),
                 thinking: Some("low".into()),
                 timeout_sec: 10,
+                max_turns: None,
             },
             tx,
         )
@@ -205,6 +208,7 @@ echo '{"type":"agent_end","usage":{"input":12400,"output":620,"cacheRead":9800,"
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 10,
+                max_turns: None,
             },
             tx,
         )
