@@ -1068,6 +1068,9 @@ fn apply_phase_profile_overrides(
         })?;
         resolved.active_profile.plan_runner =
             runner_with_profile_model(&prof.plan_runner, prof.model.as_deref());
+        if let Some(wf) = resolved.active_workflow.as_mut() {
+            wf.plan = plan_name.clone();
+        }
     }
     if let Some(step_name) = step_profile {
         let prof = resolved
@@ -1087,6 +1090,9 @@ fn apply_phase_profile_overrides(
         resolved.active_profile.max_chars_per_file = prof.max_chars_per_file;
         resolved.active_profile.context_window = prof.context_window;
         resolved.active_profile.step_thinking = prof.step_thinking;
+        if let Some(wf) = resolved.active_workflow.as_mut() {
+            wf.step = step_name.clone();
+        }
     }
     Ok(())
 }
