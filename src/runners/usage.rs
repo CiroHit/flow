@@ -59,14 +59,35 @@ pub struct PiDevUsageAdapter;
 impl UsageAdapter for PiDevUsageAdapter {
     fn parse_usage_json(&self, val: &Value) -> Option<RunEvent> {
         let ev_type = val.get("type").and_then(Value::as_str).unwrap_or("");
-        if !matches!(ev_type, "message_end" | "turn_end" | "agent_end" | "usage") {
+        // `pi` repeats cumulative usage on `message_end` and `turn_end` before the
+        // final `agent_end` snapshot. Since consumers aggregate every Usage event,
+        // only the final cumulative snapshot is reported to avoid double counting.
+        if !matches!(ev_type, "agent_end" | "usage") {
             return None;
         }
         let usage = val
             .get("usage")
             .or_else(|| val.pointer("/message/usage"))
             .or_else(|| val.pointer("/assistantMessage/usage"))?;
-        extract_usage_from_obj(usage)
+        let ev = extract_usage_from_obj(usage)?;
+        // pi reports `input` excluding cached reads; align with the OpenAI
+        // convention where prompt_tokens includes cached tokens.
+        if let RunEvent::Usage {
+            prompt_tokens,
+            cached_tokens,
+            completion_tokens,
+            reasoning_tokens,
+        } = ev
+        {
+            Some(RunEvent::Usage {
+                prompt_tokens: prompt_tokens.saturating_add(cached_tokens),
+                cached_tokens,
+                completion_tokens,
+                reasoning_tokens,
+            })
+        } else {
+            None
+        }
     }
 }
 
@@ -127,18 +148,33 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn pidev_adapter_parses_message_end_usage() {
+    fn pidev_adapter_parses_agent_end_usage_only_once() {
         let adapter = PiDevUsageAdapter;
-        let line = r#"{"type":"message_end","message":{"role":"assistant","usage":{"input":12400,"output":620,"cacheRead":9800,"thinkingTokens":210}}}"#;
+        let line = r#"{"type":"agent_end","usage":{"input":12400,"output":620,"cacheRead":9800,"thinkingTokens":210}}"#;
+        // prompt_tokens = input + cacheRead (pi `input` excludes cached reads).
         assert_eq!(
             adapter.parse_usage_line(line),
             Some(RunEvent::Usage {
-                prompt_tokens: 12400,
+                prompt_tokens: 22200,
                 cached_tokens: 9800,
                 completion_tokens: 620,
                 reasoning_tokens: 210,
             })
         );
+    }
+
+    #[test]
+    fn pidev_adapter_ignores_intermediate_usage_events() {
+        let adapter = PiDevUsageAdapter;
+        for t in ["message_end", "turn_end"] {
+            let line =
+                format!(r#"{{"type":"{t}","usage":{{"input":100,"output":10,"cacheRead":50}}}}"#);
+            assert_eq!(
+                adapter.parse_usage_line(&line),
+                None,
+                "{t} must not emit usage"
+            );
+        }
     }
 
     #[test]

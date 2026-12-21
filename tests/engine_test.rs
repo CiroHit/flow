@@ -1,7 +1,9 @@
 use std::fs;
 use std::sync::{Arc, Mutex};
 
-use pi_flow::engine::{run_workflow, WorkflowMode, WorkflowOptions, WorkflowOutcome};
+use pi_flow::engine::{
+    run_step_verify, run_workflow, WorkflowMode, WorkflowOptions, WorkflowOutcome,
+};
 use pi_flow::error::FlowError;
 use pi_flow::runners::{BoxFuture, PhaseKind, PhaseRequest, PhaseResult, PhaseRunner, RunEvent};
 use tempfile::tempdir;
@@ -68,6 +70,42 @@ impl PhaseRunner for MockRunner {
             })
         })
     }
+}
+
+#[test]
+fn safe_resolve_path_blocks_symlink_escape_via_existing_ancestor() {
+    use pi_flow::runners::tools::safe_resolve_path;
+
+    let repo = tempdir().expect("repo tempdir");
+    let outside = tempdir().expect("outside tempdir");
+    std::os::unix::fs::symlink(outside.path(), repo.path().join("link")).expect("symlink");
+
+    // Existing file behind the symlinked ancestor must be rejected.
+    fs::write(outside.path().join("secret.txt"), "secret").expect("write");
+    let err = safe_resolve_path(repo.path(), "link/secret.txt").expect_err("must reject");
+    assert!(matches!(err, FlowError::PolicyDenied(_)), "got: {err:?}");
+
+    // Missing file under the symlinked ancestor must be rejected too.
+    let err = safe_resolve_path(repo.path(), "link/new/file.txt").expect_err("must reject");
+    assert!(matches!(err, FlowError::PolicyDenied(_)), "got: {err:?}");
+
+    // Legitimate paths still resolve.
+    fs::create_dir_all(repo.path().join("src")).expect("mkdir");
+    let ok = safe_resolve_path(repo.path(), "src/new.rs").expect("resolve");
+    assert!(ok.starts_with(fs::canonicalize(repo.path()).unwrap()));
+}
+
+#[tokio::test]
+async fn run_step_verify_reports_success_and_failure_without_gate() {
+    let dir = tempdir().expect("tempdir");
+
+    let (ok, err) = run_step_verify(dir.path(), "echo fine", None).await;
+    assert!(ok);
+    assert!(err.is_empty());
+
+    let (ok, err) = run_step_verify(dir.path(), "echo boom >&2; exit 3", None).await;
+    assert!(!ok);
+    assert!(err.contains("boom"), "got: {err}");
 }
 
 #[tokio::test]
@@ -224,4 +262,251 @@ async fn plan_only_and_dry_run_never_invoke_step() {
         .expect("dry run");
     assert_eq!(res2, WorkflowOutcome::DryRun { remaining: 3 });
     assert_eq!(runner.recorded_calls(), vec![PhaseKind::Plan]);
+}
+
+// ---------------------------------------------------------------------------
+// T10: usage_totals accumulation across PLAN retry, HANDOFF, and
+// COMPLETE auto-repair retry tokens.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct UsageTrackingRunner {
+    calls: Arc<Mutex<Vec<PhaseKind>>>,
+    plan_calls: Arc<Mutex<usize>>,
+    /// Number of leading Plan invocations that fail to write PLAN.md.
+    skip_first_plans: usize,
+    step_counter: Arc<Mutex<usize>>,
+    /// When set, the COMPLETE auto-repair step creates this file.
+    repair_flag: Option<std::path::PathBuf>,
+}
+
+impl UsageTrackingRunner {
+    fn new() -> Self {
+        Self {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            plan_calls: Arc::new(Mutex::new(0)),
+            skip_first_plans: 0,
+            step_counter: Arc::new(Mutex::new(0)),
+            repair_flag: None,
+        }
+    }
+
+    fn recorded_calls(&self) -> Vec<PhaseKind> {
+        self.calls.lock().expect("lock").clone()
+    }
+}
+
+impl PhaseRunner for UsageTrackingRunner {
+    fn name(&self) -> &str {
+        "usage-tracking-mock"
+    }
+
+    fn run<'a>(
+        &'a self,
+        req: PhaseRequest,
+        events: mpsc::Sender<RunEvent>,
+    ) -> BoxFuture<'a, Result<PhaseResult, FlowError>> {
+        Box::pin(async move {
+            self.calls.lock().expect("lock").push(req.phase);
+            let (prompt, cached, completion, reasoning) = match req.phase {
+                PhaseKind::Plan => (10, 1, 5, 2),
+                PhaseKind::Step => {
+                    if req.prompt.contains("verify gate failed") {
+                        // Auto-repair step for the COMPLETE phase.
+                        if let Some(flag) = &self.repair_flag {
+                            std::fs::write(flag, b"fixed").expect("write repair flag");
+                        }
+                        (7, 0, 3, 0)
+                    } else {
+                        let mut count = self.step_counter.lock().expect("lock");
+                        *count += 1;
+                        let plan_path = req.repo_dir.join("PLAN.md");
+                        let content = std::fs::read_to_string(&plan_path)?;
+                        std::fs::write(&plan_path, content.replacen("- [ ] ", "- [x] ", 1))?;
+                        (0, 0, 2, 0)
+                    }
+                }
+                PhaseKind::Handoff => (0, 0, 0, 3),
+                PhaseKind::Complete => (5, 0, 0, 0),
+                PhaseKind::Triage => (0, 0, 0, 0),
+            };
+            let _ = events
+                .send(RunEvent::Usage {
+                    prompt_tokens: prompt,
+                    cached_tokens: cached,
+                    completion_tokens: completion,
+                    reasoning_tokens: reasoning,
+                })
+                .await;
+
+            if req.phase == PhaseKind::Plan {
+                let mut n = self.plan_calls.lock().expect("lock");
+                *n += 1;
+                if *n > self.skip_first_plans {
+                    std::fs::write(
+                        req.repo_dir.join("PLAN.md"),
+                        "- [ ] **T1**: One\n- [ ] **T2**: Two\n- [ ] **T3**: Three\n",
+                    )?;
+                }
+            }
+
+            Ok(PhaseResult {
+                exit_code: 0,
+                output_text: "ok".into(),
+            })
+        })
+    }
+}
+
+fn usage_runner_opts(dir: &std::path::Path) -> WorkflowOptions {
+    WorkflowOptions {
+        mode: WorkflowMode::LoopOnly,
+        goal: Some("Goal".into()),
+        plan_only: false,
+        yes: true,
+        publish_picot: false,
+        run_complete: false,
+        max_steps: 10,
+        repo_dir: dir.to_path_buf(),
+        timeout_sec: 10,
+        time_budget_sec: None,
+        token_budget: None,
+    }
+}
+
+#[tokio::test]
+async fn plan_retry_usage_is_accumulated_into_totals() {
+    let dir = tempdir().expect("tempdir");
+    let mut runner = UsageTrackingRunner::new();
+    runner.skip_first_plans = 1; // first /plan fails to write PLAN.md
+
+    let totals = Arc::new(Mutex::new(pi_flow::runners::usage::TokenUsage::default()));
+    let ctx = pi_flow::engine::ContextOptions {
+        usage_totals: Some(Arc::clone(&totals)),
+        ..Default::default()
+    };
+    let mut opts = usage_runner_opts(dir.path());
+    opts.mode = WorkflowMode::PlanAndLoop;
+    opts.plan_only = true;
+
+    let router = pi_flow::engine::router_from_single(Arc::new(runner.clone()));
+    let outcome = pi_flow::engine::run_workflow_with_router(opts, ctx, &router, |_| {
+        Box::pin(async { Ok(()) })
+    })
+    .await
+    .expect("plan retry should succeed");
+
+    assert_eq!(outcome, WorkflowOutcome::PlanOnly { remaining: 3 });
+    assert_eq!(
+        runner.recorded_calls(),
+        vec![PhaseKind::Plan, PhaseKind::Plan]
+    );
+    let u = totals.lock().expect("lock");
+    // Two PLAN invocations: (10, 1, 5, 2) each.
+    assert_eq!(
+        (
+            u.prompt_tokens,
+            u.cached_tokens,
+            u.completion_tokens,
+            u.reasoning_tokens
+        ),
+        (20, 2, 10, 4)
+    );
+}
+
+#[tokio::test]
+async fn handoff_usage_is_accumulated_into_totals() {
+    let dir = tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("PLAN.md"),
+        "- [ ] **T1**: One\n- [ ] **T2**: Two\n",
+    )
+    .expect("write");
+    let runner = UsageTrackingRunner::new();
+
+    let totals = Arc::new(Mutex::new(pi_flow::runners::usage::TokenUsage::default()));
+    let ctx = pi_flow::engine::ContextOptions {
+        usage_totals: Some(Arc::clone(&totals)),
+        ..Default::default()
+    };
+    let mut opts = usage_runner_opts(dir.path());
+    opts.max_steps = 1;
+
+    let router = pi_flow::engine::router_from_single(Arc::new(runner.clone()));
+    let outcome = pi_flow::engine::run_workflow_with_router(opts, ctx, &router, |_| {
+        Box::pin(async { Ok(()) })
+    })
+    .await
+    .expect("should pause cleanly");
+
+    assert_eq!(
+        outcome,
+        WorkflowOutcome::Completed {
+            steps_run: 1,
+            remaining: 1
+        }
+    );
+    assert_eq!(
+        runner.recorded_calls(),
+        vec![PhaseKind::Step, PhaseKind::Handoff]
+    );
+    let u = totals.lock().expect("lock");
+    // Step (0,0,2,0) + Handoff (0,0,0,3).
+    assert_eq!(
+        (
+            u.prompt_tokens,
+            u.cached_tokens,
+            u.completion_tokens,
+            u.reasoning_tokens
+        ),
+        (0, 0, 2, 3)
+    );
+}
+
+#[tokio::test]
+async fn complete_auto_repair_step_usage_is_accumulated_into_totals() {
+    let dir = tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("PLAN.md"), "- [ ] **T1**: One\n").expect("write");
+    let mut runner = UsageTrackingRunner::new();
+    runner.repair_flag = Some(dir.path().join("repaired.flag"));
+
+    let mut project_config = pi_flow::config::ProjectConfig::default();
+    project_config.verify.gate = Some("test -f repaired.flag".to_string());
+    project_config.complete.steps = vec!["verify".to_string()];
+
+    let totals = Arc::new(Mutex::new(pi_flow::runners::usage::TokenUsage::default()));
+    let ctx = pi_flow::engine::ContextOptions {
+        usage_totals: Some(Arc::clone(&totals)),
+        project_config,
+        ..Default::default()
+    };
+    let mut opts = usage_runner_opts(dir.path());
+    opts.run_complete = true;
+
+    let router = pi_flow::engine::router_from_single(Arc::new(runner.clone()));
+    let outcome = pi_flow::engine::run_workflow_with_router(opts, ctx, &router, |_| {
+        Box::pin(async { Ok(()) })
+    })
+    .await
+    .expect("auto-repair should fix the verify gate");
+
+    assert_eq!(
+        outcome,
+        WorkflowOutcome::CompletedWithDeploy { steps_run: 1 }
+    );
+    assert_eq!(
+        runner.recorded_calls(),
+        vec![PhaseKind::Step, PhaseKind::Step]
+    );
+    let u = totals.lock().expect("lock");
+    // Task step (0,0,2,0) + auto-repair step (7,0,3,0).
+    assert_eq!(
+        (
+            u.prompt_tokens,
+            u.cached_tokens,
+            u.completion_tokens,
+            u.reasoning_tokens
+        ),
+        (7, 0, 5, 0)
+    );
 }

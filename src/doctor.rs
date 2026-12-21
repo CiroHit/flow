@@ -1,9 +1,17 @@
 use std::process::Command;
 use std::time::Duration;
 
-use crate::config::ResolvedConfig;
+use crate::config::{active_runner_specs, ResolvedConfig};
 use crate::error::FlowError;
 use crate::ui::color;
+
+/// Whether the active profile/workflow drives any phase with the `pi-dev`
+/// runner, and therefore requires the `pi` binary to be installed.
+pub fn pi_binary_required(cfg: &ResolvedConfig) -> bool {
+    active_runner_specs(cfg)
+        .iter()
+        .any(|s| s == "pi-dev" || s.starts_with("pi-dev@"))
+}
 
 #[derive(Debug, Clone)]
 pub struct CheckItem {
@@ -54,7 +62,11 @@ pub async fn run_doctor(cfg: &ResolvedConfig) -> Result<(), FlowError> {
         ),
     }];
 
-    let (pi_ok, pi_det) = check_binary("pi");
+    let (pi_ok, pi_det) = if pi_binary_required(cfg) {
+        check_binary("pi")
+    } else {
+        (true, "not required by active profile/workflow".into())
+    };
     items.push(CheckItem {
         name: "pi-dev".into(),
         ok: pi_ok,
@@ -122,4 +134,50 @@ pub async fn run_doctor(cfg: &ResolvedConfig) -> Result<(), FlowError> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, ProfileConfig};
+
+    fn resolved(profile: ProfileConfig) -> ResolvedConfig {
+        ResolvedConfig {
+            global: Config::default(),
+            project: Default::default(),
+            active_workflow_name: None,
+            active_workflow: None,
+            active_profile_name: "test".into(),
+            active_profile: profile,
+            project_name: "test".into(),
+        }
+    }
+
+    #[test]
+    fn pi_required_when_default_profile_uses_pi_dev() {
+        // Default profile has plan_runner/step_runner = "pi-dev".
+        assert!(pi_binary_required(&resolved(ProfileConfig::default())));
+    }
+
+    #[test]
+    fn pi_required_with_inline_model_suffix() {
+        let p = ProfileConfig {
+            plan_runner: "pi-dev@some-model".to_string(),
+            ..Default::default()
+        };
+        assert!(pi_binary_required(&resolved(p)));
+    }
+
+    #[test]
+    fn pi_not_required_for_other_runners() {
+        let p = ProfileConfig {
+            plan_runner: "agy".to_string(),
+            step_runner: "agy".to_string(),
+            triage_runner: "agy".to_string(),
+            handoff_runner: "agy".to_string(),
+            complete_runner: "agy".to_string(),
+            ..Default::default()
+        };
+        assert!(!pi_binary_required(&resolved(p)));
+    }
 }

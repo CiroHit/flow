@@ -7,6 +7,7 @@ use crate::config::ProviderConfig;
 use crate::error::FlowError;
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::runners::tools::{execute_tool_with_policy, tool_definitions_json};
+use crate::runners::usage::{OpenAiUsageAdapter, UsageAdapter};
 use crate::runners::{BoxFuture, PhaseRequest, PhaseResult, PhaseRunner, RunEvent};
 
 #[derive(Debug, Clone)]
@@ -115,7 +116,8 @@ impl PhaseRunner for NativeOpenAiRunner {
                 "role": "user",
                 "content": req.prompt
             })];
-            let tools = tool_definitions_json();
+            let tools =
+                filter_tool_definitions(tool_definitions_json(), req.tools_allowlist.as_deref());
             let mut final_text = String::new();
 
             for _turn in 0..self.max_tool_turns {
@@ -131,7 +133,7 @@ impl PhaseRunner for NativeOpenAiRunner {
                 });
 
                 let resp = self.post_with_retry(&client, &url, &body).await?;
-                if let Some(usage) = parse_usage(&resp) {
+                if let Some(usage) = OpenAiUsageAdapter.parse_usage_json(&resp) {
                     let _ = events.send(usage).await;
                 }
                 let choice = resp
@@ -169,6 +171,14 @@ impl PhaseRunner for NativeOpenAiRunner {
                     let id = tc.get("id").and_then(Value::as_str).unwrap_or("call_0");
                     let func = tc.get("function").unwrap_or(&Value::Null);
                     let name = func.get("name").and_then(Value::as_str).unwrap_or("");
+                    if !tool_allowed(req.tools_allowlist.as_deref(), name) {
+                        messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": tc.get("id").and_then(Value::as_str).unwrap_or("call_0"),
+                            "content": format!("ERROR: tool '{name}' is not allowed by tools_allowlist")
+                        }));
+                        continue;
+                    }
                     let raw_args = func
                         .get("arguments")
                         .and_then(Value::as_str)
@@ -194,7 +204,9 @@ impl PhaseRunner for NativeOpenAiRunner {
                         name,
                         &parsed_args,
                         self.policy.as_ref(),
-                    ) {
+                    )
+                    .await
+                    {
                         Ok(out) => (out, false),
                         Err(e) => (format!("ERROR: {e}"), true),
                     };
@@ -222,37 +234,32 @@ impl PhaseRunner for NativeOpenAiRunner {
     }
 }
 
-/// Extracts the server-reported token usage from an OpenAI-compatible response.
-/// Cached and reasoning counts are optional and default to zero.
-pub fn parse_usage(resp: &Value) -> Option<RunEvent> {
-    let usage = resp.get("usage")?;
-    let prompt = usage
-        .get("prompt_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let completion = usage
-        .get("completion_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    if prompt == 0 && completion == 0 {
-        return None;
+/// Returns true when `name` is permitted by the allowlist (`None` allows all).
+/// The allowlist is a comma-separated list of tool names.
+pub fn tool_allowed(allowlist: Option<&str>, name: &str) -> bool {
+    match allowlist {
+        None => true,
+        Some(list) => list.split(',').map(str::trim).any(|t| t == name),
     }
-    let cached = usage
-        .pointer("/prompt_tokens_details/cached_tokens")
-        .or_else(|| usage.get("cached_tokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let reasoning = usage
-        .pointer("/completion_tokens_details/reasoning_tokens")
-        .or_else(|| usage.get("reasoning_tokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    Some(RunEvent::Usage {
-        prompt_tokens: prompt,
-        cached_tokens: cached,
-        completion_tokens: completion,
-        reasoning_tokens: reasoning,
-    })
+}
+
+/// Filters a tool schema array down to the allowlisted tool names.
+pub fn filter_tool_definitions(defs: Value, allowlist: Option<&str>) -> Value {
+    let Some(list) = allowlist else {
+        return defs;
+    };
+    let items = defs.as_array().cloned().unwrap_or_default();
+    Value::Array(
+        items
+            .into_iter()
+            .filter(|tool| {
+                tool.pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .map(|n| tool_allowed(Some(list), n))
+                    .unwrap_or(true)
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -270,7 +277,7 @@ mod usage_tests {
             }
         });
         assert_eq!(
-            parse_usage(&resp),
+            OpenAiUsageAdapter.parse_usage_json(&resp),
             Some(RunEvent::Usage {
                 prompt_tokens: 23474,
                 cached_tokens: 512,
@@ -282,9 +289,10 @@ mod usage_tests {
 
     #[test]
     fn tolerates_missing_or_empty_usage() {
-        assert_eq!(parse_usage(&json!({})), None);
+        assert_eq!(OpenAiUsageAdapter.parse_usage_json(&json!({})), None);
         assert_eq!(
-            parse_usage(&json!({"usage": {"prompt_tokens": 10, "completion_tokens": 2}})),
+            OpenAiUsageAdapter
+                .parse_usage_json(&json!({"usage": {"prompt_tokens": 10, "completion_tokens": 2}})),
             Some(RunEvent::Usage {
                 prompt_tokens: 10,
                 cached_tokens: 0,
@@ -292,6 +300,9 @@ mod usage_tests {
                 reasoning_tokens: 0
             })
         );
-        assert_eq!(parse_usage(&json!({"usage": {}})), None);
+        assert_eq!(
+            OpenAiUsageAdapter.parse_usage_json(&json!({"usage": {}})),
+            None
+        );
     }
 }

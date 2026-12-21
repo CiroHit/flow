@@ -77,6 +77,7 @@ fn store_run_params_and_repair_iterations() {
         stream: Some(true),
         max_turns: Some(10),
         time_budget_seconds: Some(600),
+        token_budget: Some(32_768),
         token_budget_seconds: Some(1200),
     };
     store.set_run_params(&run.id, &params).expect("set params");

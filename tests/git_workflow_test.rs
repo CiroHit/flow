@@ -3,6 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
+use pi_flow::integrations::deploy::run_git_push_with_tags;
 use pi_flow::integrations::git::{
     commit_code_changes, commit_code_changes_opts, current_branch, ensure_workflow_branch,
     has_dirty_code_changes, last_commit_subjects, merge_workflow_branch,
@@ -144,4 +145,48 @@ fn commit_code_changes_opts_respects_no_verify_on_pre_commit_hook() {
         .expect("no-verify commit")
         .expect("sha");
     assert!(!sha.is_empty());
+}
+
+#[test]
+fn run_git_push_pushes_current_flow_branch_without_bash_interpolation() {
+    let dir = tempdir().expect("tempdir");
+    init_git(dir.path());
+    let remote_dir = tempdir().expect("tempdir");
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(remote_dir.path())
+        .args(["init", "--bare", "-b", "main"])
+        .status()
+        .expect("bare init")
+        .success());
+    let branch = ensure_workflow_branch(dir.path(), "Push Test", "main", "flow/")
+        .expect("branch")
+        .expect("created");
+    fs::write(dir.path().join("e.rs"), "pub fn e() {}\n").expect("e");
+    commit_code_changes(dir.path(), "feat(flow): push me").expect("commit");
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args([
+            "remote",
+            "add",
+            "origin",
+            remote_dir.path().to_str().unwrap()
+        ])
+        .status()
+        .expect("remote add")
+        .success());
+
+    let cur = current_branch(dir.path()).expect("cur").expect("branch");
+    assert_eq!(cur, branch);
+    run_git_push_with_tags(dir.path(), "origin", &cur, true, None).expect("push on flow branch");
+
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(remote_dir.path())
+        .args(["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+        .output()
+        .expect("for-each-ref");
+    let refs = String::from_utf8_lossy(&out.stdout);
+    assert!(refs.contains(branch.as_str()));
 }

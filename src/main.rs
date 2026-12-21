@@ -4,8 +4,9 @@ use clap::{Parser, Subcommand};
 
 use pi_flow::benchmark::BenchmarkManifest;
 use pi_flow::config::{
-    default_global_config_path, expand_tilde, init_project_config, load_resolved_config,
-    setup_global_config, upgrade_global_config, ResolvedConfig,
+    apply_profile_override, default_global_config_path, expand_tilde, init_project_config,
+    load_resolved_config, provider_prompt_tokens, provider_timeout_sec, setup_global_config,
+    upgrade_global_config, used_provider, ResolvedConfig,
 };
 use pi_flow::context::skills::default_skills_root;
 use pi_flow::doctor::run_doctor;
@@ -20,9 +21,22 @@ use pi_flow::integrations::version::{parse_bump_request, BumpRequest};
 use pi_flow::policy::harriet::HarrietPolicyGate;
 use pi_flow::prompts::load_prompt;
 use pi_flow::runners::{PhaseKind, PhaseRequest};
-use pi_flow::store::RunStore;
+use pi_flow::store::{RunParams, RunStore};
 use pi_flow::ui::console::spawn_console_renderer;
 use pi_flow::ui::{color, format_duration, format_phase_banner, format_subphase_banner};
+
+/// Write a line to stdout, tolerating a closed pipe (e.g. `flow history | head`)
+/// instead of panicking on BrokenPipe.
+fn write_stdout_line(line: &str) -> Result<(), FlowError> {
+    use std::io::Write;
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    match writeln!(handle, "{line}") {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(FlowError::Io(e)),
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -425,7 +439,7 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             let store = RunStore::open(&db_path)?;
             let runs = store.list_runs(20)?;
             if runs.is_empty() {
-                println!("No runs recorded in {}.", db_path.display());
+                write_stdout_line(&format!("No runs recorded in {}.", db_path.display()))?;
             } else {
                 for r in runs {
                     let metrics = store
@@ -444,17 +458,17 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                     } else {
                         goal
                     };
-                    println!(
+                    write_stdout_line(&format!(
                         "{} [{}]{metrics} {} — {short_goal}",
                         r.id, r.status, r.project
-                    );
+                    ))?;
                 }
             }
             Ok(())
         }
         Some(Commands::Benchmark { action }) => match action {
             BenchmarkAction::Schema => {
-                println!("{}", BenchmarkManifest::example().to_json_pretty()?);
+                write_stdout_line(&BenchmarkManifest::example().to_json_pretty()?)?;
                 Ok(())
             }
             BenchmarkAction::Manifest {
@@ -486,9 +500,9 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 );
                 if let Some(path) = out {
                     manifest.write_to_file(&path)?;
-                    println!("Wrote benchmark manifest: {}", path.display());
+                    write_stdout_line(&format!("Wrote benchmark manifest: {}", path.display()))?;
                 } else {
-                    println!("{}", manifest.to_json_pretty()?);
+                    write_stdout_line(&manifest.to_json_pretty()?)?;
                 }
                 Ok(())
             }
@@ -867,6 +881,22 @@ async fn execute_workflow_with_bump(
         })
         .map(|r| r.id);
 
+    if let (Some(s), Some(id)) = (store.as_ref(), run_id.as_deref()) {
+        let provider = used_provider(resolved);
+        let run_params = RunParams {
+            temperature: provider.map(|p| p.temperature as f64),
+            top_p: provider.map(|p| p.top_p as f64),
+            max_tokens: provider.map(|p| p.max_tokens as i64),
+            thinking_token_budget: None,
+            stream: None,
+            max_turns: Some(resolved.active_profile.max_steps as i64),
+            time_budget_seconds: opts.time_budget_sec.map(|v| v as i64),
+            token_budget: opts.token_budget.map(|v| v as i64),
+            token_budget_seconds: None,
+        };
+        let _ = s.set_run_params(id, &run_params);
+    }
+
     let phase_id = match (store.as_ref(), run_id.as_deref()) {
         (Some(s), Some(id)) => s
             .record_phase_start(id, mode_label, &resolved.active_profile_name)
@@ -933,23 +963,8 @@ async fn execute_workflow_with_bump(
     res.map(|_| ())
 }
 
-fn provider_timeout_sec(cfg: &ResolvedConfig) -> u64 {
-    cfg.global
-        .providers
-        .values()
-        .map(|p| p.timeout_sec)
-        .max()
-        .unwrap_or(0)
-}
-
 fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
-    let provider_prompt_tokens = cfg
-        .global
-        .providers
-        .values()
-        .map(|p| p.max_prompt_tokens)
-        .min()
-        .unwrap_or(28_000);
+    let provider_prompt_tokens = provider_prompt_tokens(cfg);
     let budget = cfg
         .active_profile
         .context_window
@@ -1028,25 +1043,6 @@ fn apply_workflow_override(
     Ok(())
 }
 
-fn apply_profile_override(
-    resolved: &mut ResolvedConfig,
-    profile: Option<String>,
-) -> Result<(), FlowError> {
-    if let Some(prof_name) = profile {
-        let prof = resolved
-            .global
-            .profiles
-            .get(&prof_name)
-            .cloned()
-            .ok_or_else(|| FlowError::Config(format!("unknown profile '{prof_name}' in config")))?;
-        resolved.active_workflow_name = None;
-        resolved.active_workflow = None;
-        resolved.active_profile_name = prof_name;
-        resolved.active_profile = prof;
-    }
-    Ok(())
-}
-
 fn runner_with_profile_model(runner: &str, model: Option<&str>) -> String {
     if runner.contains('@') || runner.starts_with("native:") {
         return runner.to_string();
@@ -1068,6 +1064,9 @@ fn apply_phase_profile_overrides(
         })?;
         resolved.active_profile.plan_runner =
             runner_with_profile_model(&prof.plan_runner, prof.model.as_deref());
+        if let Some(wf) = resolved.active_workflow.as_mut() {
+            wf.plan = plan_name.clone();
+        }
     }
     if let Some(step_name) = step_profile {
         let prof = resolved
@@ -1087,6 +1086,9 @@ fn apply_phase_profile_overrides(
         resolved.active_profile.max_chars_per_file = prof.max_chars_per_file;
         resolved.active_profile.context_window = prof.context_window;
         resolved.active_profile.step_thinking = prof.step_thinking;
+        if let Some(wf) = resolved.active_workflow.as_mut() {
+            wf.step = step_name.clone();
+        }
     }
     Ok(())
 }

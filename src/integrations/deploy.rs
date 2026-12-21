@@ -6,7 +6,9 @@ use crate::config::{CompleteConfig, ProjectConfig};
 use crate::engine::plan::archive_plan_to_spec;
 use crate::error::FlowError;
 use crate::integrations::cato::{CatoGate, CatoStatus};
-use crate::integrations::git::{commit_code_changes, is_git_repo, merge_workflow_branch};
+use crate::integrations::git::{
+    commit_code_changes, current_branch, is_git_repo, merge_workflow_branch,
+};
 use crate::integrations::version::{
     apply_version_bump, detect_current_version, propose_bump_from_commits,
     recent_commits_since_last_tag, resolve_bump_level_interactively, BumpRequest,
@@ -51,17 +53,20 @@ pub fn run_git_push_with_tags(
     follow_tags: bool,
     policy: Option<&HarrietPolicyGate>,
 ) -> Result<(), FlowError> {
-    let raw_cmd = if follow_tags {
-        format!("git push {remote} {branch} --follow-tags")
-    } else {
-        format!("git push {remote} {branch}")
-    };
-    let effective = match policy {
-        Some(gate) => gate.enforce_bash(repo_dir, &raw_cmd)?,
-        None => raw_cmd,
-    };
-    let out = Command::new("bash")
-        .args(["-c", &effective])
+    if let Some(gate) = policy {
+        let raw_cmd = if follow_tags {
+            format!("git push {remote} {branch} --follow-tags")
+        } else {
+            format!("git push {remote} {branch}")
+        };
+        gate.enforce_bash(repo_dir, &raw_cmd)?;
+    }
+    let mut args: Vec<&str> = vec!["push", remote, branch];
+    if follow_tags {
+        args.push("--follow-tags");
+    }
+    let out = Command::new("git")
+        .args(&args)
         .current_dir(repo_dir)
         .output()?;
     if !out.status.success() {
@@ -318,13 +323,27 @@ pub async fn execute_complete_pipeline_with_bump(
             "push" => {
                 if push_enabled && is_git_repo(repo_dir) {
                     let remote = project.git.remote.as_deref().unwrap_or("origin");
-                    let branch = project.git.branch.as_deref().unwrap_or("main");
+                    let configured = project
+                        .git
+                        .branch
+                        .clone()
+                        .unwrap_or_else(|| "main".to_string());
+                    let merge_configured = steps.iter().any(|s| s == "merge");
+                    let branch = if merge_configured {
+                        configured
+                    } else {
+                        let cur = current_branch(repo_dir)?;
+                        match cur {
+                            Some(c) if c.starts_with(&project.git.branch_prefix) => c,
+                            _ => configured,
+                        }
+                    };
                     let tag_note = if follow_tags { " --follow-tags" } else { "" };
                     println!(
                         "{}",
                         color::tool(&format!("> [git push] {remote} {branch}{tag_note}"))
                     );
-                    run_git_push_with_tags(repo_dir, remote, branch, follow_tags, policy)?;
+                    run_git_push_with_tags(repo_dir, remote, &branch, follow_tags, policy)?;
                     println!("{}", color::ok("✓ git push OK"));
                 }
             }

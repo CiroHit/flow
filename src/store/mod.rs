@@ -32,6 +32,7 @@ pub struct RunParams {
     pub stream: Option<bool>,
     pub max_turns: Option<i64>,
     pub time_budget_seconds: Option<i64>,
+    pub token_budget: Option<i64>,
     pub token_budget_seconds: Option<i64>,
 }
 
@@ -107,6 +108,7 @@ impl RunStore {
             "stream INTEGER",
             "max_turns INTEGER",
             "time_budget_seconds INTEGER",
+            "token_budget INTEGER",
             "token_budget_seconds INTEGER",
         ] {
             let _ = conn.execute(&format!("ALTER TABLE runs ADD COLUMN {col}"), []);
@@ -466,7 +468,8 @@ impl RunStore {
                  stream = ?6,
                  max_turns = ?7,
                  time_budget_seconds = ?8,
-                 token_budget_seconds = ?9
+                 token_budget = ?9,
+                 token_budget_seconds = ?10
              WHERE id = ?1",
             params![
                 run_id,
@@ -477,6 +480,7 @@ impl RunStore {
                 params.stream.map(i64::from),
                 params.max_turns,
                 params.time_budget_seconds,
+                params.token_budget,
                 params.token_budget_seconds,
             ],
         )
@@ -489,7 +493,7 @@ impl RunStore {
         let mut stmt = conn
             .prepare(
                 "SELECT temperature, top_p, max_tokens, thinking_token_budget, stream,
-                        max_turns, time_budget_seconds, token_budget_seconds
+                        max_turns, time_budget_seconds, token_budget, token_budget_seconds
                  FROM runs WHERE id = ?1",
             )
             .map_err(map_sql)?;
@@ -506,7 +510,8 @@ impl RunStore {
                     .map(|v| v != 0),
                 max_turns: row.get(5).map_err(map_sql)?,
                 time_budget_seconds: row.get(6).map_err(map_sql)?,
-                token_budget_seconds: row.get(7).map_err(map_sql)?,
+                token_budget: row.get(7).map_err(map_sql)?,
+                token_budget_seconds: row.get(8).map_err(map_sql)?,
             }))
         } else {
             Ok(None)

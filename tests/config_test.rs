@@ -1,8 +1,8 @@
 use std::fs;
 
 use pi_flow::config::{
-    init_project_config, load_resolved_config, setup_global_config, upgrade_global_config,
-    ContextConfig,
+    apply_profile_override, init_project_config, load_resolved_config, provider_prompt_tokens,
+    provider_timeout_sec, setup_global_config, upgrade_global_config, ContextConfig,
 };
 use pi_flow::error::FlowError;
 use tempfile::tempdir;
@@ -177,4 +177,79 @@ max_files_per_step = 3
     assert!(resolved.global.workflows.contains_key("hybrid"));
     assert!(resolved.global.workflows.contains_key("agy"));
     assert_eq!(resolved.active_profile_name, "local-fast");
+}
+
+#[test]
+fn profile_override_under_workflow_clears_workflow_and_scopes_provider_limits() {
+    let dir = tempdir().expect("tempdir");
+    let global_path = dir.path().join("config.toml");
+    fs::write(
+        &global_path,
+        r#"
+[providers.slow]
+base_url = "http://slow:8000/v1"
+model = "slow-model"
+timeout_sec = 600
+max_prompt_tokens = 16000
+
+[providers.fast]
+base_url = "http://fast:8000/v1"
+model = "fast-model"
+timeout_sec = 60
+max_prompt_tokens = 4000
+
+[profiles.pi-plan]
+plan_runner = "native:slow"
+step_runner = "pi-dev"
+triage_runner = "native:fast"
+handoff_runner = "native:fast"
+complete_runner = "native:fast"
+
+[profiles.pi-step]
+plan_runner = "pi-dev"
+step_runner = "native:fast"
+triage_runner = "native:fast"
+handoff_runner = "native:fast"
+complete_runner = "native:fast"
+
+[workflows.hybrid]
+plan = "pi-plan"
+step = "pi-step"
+triage = "pi-step"
+handoff = "pi-step"
+complete = "pi-step"
+"#,
+    )
+    .expect("write global");
+    fs::write(
+        dir.path().join(".flow.toml"),
+        "project = \"t\"\nworkflow = \"hybrid\"\n",
+    )
+    .expect("write project");
+
+    let mut resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load");
+    assert!(resolved.active_workflow.is_some());
+
+    // Workflow active: the first native provider in use is `slow` (plan runner),
+    // even though `fast` exists in the same config.
+    assert_eq!(provider_timeout_sec(&resolved), 600);
+    assert_eq!(provider_prompt_tokens(&resolved), 16_000);
+
+    // CLI profile override under an active workflow clears the workflow and
+    // updates project fields so the banner reflects the real profile.
+    apply_profile_override(&mut resolved, Some("pi-step".into())).expect("override");
+    assert!(resolved.active_workflow.is_none());
+    assert!(resolved.active_workflow_name.is_none());
+    assert_eq!(resolved.active_profile_name, "pi-step");
+    assert_eq!(resolved.project.workflow, None);
+    assert_eq!(resolved.project.profile.as_deref(), Some("pi-step"));
+
+    // Provider limits now come only from the provider used by the new profile.
+    assert_eq!(provider_timeout_sec(&resolved), 60);
+    assert_eq!(provider_prompt_tokens(&resolved), 4_000);
+
+    // Unknown profile still fails.
+    let err =
+        apply_profile_override(&mut resolved, Some("nope".into())).expect_err("unknown profile");
+    assert!(err.to_string().contains("nope"));
 }

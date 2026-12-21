@@ -208,7 +208,7 @@ impl BenchmarkManifest {
                     .and_then(|p| p.time_budget_seconds)
                     .and_then(|v| u64::try_from(v).ok()),
                 token_budget: params
-                    .and_then(|p| p.max_tokens)
+                    .and_then(|p| p.token_budget)
                     .and_then(|v| u64::try_from(v).ok())
                     .or_else(|| cfg.active_profile.max_prompt_tokens.map(|v| v as u64)),
             },
