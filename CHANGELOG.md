@@ -2,6 +2,10 @@
 
 All notable changes to `pi-flow` are documented in this file using [Semantic Versioning](https://semver.org/).
 
+## [0.18.0] - 2026-12-21
+
+- Release v0.18.0
+
 ## [0.17.1] - 2026-12-20
 
 * fix(cli): sync `resolved.project.workflow` in `apply_workflow_override` so startup header reflects `--workflow` overrides
