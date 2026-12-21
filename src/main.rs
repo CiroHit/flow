@@ -1115,6 +1115,7 @@ async fn run_readonly_prompt(
                 tools_allowlist: Some("read,grep,find,ls".to_string()),
                 thinking: Some("low".to_string()),
                 timeout_sec,
+                max_turns: None,
             },
             tx,
         )

@@ -305,6 +305,7 @@ where
         skills_path.clone(),
         disable_defaults,
         &ctx_opts.step_thinking,
+        ctx_opts.project_config.max_turns_per_step,
     )
     .await?;
     record_usage(ctx_opts, &stats);
@@ -324,6 +325,7 @@ where
             skills_path,
             disable_defaults,
             &ctx_opts.step_thinking,
+            ctx_opts.project_config.max_turns_per_step,
         )
         .await?;
         record_usage(ctx_opts, &retry_stats);
@@ -588,6 +590,7 @@ async fn run_loop_and_handoff(
             skills_path,
             disable_defaults,
             &ctx_opts.step_thinking,
+            ctx_opts.project_config.max_turns_per_step,
         )
         .await?;
         drop(staged_dir);
@@ -805,6 +808,7 @@ async fn run_loop_and_handoff(
             None,
             true,
             &ctx_opts.step_thinking,
+            ctx_opts.project_config.max_turns_per_step,
         )
         .await?;
         record_usage(ctx_opts, &handoff_stats);
@@ -913,6 +917,7 @@ async fn run_complete_phase(
                     None,
                     true,
                     &ctx_opts.step_thinking,
+                    ctx_opts.project_config.max_turns_per_step,
                 )
                 .await?;
                 record_usage(ctx_opts, &repair_stats);
@@ -941,6 +946,7 @@ async fn run_complete_phase(
             None,
             true,
             &ctx_opts.step_thinking,
+            ctx_opts.project_config.max_turns_per_step,
         )
         .await?;
     }
@@ -996,6 +1002,7 @@ async fn invoke_phase(
     skills_dir: Option<PathBuf>,
     disable_default_skills: bool,
     step_thinking: &str,
+    max_turns: Option<usize>,
 ) -> Result<RenderStats, FlowError> {
     let (tx, rx) = mpsc::channel::<RunEvent>(64);
     let ui_task = spawn_console_renderer(rx);
@@ -1023,6 +1030,7 @@ async fn invoke_phase(
         tools_allowlist: None,
         thinking,
         timeout_sec: opts.timeout_sec,
+        max_turns,
     };
     let res = runner.run(req, tx).await;
     let stats = ui_task.await.unwrap_or_default();
