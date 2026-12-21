@@ -1,8 +1,9 @@
 use std::fs;
 
 use pi_flow::config::{
-    apply_profile_override, init_project_config, load_resolved_config, provider_prompt_tokens,
-    provider_timeout_sec, setup_global_config, upgrade_global_config, ContextConfig,
+    apply_profile_override, effective_max_turns_per_step, init_project_config,
+    load_resolved_config, provider_prompt_tokens, provider_timeout_sec, setup_global_config,
+    upgrade_global_config, ContextConfig,
 };
 use pi_flow::error::FlowError;
 use tempfile::tempdir;
@@ -252,4 +253,37 @@ complete = "pi-step"
     let err =
         apply_profile_override(&mut resolved, Some("nope".into())).expect_err("unknown profile");
     assert!(err.to_string().contains("nope"));
+}
+
+#[test]
+fn effective_max_turns_per_step_resolves_overrides_below_and_above_default() {
+    let dir = tempdir().expect("tempdir");
+    let global_path = dir.path().join("config.toml");
+    fs::write(&global_path, "").expect("write global");
+
+    // Below the default 25: the project override wins.
+    fs::write(
+        dir.path().join(".flow.toml"),
+        "project = \"turns\"\nmax_turns_per_step = 2\n",
+    )
+    .expect("write project");
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load low cap");
+    assert_eq!(resolved.project.max_turns_per_step, Some(2));
+    assert_eq!(effective_max_turns_per_step(&resolved.project), 2);
+
+    // Above the default 25: still honored (clamped only by the safety cap).
+    fs::write(
+        dir.path().join(".flow.toml"),
+        "project = \"turns\"\nmax_turns_per_step = 30\n",
+    )
+    .expect("rewrite project");
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load high cap");
+    assert_eq!(resolved.project.max_turns_per_step, Some(30));
+    assert_eq!(effective_max_turns_per_step(&resolved.project), 30);
+
+    // Omitted: falls back to the default 25.
+    fs::write(dir.path().join(".flow.toml"), "project = \"turns\"\n").expect("rewrite project");
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load default");
+    assert_eq!(resolved.project.max_turns_per_step, None);
+    assert_eq!(effective_max_turns_per_step(&resolved.project), 25);
 }
