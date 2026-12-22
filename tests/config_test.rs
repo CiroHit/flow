@@ -3,8 +3,71 @@ use std::fs;
 use pi_flow::config::{
     apply_profile_override, effective_max_turns_per_step, init_project_config,
     load_resolved_config, provider_prompt_tokens, provider_timeout_sec, setup_global_config,
-    upgrade_global_config, ContextConfig,
+    upgrade_global_config, ContextConfig, HookMode,
 };
+
+#[test]
+fn hooks_config_defaults_parsing_and_unknown_field_rejection() {
+    let dir = tempdir().expect("tempdir");
+    let global_path = dir.path().join("config.toml");
+    fs::write(&global_path, "").expect("write global");
+
+    // (a) When [hooks] is omitted, all hooks default to unconfigured (silent).
+    fs::write(dir.path().join(".flow.toml"), "project = \"hooks\"\n").expect("write project");
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("should load");
+    assert_eq!(resolved.global.hooks, Default::default());
+    for hook in [
+        &resolved.global.hooks.pre_exec,
+        &resolved.global.hooks.post_plan,
+        &resolved.global.hooks.pre_complete,
+        &resolved.global.hooks.memory_cmd,
+    ] {
+        assert!(!hook.is_configured(), "unconfigured hook must stay silent");
+    }
+
+    // (b) A configured [hooks] section is parsed with per-hook settings.
+    fs::write(
+        &global_path,
+        r#"
+[hooks.pre_exec]
+command = "flow-policy check"
+mode = "enforce"
+timeout_sec = 5
+max_output_bytes = 4096
+fail_open = false
+
+[hooks.post_plan]
+command = "notify plan"
+mode = "observe"
+
+[hooks.pre_complete]
+command = "echo done"
+
+[hooks.memory_cmd]
+command = "flow memory"
+mode = "observe"
+"#,
+    )
+    .expect("write global hooks");
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("should load hooks");
+    assert!(resolved.global.hooks.pre_exec.is_configured());
+    assert_eq!(resolved.global.hooks.pre_exec.timeout_sec, 5);
+    assert_eq!(resolved.global.hooks.pre_exec.max_output_bytes, 4096);
+    assert!(!resolved.global.hooks.pre_exec.fail_open);
+    assert_eq!(resolved.global.hooks.post_plan.mode, HookMode::Observe);
+    assert_eq!(resolved.global.hooks.pre_exec.mode, HookMode::Enforce);
+
+    // (c) Unknown fields inside [hooks.*] must fail with an actionable error.
+    fs::write(
+        &global_path,
+        "[hooks.pre_exec]\ncommand = \"x\"\nbogus_field = true\n",
+    )
+    .expect("write bad hooks");
+    let err = load_resolved_config(Some(&global_path), dir.path()).expect_err("must reject");
+    assert!(matches!(err, FlowError::Config(_)));
+    assert!(err.to_string().contains("bogus_field"), "got: {err}");
+}
+
 use pi_flow::error::FlowError;
 use tempfile::tempdir;
 
