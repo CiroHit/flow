@@ -134,3 +134,13 @@ fn context_check_fails_when_line_budget_exceeded() {
     assert!(!report.is_ok());
     assert!(report.errors.iter().any(|e| e.contains("max_lines = 3")));
 }
+
+#[test]
+fn approx_tokens_matches_unified_estimate_tokens() {
+    let sample = "hello world\nfn main() { println!(\"ok\"); }\n".repeat(7);
+    assert_eq!(
+        flow::context::layer::approx_tokens(&sample),
+        flow::context::packer::estimate_tokens(&sample)
+    );
+    assert_eq!(flow::context::layer::approx_tokens(""), 0);
+}

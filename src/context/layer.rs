@@ -21,7 +21,7 @@ impl ContextCheckReport {
 }
 
 pub fn approx_tokens(text: &str) -> usize {
-    text.chars().count().div_ceil(4)
+    crate::context::packer::estimate_tokens(text)
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
