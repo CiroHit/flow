@@ -24,7 +24,13 @@ impl Default for Config {
         providers.insert("local".to_string(), ProviderConfig::default_local());
 
         let mut profiles = HashMap::new();
-        profiles.insert("local-fast".to_string(), ProfileConfig::default());
+        profiles.insert(
+            "local-fast".to_string(),
+            ProfileConfig {
+                runner: Some("native:local".to_string()),
+                ..ProfileConfig::default()
+            },
+        );
         profiles.insert(
             "agy".to_string(),
             ProfileConfig {
@@ -112,7 +118,7 @@ impl ProviderConfig {
     pub fn default_local() -> Self {
         Self {
             kind: "openai-compat".to_string(),
-            base_url: "http://localhost:8000/v1".to_string(),
+            base_url: "http://127.0.0.1:11434/v1".to_string(),
             model: "local-model".to_string(),
             api_key_env: Some("OPENAI_API_KEY".to_string()),
             context_window: 131_072,
@@ -173,7 +179,7 @@ pub struct ProfileConfig {
 pub const DEFAULT_MAX_FILES_PER_STEP: usize = 3;
 
 /// Default runner spec used when a profile does not set `runner`.
-pub const DEFAULT_RUNNER: &str = "pi-dev";
+pub const DEFAULT_RUNNER: &str = "native:local";
 
 impl ProfileConfig {
     /// Effective runner spec of the profile: the single `runner` field, or
@@ -748,7 +754,48 @@ pub fn setup_global_config(config_path: &Path, force: bool) -> Result<PathBuf, F
     let serialized = toml::to_string_pretty(&cfg)
         .map_err(|e| FlowError::Config(format!("failed to serialize config.toml: {e}")))?;
     let with_comments = format!(
-        "{serialized}\n# Optional project-level guardrails (can be set per repo in .flow.toml):\n\
+        "{serialized}\n\
+         # Ready-to-use provider & profile examples (uncomment and adjust as needed):\n\
+         #\n\
+         # --- Ollama (local OpenAI-compatible endpoint) ---\n\
+         # [providers.ollama]\n\
+         # type = \"openai-compat\"\n\
+         # base_url = \"http://127.0.0.1:11434/v1\"\n\
+         # model = \"qwen3:8b\"\n\
+         # context_window = 32768\n\
+         # max_prompt_tokens = 24000\n\
+         #\n\
+         # [profiles.ollama-fast]\n\
+         # runner = \"native:ollama\"\n\
+         #\n\
+         # --- Generic OpenAI-compatible endpoint (LM Studio, vLLM, llama.cpp, OpenRouter, etc.) ---\n\
+         # [providers.openai-custom]\n\
+         # type = \"openai-compat\"\n\
+         # base_url = \"http://127.0.0.1:8000/v1\"\n\
+         # model = \"your-model-name\"\n\
+         # api_key_env = \"OPENAI_API_KEY\"\n\
+         # context_window = 131072\n\
+         # max_prompt_tokens = 28000\n\
+         #\n\
+         # [profiles.openai-custom]\n\
+         # runner = \"native:openai-custom\"\n\
+         #\n\
+         # --- Codex CLI ---\n\
+         # [profiles.codex]\n\
+         # runner = \"codex\"\n\
+         # max_files_per_step = 6\n\
+         #\n\
+         # --- OpenCode CLI ---\n\
+         # [profiles.opencode]\n\
+         # runner = \"opencode\"\n\
+         # max_files_per_step = 6\n\
+         #\n\
+         # --- pi-dev CLI ---\n\
+         # [profiles.pi-dev]\n\
+         # runner = \"pi-dev\"\n\
+         # max_files_per_step = 3\n\
+         #\n\
+         # Optional project-level guardrails (can be set per repo in .flow.toml):\n\
          # max_turns_per_step = 25          # Default per-step turn cap across runners (native & external)\n\
          # plan_gate_mode = \"warn\"          # \"warn\" (default) or \"block\" when a task mixes signature change + call-sites + tests\n\
          # [verify]\n\

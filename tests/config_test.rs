@@ -191,6 +191,14 @@ fn setup_global_config_creates_valid_default_and_respects_force() {
 
     let resolved = load_resolved_config(Some(&cfg_path), dir.path()).expect("should parse");
     assert_eq!(resolved.active_profile_name, "local-fast");
+    assert_eq!(
+        resolved.active_profile.runner.as_deref(),
+        Some("native:local")
+    );
+    assert_eq!(
+        resolved.global.providers["local"].base_url,
+        "http://127.0.0.1:11434/v1"
+    );
     assert_eq!(resolved.active_profile.step_thinking, "minimal");
     assert!(resolved.global.profiles.contains_key("agy"));
     assert_eq!(resolved.project.git.merge_strategy, "no-ff");
@@ -198,6 +206,53 @@ fn setup_global_config_creates_valid_default_and_respects_force() {
         resolved.project.complete.steps,
         vec!["verify", "archive", "commit", "merge", "push", "deploy", "health"]
     );
+}
+
+#[test]
+fn setup_global_config_works_without_pi_dev_or_agy() {
+    let dir = tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("flow").join("config.toml");
+
+    setup_global_config(&cfg_path, false).expect("setup");
+    let raw = fs::read_to_string(&cfg_path).expect("read config");
+    for expected in [
+        "Ollama",
+        "OpenAI-compatible",
+        "[profiles.codex]",
+        "[profiles.opencode]",
+        "[profiles.pi-dev]",
+    ] {
+        assert!(
+            raw.contains(expected),
+            "expected commented block containing '{expected}'"
+        );
+    }
+
+    let resolved = load_resolved_config(Some(&cfg_path), dir.path()).expect("load");
+    assert_eq!(resolved.active_workflow_name.as_deref(), Some("local"));
+    assert_eq!(
+        resolved.global.profiles["local-fast"].runner.as_deref(),
+        Some("native:local")
+    );
+    assert_eq!(
+        resolved.global.providers["local"].base_url,
+        "http://127.0.0.1:11434/v1"
+    );
+
+    let router = pi_flow::engine::router::PhaseRouter::from_config(&resolved)
+        .expect("router must build without pi-dev or agy");
+    for phase in [
+        PhaseKind::Plan,
+        PhaseKind::Step,
+        PhaseKind::Triage,
+        PhaseKind::Handoff,
+        PhaseKind::Complete,
+    ] {
+        let name = router.for_phase(phase).name();
+        assert_eq!(name, "native:local", "{phase:?}");
+        assert_ne!(name, "pi-dev");
+        assert_ne!(name, "agy");
+    }
 }
 
 #[test]
