@@ -227,9 +227,7 @@ async fn dispatch(parsed: Cli) -> Result<(), FlowError> {
             Ok(())
         }
         Some(Commands::Context { action }) => cli::context::run(global_path.as_deref(), action),
-        Some(Commands::Config { action }) => {
-            cli::config::run(global_path.as_deref(), &cwd, action)
-        }
+        Some(Commands::Config { action }) => cli::config::run(global_path.as_deref(), &cwd, action),
         Some(Commands::Doctor) => {
             let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
             run_doctor(&resolved).await
@@ -309,20 +307,26 @@ async fn dispatch(parsed: Cli) -> Result<(), FlowError> {
                 (
                     WorkflowMode::DryRun,
                     Some(parsed.args.join(" ")).filter(|s| !s.is_empty()),
-                    parsed.max_steps.unwrap_or(resolved.active_profile.max_steps),
+                    parsed
+                        .max_steps
+                        .unwrap_or(resolved.active_profile.max_steps),
                 )
             } else if parsed.resume {
                 (
                     WorkflowMode::LoopOnly,
                     None,
-                    parsed.max_steps.unwrap_or(resolved.active_profile.max_steps),
+                    parsed
+                        .max_steps
+                        .unwrap_or(resolved.active_profile.max_steps),
                 )
             } else {
                 let g = parsed.args.join(" ");
                 (
                     WorkflowMode::PlanAndLoop,
                     if g.is_empty() { None } else { Some(g) },
-                    parsed.max_steps.unwrap_or(resolved.active_profile.max_steps),
+                    parsed
+                        .max_steps
+                        .unwrap_or(resolved.active_profile.max_steps),
                 )
             };
 

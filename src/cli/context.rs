@@ -29,8 +29,11 @@ pub fn run(global_path: Option<&Path>, action: ContextAction) -> Result<(), Flow
     let cfg = load_resolved_config(global_path, &repo_dir)?;
     match action {
         ContextAction::Init { force } => {
-            let path =
-                crate::context::layer::init_context_skeleton(&repo_dir, &cfg.project.context, force)?;
+            let path = crate::context::layer::init_context_skeleton(
+                &repo_dir,
+                &cfg.project.context,
+                force,
+            )?;
             println!("{}", color::ok(&format!("Created {}", path.display())));
             Ok(())
         }
