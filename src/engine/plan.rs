@@ -608,6 +608,27 @@ Implement modular runner
     }
 
     #[test]
+    fn validate_plan_warns_on_unsafe_paths() {
+        let md = "\
+- [ ] **T1**: Edit | Files: `src/../secret.rs`, `/etc/passwd`, `src/clean.rs` | Verify: `cargo test`
+";
+        let doc = parse_plan(md);
+        let warnings = validate_plan(&doc, 5);
+        assert!(warnings
+            .iter()
+            .any(|w| w.contains("unsafe path 'src/../secret.rs'")));
+        assert!(warnings
+            .iter()
+            .any(|w| w.contains("unsafe path '/etc/passwd'")));
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| w.contains("unsafe path 'src/clean.rs'")),
+            "clean relative path should not warn: {warnings:?}"
+        );
+    }
+
+    #[test]
     fn archives_plan_and_progress_to_docs_specs_and_cleans_ephemeral_files() {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(
