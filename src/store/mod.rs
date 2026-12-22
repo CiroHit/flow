@@ -176,6 +176,11 @@ impl RunStore {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(|e| FlowError::Config(format!("failed to set user_version: {e}")))?;
         }
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_runs_created_at ON runs(created_at)",
+            [],
+        )
+        .map_err(|e| FlowError::Config(format!("failed to create idx_runs_created_at: {e}")))?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
