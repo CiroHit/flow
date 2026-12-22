@@ -10,17 +10,17 @@ pub fn run(global_path: Option<&Path>, cwd: &Path) -> Result<(), FlowError> {
     let resolved = load_resolved_config(global_path, cwd)?;
     let db_path = expand_tilde(&resolved.global.state.db_path);
     let store = RunStore::open(&db_path)?;
-    let runs = store.list_runs(20)?;
-    if runs.is_empty() {
+    let entries = store.list_runs_with_summaries(20)?;
+    if entries.is_empty() {
         write_stdout_line(&format!("No runs recorded in {}.", db_path.display()))?;
     } else {
-        for r in runs {
-            let metrics = store
-                .phase_summary(&r.id)
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(|s| format!(" ({s})"))
-                .unwrap_or_default();
+        for entry in entries {
+            let r = entry.run;
+            let metrics = if entry.phase_summary.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", entry.phase_summary)
+            };
             let goal = r
                 .goal
                 .as_deref()

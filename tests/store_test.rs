@@ -1,4 +1,5 @@
-use flow::store::{RunParams, RunStore};
+use flow::store::{PhaseTimings, RunParams, RunStore, SCHEMA_VERSION};
+use rusqlite::Connection;
 use tempfile::tempdir;
 
 #[test]
@@ -131,4 +132,199 @@ fn store_phase_usage_accumulates() {
     assert_eq!(phase.cached_tokens, 100);
     assert_eq!(phase.completion_tokens, 100);
     assert_eq!(phase.reasoning_tokens, 15);
+}
+
+#[test]
+fn store_user_version_migration_and_pragmas() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("legacy.db");
+
+    // Seed a legacy v0 schema with user_version = 0 and no timing columns or idx_phases_run_id.
+    {
+        let conn = Connection::open(&db_path).expect("open legacy");
+        conn.execute_batch(
+            "CREATE TABLE runs (
+                id TEXT PRIMARY KEY,
+                project TEXT NOT NULL,
+                repo_path TEXT NOT NULL,
+                goal TEXT,
+                mode TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE phases (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                runner TEXT NOT NULL,
+                status TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                exit_code INTEGER
+            );
+            INSERT INTO runs (id, project, repo_path, goal, mode, status, created_at, updated_at)
+            VALUES ('legacy-1', 'old-app', '/tmp/old', 'Legacy goal', 'full', 'completed', '2025-01-01T00:00:00Z', '2025-01-01T00:01:00Z');
+            INSERT INTO phases (run_id, name, runner, status, started_at, finished_at, exit_code)
+            VALUES ('legacy-1', 'plan', 'pi-dev', 'completed', '2025-01-01T00:00:00Z', '2025-01-01T00:00:30Z', 0);
+            PRAGMA user_version = 0;",
+        )
+        .expect("seed legacy");
+    }
+
+    // First open migrates to SCHEMA_VERSION and applies pragmas.
+    let store = RunStore::open(&db_path).expect("open migrated");
+    let phases = store.list_phases("legacy-1").expect("list legacy phases");
+    assert_eq!(phases.len(), 1);
+    assert_eq!(phases[0].prompt_tokens, 0);
+    assert_eq!(phases[0].pack_ms, 0);
+    assert_eq!(phases[0].llm_ttft_ms, 0);
+    assert_eq!(phases[0].llm_total_ms, 0);
+    assert_eq!(phases[0].tools_ms, 0);
+    assert_eq!(phases[0].verify_ms, 0);
+    assert_eq!(phases[0].git_ms, 0);
+    assert_eq!(phases[0].human_wait_ms, 0);
+    drop(store);
+
+    // Reopen is idempotent and preserves user_version and index.
+    let _store = RunStore::open(&db_path).expect("reopen migrated");
+    let conn = Connection::open(&db_path).expect("inspect db");
+    let version: i32 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("user_version");
+    assert_eq!(version, SCHEMA_VERSION);
+
+    let index_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_phases_run_id'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("index check");
+    assert_eq!(index_count, 1);
+}
+
+#[test]
+fn store_phase_timings_accumulate() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("timings.db");
+    let store = RunStore::open(&db_path).expect("open");
+
+    let run = store
+        .create_run("timing-app", "/tmp/timing", Some("Measure"), "full", "running")
+        .expect("create run");
+    let phase_id = store
+        .record_phase_start(&run.id, "step", "native")
+        .expect("phase start");
+
+    store
+        .record_phase_timings(
+            phase_id,
+            &PhaseTimings {
+                pack_ms: 10,
+                llm_ttft_ms: 40,
+                llm_total_ms: 200,
+                tools_ms: 30,
+                verify_ms: 150,
+                git_ms: 12,
+                human_wait_ms: 500,
+            },
+        )
+        .expect("timings 1");
+    store
+        .record_phase_timings(
+            phase_id,
+            &PhaseTimings {
+                pack_ms: 5,
+                llm_ttft_ms: 20,
+                llm_total_ms: 100,
+                tools_ms: 15,
+                verify_ms: 50,
+                git_ms: 8,
+                human_wait_ms: 250,
+            },
+        )
+        .expect("timings 2");
+
+    let phases = store.list_phases(&run.id).expect("list phases");
+    assert_eq!(phases.len(), 1);
+    let p = &phases[0];
+    assert_eq!(p.pack_ms, 15);
+    assert_eq!(p.llm_ttft_ms, 60);
+    assert_eq!(p.llm_total_ms, 300);
+    assert_eq!(p.tools_ms, 45);
+    assert_eq!(p.verify_ms, 200);
+    assert_eq!(p.git_ms, 20);
+    assert_eq!(p.human_wait_ms, 750);
+}
+
+#[test]
+fn store_list_runs_with_summaries_matches_single_run_and_handles_empty() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("history.db");
+    let store = RunStore::open(&db_path).expect("open");
+
+    let run_empty = store
+        .create_run("empty-app", "/tmp/empty", None, "plan", "completed")
+        .expect("create empty run");
+    let run_rich = store
+        .create_run("rich-app", "/tmp/rich", Some("Ship it"), "full", "completed")
+        .expect("create rich run");
+
+    let p_plan = store
+        .record_phase_start(&run_rich.id, "plan", "native")
+        .expect("plan start");
+    store
+        .record_phase_usage(p_plan, 100, 50, 40, 0)
+        .expect("plan usage");
+    store
+        .record_phase_end(p_plan, "completed", 0)
+        .expect("plan end");
+
+    let p_step1 = store
+        .record_phase_start(&run_rich.id, "step", "native")
+        .expect("step1 start");
+    store
+        .record_phase_timings(
+            p_step1,
+            &PhaseTimings {
+                pack_ms: 12,
+                llm_total_ms: 340,
+                verify_ms: 90,
+                ..PhaseTimings::default()
+            },
+        )
+        .expect("step1 timings");
+    store
+        .record_phase_end(p_step1, "completed", 0)
+        .expect("step1 end");
+
+    let p_step2 = store
+        .record_phase_start(&run_rich.id, "step", "native")
+        .expect("step2 start");
+    store
+        .record_phase_end(p_step2, "failed", 1)
+        .expect("step2 end");
+
+    let entries = store.list_runs_with_summaries(20).expect("list summaries");
+    assert_eq!(entries.len(), 2);
+
+    for entry in &entries {
+        let expected = store.phase_summary(&entry.run.id).expect("phase_summary");
+        assert_eq!(entry.phase_summary, expected, "mismatch for {}", entry.run.id);
+    }
+
+    let empty_entry = entries
+        .iter()
+        .find(|e| e.run.id == run_empty.id)
+        .expect("empty entry");
+    assert_eq!(empty_entry.phase_summary, "");
+
+    let rich_entry = entries
+        .iter()
+        .find(|e| e.run.id == run_rich.id)
+        .expect("rich entry");
+    assert!(rich_entry.phase_summary.contains("plan:1"));
+    assert!(rich_entry.phase_summary.contains("step:1/2"));
+    assert!(rich_entry.phase_summary.contains("t=pack:12ms,llm:340ms,verify:90ms"));
 }

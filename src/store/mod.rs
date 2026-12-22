@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::error::FlowError;
 
 const SCHEMA_SQL: &str = include_str!("schema.sql");
+pub const SCHEMA_VERSION: i32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RunRecord {
@@ -55,6 +56,23 @@ pub struct ArtifactRecord {
     pub sha256: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PhaseTimings {
+    pub pack_ms: u64,
+    pub llm_ttft_ms: u64,
+    pub llm_total_ms: u64,
+    pub tools_ms: u64,
+    pub verify_ms: u64,
+    pub git_ms: u64,
+    pub human_wait_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunHistoryEntry {
+    pub run: RunRecord,
+    pub phase_summary: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PhaseRecord {
     pub id: i64,
@@ -70,6 +88,13 @@ pub struct PhaseRecord {
     pub completion_tokens: i64,
     pub reasoning_tokens: i64,
     pub repair_iterations: i64,
+    pub pack_ms: i64,
+    pub llm_ttft_ms: i64,
+    pub llm_total_ms: i64,
+    pub tools_ms: i64,
+    pub verify_ms: i64,
+    pub git_ms: i64,
+    pub human_wait_ms: i64,
 }
 
 #[derive(Clone)]
@@ -86,32 +111,68 @@ impl RunStore {
             .map_err(|e| FlowError::Config(format!("failed to open sqlite db: {e}")))?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| FlowError::Config(format!("failed to set WAL mode: {e}")))?;
-        conn.execute_batch(SCHEMA_SQL)
-            .map_err(|e| FlowError::Config(format!("failed to migrate schema: {e}")))?;
-        for col in [
-            "prompt_tokens",
-            "cached_tokens",
-            "completion_tokens",
-            "reasoning_tokens",
-            "repair_iterations",
-        ] {
-            let _ = conn.execute(
-                &format!("ALTER TABLE phases ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0"),
-                [],
-            );
-        }
-        for col in [
-            "temperature REAL",
-            "top_p REAL",
-            "max_tokens INTEGER",
-            "thinking_token_budget INTEGER",
-            "stream INTEGER",
-            "max_turns INTEGER",
-            "time_budget_seconds INTEGER",
-            "token_budget INTEGER",
-            "token_budget_seconds INTEGER",
-        ] {
-            let _ = conn.execute(&format!("ALTER TABLE runs ADD COLUMN {col}"), []);
+        conn.pragma_update(None, "busy_timeout", 5000)
+            .map_err(|e| FlowError::Config(format!("failed to set busy_timeout: {e}")))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(|e| FlowError::Config(format!("failed to set synchronous mode: {e}")))?;
+
+        let current_version: i32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|e| FlowError::Config(format!("failed to read user_version: {e}")))?;
+
+        if current_version < SCHEMA_VERSION {
+            conn.execute_batch(SCHEMA_SQL)
+                .map_err(|e| FlowError::Config(format!("failed to migrate schema: {e}")))?;
+            if current_version < 1 {
+                for col in [
+                    "prompt_tokens",
+                    "cached_tokens",
+                    "completion_tokens",
+                    "reasoning_tokens",
+                    "repair_iterations",
+                ] {
+                    let _ = conn.execute(
+                        &format!("ALTER TABLE phases ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0"),
+                        [],
+                    );
+                }
+                for col in [
+                    "temperature REAL",
+                    "top_p REAL",
+                    "max_tokens INTEGER",
+                    "thinking_token_budget INTEGER",
+                    "stream INTEGER",
+                    "max_turns INTEGER",
+                    "time_budget_seconds INTEGER",
+                    "token_budget INTEGER",
+                    "token_budget_seconds INTEGER",
+                ] {
+                    let _ = conn.execute(&format!("ALTER TABLE runs ADD COLUMN {col}"), []);
+                }
+            }
+            if current_version < 2 {
+                for col in [
+                    "pack_ms",
+                    "llm_ttft_ms",
+                    "llm_total_ms",
+                    "tools_ms",
+                    "verify_ms",
+                    "git_ms",
+                    "human_wait_ms",
+                ] {
+                    let _ = conn.execute(
+                        &format!("ALTER TABLE phases ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0"),
+                        [],
+                    );
+                }
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_phases_run_id ON phases(run_id)",
+                    [],
+                )
+                .map_err(|e| FlowError::Config(format!("failed to create idx_phases_run_id: {e}")))?;
+            }
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(|e| FlowError::Config(format!("failed to set user_version: {e}")))?;
         }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -354,7 +415,9 @@ impl RunStore {
             .prepare(
                 "SELECT id, run_id, name, runner, status, started_at, finished_at, exit_code,
                         prompt_tokens, cached_tokens, completion_tokens, reasoning_tokens,
-                        repair_iterations
+                        repair_iterations,
+                        pack_ms, llm_ttft_ms, llm_total_ms, tools_ms, verify_ms, git_ms,
+                        human_wait_ms
                  FROM phases WHERE run_id = ?1 ORDER BY id ASC",
             )
             .map_err(map_sql)?;
@@ -374,6 +437,13 @@ impl RunStore {
                     completion_tokens: row.get(10)?,
                     reasoning_tokens: row.get(11)?,
                     repair_iterations: row.get(12)?,
+                    pack_ms: row.get(13)?,
+                    llm_ttft_ms: row.get(14)?,
+                    llm_total_ms: row.get(15)?,
+                    tools_ms: row.get(16)?,
+                    verify_ms: row.get(17)?,
+                    git_ms: row.get(18)?,
+                    human_wait_ms: row.get(19)?,
                 })
             })
             .map_err(map_sql)?;
@@ -397,20 +467,20 @@ impl RunStore {
                 let name: String = row.get(0)?;
                 let total: i64 = row.get(1)?;
                 let ok: i64 = row.get(2)?;
-                Ok(if total == ok {
-                    format!("{name}:{total}")
-                } else {
-                    format!("{name}:{ok}/{total}")
-                })
+                Ok(format_phase_count(&name, total, ok))
             })
             .map_err(map_sql)?;
         let mut parts = Vec::new();
         for r in rows {
             parts.push(r.map_err(map_sql)?);
         }
-        if let Ok((p, c, o, r)) = conn.query_row(
+        if let Ok((p, c, o, r, timings)) = conn.query_row(
             "SELECT COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(cached_tokens),0),
-                    COALESCE(SUM(completion_tokens),0), COALESCE(SUM(reasoning_tokens),0)
+                    COALESCE(SUM(completion_tokens),0), COALESCE(SUM(reasoning_tokens),0),
+                    COALESCE(SUM(pack_ms),0), COALESCE(SUM(llm_ttft_ms),0),
+                    COALESCE(SUM(llm_total_ms),0), COALESCE(SUM(tools_ms),0),
+                    COALESCE(SUM(verify_ms),0), COALESCE(SUM(git_ms),0),
+                    COALESCE(SUM(human_wait_ms),0)
              FROM phases WHERE run_id = ?1",
             params![run_id],
             |row| {
@@ -419,14 +489,182 @@ impl RunStore {
                     row.get::<_, i64>(1)? as u64,
                     row.get::<_, i64>(2)? as u64,
                     row.get::<_, i64>(3)? as u64,
+                    PhaseTimings {
+                        pack_ms: row.get::<_, i64>(4)? as u64,
+                        llm_ttft_ms: row.get::<_, i64>(5)? as u64,
+                        llm_total_ms: row.get::<_, i64>(6)? as u64,
+                        tools_ms: row.get::<_, i64>(7)? as u64,
+                        verify_ms: row.get::<_, i64>(8)? as u64,
+                        git_ms: row.get::<_, i64>(9)? as u64,
+                        human_wait_ms: row.get::<_, i64>(10)? as u64,
+                    },
                 ))
             },
         ) {
-            if p + o > 0 {
-                parts.push(crate::ui::format_usage_line(p, c, o, r).trim().to_string());
-            }
+            append_usage_and_timings(&mut parts, p, c, o, r, &timings);
         }
         Ok(parts.join(" "))
+    }
+
+    pub fn list_runs_with_summaries(&self, limit: usize) -> Result<Vec<RunHistoryEntry>, FlowError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "WITH recent AS (
+                     SELECT id, project, repo_path, goal, mode, status, created_at, updated_at
+                     FROM runs
+                     ORDER BY created_at DESC
+                     LIMIT ?1
+                 ),
+                 phase_counts AS (
+                     SELECT run_id, name,
+                            COUNT(*) AS total,
+                            SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS ok,
+                            MIN(id) AS first_id
+                     FROM phases
+                     WHERE run_id IN (SELECT id FROM recent)
+                     GROUP BY run_id, name
+                 ),
+                 phase_totals AS (
+                     SELECT run_id,
+                            COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                            COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                            COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                            COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                            COALESCE(SUM(pack_ms), 0) AS pack_ms,
+                            COALESCE(SUM(llm_ttft_ms), 0) AS llm_ttft_ms,
+                            COALESCE(SUM(llm_total_ms), 0) AS llm_total_ms,
+                            COALESCE(SUM(tools_ms), 0) AS tools_ms,
+                            COALESCE(SUM(verify_ms), 0) AS verify_ms,
+                            COALESCE(SUM(git_ms), 0) AS git_ms,
+                            COALESCE(SUM(human_wait_ms), 0) AS human_wait_ms
+                     FROM phases
+                     WHERE run_id IN (SELECT id FROM recent)
+                     GROUP BY run_id
+                 )
+                 SELECT r.id, r.project, r.repo_path, r.goal, r.mode, r.status,
+                        r.created_at, r.updated_at,
+                        pc.name, pc.total, pc.ok,
+                        COALESCE(pt.prompt_tokens, 0), COALESCE(pt.cached_tokens, 0),
+                        COALESCE(pt.completion_tokens, 0), COALESCE(pt.reasoning_tokens, 0),
+                        COALESCE(pt.pack_ms, 0), COALESCE(pt.llm_ttft_ms, 0),
+                        COALESCE(pt.llm_total_ms, 0), COALESCE(pt.tools_ms, 0),
+                        COALESCE(pt.verify_ms, 0), COALESCE(pt.git_ms, 0),
+                        COALESCE(pt.human_wait_ms, 0)
+                 FROM recent r
+                 LEFT JOIN phase_counts pc ON pc.run_id = r.id
+                 LEFT JOIN phase_totals pt ON pt.run_id = r.id
+                 ORDER BY r.created_at DESC, pc.first_id ASC",
+            )
+            .map_err(map_sql)?;
+
+        let mut entries: Vec<RunHistoryEntry> = Vec::new();
+        let mut current_parts: Vec<String> = Vec::new();
+        let mut current_usage: (u64, u64, u64, u64, PhaseTimings) =
+            (0, 0, 0, 0, PhaseTimings::default());
+
+        let mut rows = stmt.query(params![limit as i64]).map_err(map_sql)?;
+        while let Some(row) = rows.next().map_err(map_sql)? {
+            let run_id: String = row.get(0).map_err(map_sql)?;
+            let is_new = entries
+                .last()
+                .map(|e| e.run.id != run_id)
+                .unwrap_or(true);
+
+            if is_new {
+                if let Some(last) = entries.last_mut() {
+                    append_usage_and_timings(
+                        &mut current_parts,
+                        current_usage.0,
+                        current_usage.1,
+                        current_usage.2,
+                        current_usage.3,
+                        &current_usage.4,
+                    );
+                    last.phase_summary = current_parts.join(" ");
+                    current_parts.clear();
+                }
+                entries.push(RunHistoryEntry {
+                    run: RunRecord {
+                        id: run_id,
+                        project: row.get(1).map_err(map_sql)?,
+                        repo_path: row.get(2).map_err(map_sql)?,
+                        goal: row.get(3).map_err(map_sql)?,
+                        mode: row.get(4).map_err(map_sql)?,
+                        status: row.get(5).map_err(map_sql)?,
+                        created_at: row.get(6).map_err(map_sql)?,
+                        updated_at: row.get(7).map_err(map_sql)?,
+                    },
+                    phase_summary: String::new(),
+                });
+                current_usage = (
+                    row.get::<_, i64>(11).map_err(map_sql)? as u64,
+                    row.get::<_, i64>(12).map_err(map_sql)? as u64,
+                    row.get::<_, i64>(13).map_err(map_sql)? as u64,
+                    row.get::<_, i64>(14).map_err(map_sql)? as u64,
+                    PhaseTimings {
+                        pack_ms: row.get::<_, i64>(15).map_err(map_sql)? as u64,
+                        llm_ttft_ms: row.get::<_, i64>(16).map_err(map_sql)? as u64,
+                        llm_total_ms: row.get::<_, i64>(17).map_err(map_sql)? as u64,
+                        tools_ms: row.get::<_, i64>(18).map_err(map_sql)? as u64,
+                        verify_ms: row.get::<_, i64>(19).map_err(map_sql)? as u64,
+                        git_ms: row.get::<_, i64>(20).map_err(map_sql)? as u64,
+                        human_wait_ms: row.get::<_, i64>(21).map_err(map_sql)? as u64,
+                    },
+                );
+            }
+
+            if let Some(name) = row.get::<_, Option<String>>(8).map_err(map_sql)? {
+                let total: i64 = row.get(9).map_err(map_sql)?;
+                let ok: i64 = row.get(10).map_err(map_sql)?;
+                current_parts.push(format_phase_count(&name, total, ok));
+            }
+        }
+
+        if let Some(last) = entries.last_mut() {
+            append_usage_and_timings(
+                &mut current_parts,
+                current_usage.0,
+                current_usage.1,
+                current_usage.2,
+                current_usage.3,
+                &current_usage.4,
+            );
+            last.phase_summary = current_parts.join(" ");
+        }
+
+        Ok(entries)
+    }
+
+    pub fn record_phase_timings(
+        &self,
+        phase_id: i64,
+        timings: &PhaseTimings,
+    ) -> Result<(), FlowError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE phases
+             SET pack_ms = pack_ms + ?1,
+                 llm_ttft_ms = llm_ttft_ms + ?2,
+                 llm_total_ms = llm_total_ms + ?3,
+                 tools_ms = tools_ms + ?4,
+                 verify_ms = verify_ms + ?5,
+                 git_ms = git_ms + ?6,
+                 human_wait_ms = human_wait_ms + ?7
+             WHERE id = ?8",
+            params![
+                timings.pack_ms as i64,
+                timings.llm_ttft_ms as i64,
+                timings.llm_total_ms as i64,
+                timings.tools_ms as i64,
+                timings.verify_ms as i64,
+                timings.git_ms as i64,
+                timings.human_wait_ms as i64,
+                phase_id
+            ],
+        )
+        .map_err(map_sql)?;
+        Ok(())
     }
 
     pub fn record_phase_usage(
@@ -552,6 +790,60 @@ impl RunStore {
             )
             .map_err(map_sql)?;
         Ok(changed)
+    }
+}
+
+fn format_phase_count(name: &str, total: i64, ok: i64) -> String {
+    if total == ok {
+        format!("{name}:{total}")
+    } else {
+        format!("{name}:{ok}/{total}")
+    }
+}
+
+pub fn format_phase_timings(timings: &PhaseTimings) -> Option<String> {
+    let mut fields = Vec::new();
+    if timings.pack_ms > 0 {
+        fields.push(format!("pack:{}ms", timings.pack_ms));
+    }
+    if timings.llm_ttft_ms > 0 {
+        fields.push(format!("ttft:{}ms", timings.llm_ttft_ms));
+    }
+    if timings.llm_total_ms > 0 {
+        fields.push(format!("llm:{}ms", timings.llm_total_ms));
+    }
+    if timings.tools_ms > 0 {
+        fields.push(format!("tools:{}ms", timings.tools_ms));
+    }
+    if timings.verify_ms > 0 {
+        fields.push(format!("verify:{}ms", timings.verify_ms));
+    }
+    if timings.git_ms > 0 {
+        fields.push(format!("git:{}ms", timings.git_ms));
+    }
+    if timings.human_wait_ms > 0 {
+        fields.push(format!("wait:{}ms", timings.human_wait_ms));
+    }
+    if fields.is_empty() {
+        None
+    } else {
+        Some(format!("t={}", fields.join(",")))
+    }
+}
+
+fn append_usage_and_timings(
+    parts: &mut Vec<String>,
+    p: u64,
+    c: u64,
+    o: u64,
+    r: u64,
+    timings: &PhaseTimings,
+) {
+    if p + o > 0 {
+        parts.push(crate::ui::format_usage_line(p, c, o, r).trim().to_string());
+    }
+    if let Some(t) = format_phase_timings(timings) {
+        parts.push(t);
     }
 }
 
