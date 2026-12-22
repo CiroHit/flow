@@ -144,7 +144,7 @@ pub async fn execute_complete_pipeline(
     execute_complete_pipeline_with_bump(
         repo_dir,
         project,
-        cato,
+        Some(cato),
         policy,
         push_enabled,
         None,
@@ -158,15 +158,17 @@ pub async fn execute_complete_pipeline(
 pub async fn execute_complete_pipeline_with_bump(
     repo_dir: &Path,
     project: &ProjectConfig,
-    cato: &CatoGate,
+    cato: Option<&CatoGate>,
     policy: Option<&HarrietPolicyGate>,
     push_enabled: bool,
     bump_request: Option<BumpRequest>,
     goal_hint: Option<&str>,
     yes: bool,
 ) -> Result<(), FlowError> {
-    if let CatoStatus::StaleWarn(msg) = cato.check_freshness(repo_dir)? {
-        eprintln!("Cato warning (stale docs): {msg}");
+    if let Some(cato) = cato {
+        if let CatoStatus::StaleWarn(msg) = cato.check_freshness(repo_dir)? {
+            eprintln!("Cato warning (stale docs): {msg}");
+        }
     }
 
     let mut steps = if project.complete.steps.is_empty() {

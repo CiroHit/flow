@@ -14,11 +14,8 @@ use pi_flow::engine::plan::archive_plan_to_spec;
 use pi_flow::engine::router::PhaseRouter;
 use pi_flow::engine::{run_workflow_with_router, ContextOptions, WorkflowMode, WorkflowOptions};
 use pi_flow::error::{ExitCode, FlowError};
-use pi_flow::integrations::cato::CatoGate;
-use pi_flow::integrations::memory::MemoryClient;
 use pi_flow::integrations::picot::{publish_analysis_to_picot, publish_plan_to_picot};
 use pi_flow::integrations::version::{parse_bump_request, BumpRequest};
-use pi_flow::policy::harriet::HarrietPolicyGate;
 use pi_flow::prompts::load_prompt;
 use pi_flow::runners::{PhaseKind, PhaseRequest, ToolAccess};
 use pi_flow::store::{RunParams, RunStore};
@@ -659,7 +656,6 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                     goal: Some(goal),
                     plan_only: false,
                     yes: false,
-                    publish_picot: false,
                     run_complete: false,
                     max_steps: resolved.active_profile.max_steps,
                     repo_dir: cwd,
@@ -727,7 +723,6 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 goal: None,
                 plan_only: false,
                 yes: true,
-                publish_picot: false,
                 run_complete: complete,
                 max_steps: max_steps.unwrap_or(resolved.active_profile.max_steps),
                 repo_dir: cwd,
@@ -746,7 +741,6 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 goal: None,
                 plan_only: false,
                 yes,
-                publish_picot: false,
                 run_complete: true,
                 max_steps: 1,
                 repo_dir: cwd,
@@ -825,7 +819,6 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 goal,
                 plan_only: cli.plan_only,
                 yes: cli.yes,
-                publish_picot: cli.picot || resolved.global.integrations.picot.auto_publish_plan,
                 run_complete: cli.complete,
                 max_steps,
                 repo_dir: cwd,
@@ -851,7 +844,6 @@ async fn execute_workflow_with_bump(
     resolved: &ResolvedConfig,
     bump: Option<BumpRequest>,
 ) -> Result<(), FlowError> {
-    let picot_url = resolved.global.integrations.picot.url.clone();
     let proj_name = resolved.project_name.clone();
     let router = PhaseRouter::from_config(resolved)?;
     let mut ctx_opts = context_options_from(resolved);
@@ -911,22 +903,7 @@ async fn execute_workflow_with_bump(
     ctx_opts.run_id = run_id.clone();
     ctx_opts.db_path = Some(db_path.clone());
 
-    let res = run_workflow_with_router(opts, ctx_opts, &router, move |dir| {
-        let url = picot_url.clone();
-        let proj = proj_name.clone();
-        Box::pin(async move {
-            let res = publish_plan_to_picot(dir, &url, &proj).await?;
-            println!("PicoT Plan URL: {}", res.document_url);
-            println!(
-                "Tags: {} ({}, sha256={} verified)",
-                res.tags,
-                res.status,
-                &res.sha256[..12.min(res.sha256.len())]
-            );
-            Ok(())
-        })
-    })
-    .await;
+    let res = run_workflow_with_router(opts, ctx_opts, &router).await;
 
     if let (Some(s), Some(id)) = (store.as_ref(), run_id.as_deref()) {
         let final_status = match &res {
@@ -994,12 +971,7 @@ fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
         max_skills_per_step: cfg.active_profile.max_skills_per_step,
         pinned_skills: cfg.project.pinned_skills.clone(),
         skills_root: default_skills_root(),
-        memory_client: Some(MemoryClient {
-            ph_enabled: cfg.global.integrations.memory.ph_enabled,
-            ..MemoryClient::default()
-        }),
-        cato_gate: Some(CatoGate::from_config(&cfg.global.integrations.cato)),
-        harriet_gate: Some(HarrietPolicyGate::from_config(&cfg.global.harriet)),
+        hooks: cfg.global.hooks.clone(),
         project_config: cfg.project.clone(),
         project_name: cfg.project_name.clone(),
         step_thinking: cfg.active_profile.step_thinking.clone(),
