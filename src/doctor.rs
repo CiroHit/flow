@@ -73,30 +73,6 @@ pub async fn run_doctor(cfg: &ResolvedConfig) -> Result<(), FlowError> {
         detail: pi_det,
     });
 
-    let (harriet_ok, harriet_det) = if cfg.global.harriet.enabled {
-        let (ok, ver) = check_binary(&cfg.global.harriet.binary);
-        if ok {
-            let doc_ok = Command::new(&cfg.global.harriet.binary)
-                .arg("doctor")
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            (
-                doc_ok,
-                format!("{ver} (doctor={})", if doc_ok { "ok" } else { "warn" }),
-            )
-        } else {
-            (false, ver)
-        }
-    } else {
-        (true, "disabled".into())
-    };
-    items.push(CheckItem {
-        name: "harriet".into(),
-        ok: harriet_ok,
-        detail: harriet_det,
-    });
-
     for (name, prov) in &cfg.global.providers {
         let url = format!("{}/models", prov.base_url.trim_end_matches('/'));
         let (ok, det) = check_http(&url).await;
@@ -106,17 +82,6 @@ pub async fn run_doctor(cfg: &ResolvedConfig) -> Result<(), FlowError> {
             detail: format!("{url} -> {det}"),
         });
     }
-
-    let picot_health = format!(
-        "{}/api/health",
-        cfg.global.integrations.picot.url.trim_end_matches('/')
-    );
-    let (picot_ok, picot_det) = check_http(&picot_health).await;
-    items.push(CheckItem {
-        name: "picot".into(),
-        ok: picot_ok,
-        detail: format!("{picot_health} -> {picot_det}"),
-    });
 
     println!("{}", color::banner("flow doctor:"));
     for item in &items {
