@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -26,6 +26,8 @@ pub const RUN_CMD_RECENT_OUTPUT_CHARS: usize = 4000;
 pub const REPETITION_GUARD_MIN_CHARS: usize = 32;
 /// Repetition guard: consecutive identical tail repeats that trigger early-stop.
 pub const REPETITION_GUARD_MAX_REPEATS: usize = 5;
+/// Floor for the SSE read-idle timeout so short bursts between tokens are never fatal.
+const SSE_READ_IDLE_FLOOR: Duration = Duration::from_secs(5);
 /// Maximum tail window scanned by the repetition guard (in characters).
 const REPETITION_GUARD_WINDOW_CHARS: usize = 4096;
 
@@ -161,6 +163,11 @@ fn error_mentions_stream_options(status: reqwest::StatusCode, body: &str) -> boo
     lower.contains("stream_options") || lower.contains("include_usage")
 }
 
+/// Strips a single trailing CR from an SSE line (newline already excluded by slicing).
+fn strip_cr(line: &[u8]) -> &[u8] {
+    line.strip_suffix(b"\r").unwrap_or(line)
+}
+
 fn error_rejects_streaming(status: reqwest::StatusCode, body: &str) -> bool {
     if !matches!(status.as_u16(), 400 | 422) {
         return false;
@@ -201,10 +208,10 @@ fn parse_non_stream_json_turn(
 async fn consume_sse_stream_bytes(
     mut resp: reqwest::Response,
     start: Instant,
-    turn_timeout: Option<Duration>,
+    read_idle_timeout: Option<Duration>,
     events: &mpsc::Sender<RunEvent>,
 ) -> Result<TurnCompletion, FlowError> {
-    let mut byte_buf: Vec<u8> = Vec::new();
+    let mut byte_buf: Vec<u8> = Vec::with_capacity(8 * 1024);
     let mut content_buf = String::new();
     let mut reasoning_buf = String::new();
     let mut reasoning_guard =
@@ -220,20 +227,14 @@ async fn consume_sse_stream_bytes(
     let mut done = false;
 
     while !done {
-        let next_chunk = if let Some(limit) = turn_timeout {
-            let elapsed = start.elapsed();
-            if elapsed >= limit {
-                return Err(FlowError::Runner(format!(
-                    "provider stream timed out after {}s",
-                    limit.as_secs()
-                )));
-            }
-            let remaining = limit - elapsed;
-            match tokio::time::timeout(remaining, resp.chunk()).await {
+        // `PERF-V2-10`: read-idle timeout — a slow-but-active stream (chunks
+        // keep arriving) is never killed; only a silent socket times out.
+        let next_chunk = if let Some(limit) = read_idle_timeout {
+            match tokio::time::timeout(limit, resp.chunk()).await {
                 Ok(res) => res,
                 Err(_) => {
                     return Err(FlowError::Runner(format!(
-                        "provider stream timed out after {}s",
+                        "provider stream idle for over {}s",
                         limit.as_secs()
                     )));
                 }
@@ -254,29 +255,41 @@ async fn consume_sse_stream_bytes(
 
         byte_buf.extend_from_slice(&chunk);
 
-        while let Some(nl_pos) = byte_buf.iter().position(|&b| b == b'\n') {
-            let line_bytes: Vec<u8> = byte_buf.drain(..=nl_pos).collect();
-            let line = String::from_utf8_lossy(&line_bytes);
-            if process_sse_line(
-                line.trim_end_matches(&['\r', '\n'][..]),
-                start,
-                &mut content_buf,
-                &mut reasoning_buf,
-                &mut reasoning_guard,
-                &mut content_guard,
-                &mut tool_calls_by_index,
-                &mut finish_reason,
-                &mut usage,
-                &mut ttft_ms,
-                &mut emitted_thinking,
-                &mut early_stopped,
-                &mut done,
-                events,
-            )
-            .await
-            {
-                break;
+        // `PERF-V2-11`: slice-based line scanning — no per-line Vec drain;
+        // the unprocessed remainder is copied once when the buffer is compacted.
+        let mut line_start = 0usize;
+        for (i, &b) in byte_buf.iter().enumerate() {
+            if b == b'\n' {
+                let line = &byte_buf[line_start..i];
+                let line = String::from_utf8_lossy(strip_cr(line));
+                if process_sse_line(
+                    &line,
+                    start,
+                    &mut content_buf,
+                    &mut reasoning_buf,
+                    &mut reasoning_guard,
+                    &mut content_guard,
+                    &mut tool_calls_by_index,
+                    &mut finish_reason,
+                    &mut usage,
+                    &mut ttft_ms,
+                    &mut emitted_thinking,
+                    &mut early_stopped,
+                    &mut done,
+                    events,
+                )
+                .await
+                {
+                    break;
+                }
+                line_start = i + 1;
             }
+        }
+        if done || early_stopped {
+            break;
+        }
+        if line_start > 0 {
+            byte_buf.drain(..line_start);
         }
     }
 
@@ -824,6 +837,24 @@ pub fn resolve_max_tool_turns(cap: Option<usize>) -> usize {
         .min(MAX_TOOL_TURNS_SAFETY_CAP)
 }
 
+/// Runner-level streaming negotiation state, cached across steps and turns
+/// (`PERF-V2-06`) so a provider that rejects streaming/stream_options does not
+/// have to re-probe on every subsequent step.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StreamingFlags {
+    pub use_streaming: bool,
+    pub send_stream_options: bool,
+}
+
+impl StreamingFlags {
+    fn enabled() -> Self {
+        Self {
+            use_streaming: true,
+            send_stream_options: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NativeOpenAiRunner {
     pub name_label: String,
@@ -832,6 +863,8 @@ pub struct NativeOpenAiRunner {
     pub api_key: Option<String>,
     /// Generic `pre_exec` hook gating command execution (`run_cmd` tool).
     pub pre_exec: HookConfig,
+    /// Cached streaming negotiation flags, shared across steps (`PERF-V2-06`).
+    pub streaming_flags: Arc<Mutex<StreamingFlags>>,
 }
 
 impl NativeOpenAiRunner {
@@ -847,6 +880,7 @@ impl NativeOpenAiRunner {
             max_tool_turns: DEFAULT_MAX_TOOL_TURNS,
             api_key,
             pre_exec: HookConfig::default(),
+            streaming_flags: Arc::new(Mutex::new(StreamingFlags::enabled())),
         }
     }
 
@@ -862,28 +896,44 @@ impl NativeOpenAiRunner {
         self
     }
 
+    /// Persists streaming negotiation results into the runner-level cache.
+    fn set_streaming_flags(&self, use_streaming: bool, send_stream_options: bool) {
+        let mut flags = self
+            .streaming_flags
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        flags.use_streaming = use_streaming;
+        flags.send_stream_options = send_stream_options;
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn post_turn_with_fallback(
         &self,
         client: &reqwest::Client,
         url: &str,
         body: &mut TurnRequestBody<'_>,
-        use_streaming: &mut bool,
-        send_stream_options: &mut bool,
         turn_timeout: Option<Duration>,
         events: &mpsc::Sender<RunEvent>,
     ) -> Result<TurnCompletion, FlowError> {
         let mut attempt = 0u32;
         loop {
+            // Snapshot the runner-level streaming negotiation state; fallback
+            // decisions taken below are written back before retrying.
+            let (use_streaming, send_stream_options) = {
+                let flags = self
+                    .streaming_flags
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                (flags.use_streaming, flags.send_stream_options)
+            };
             let start = Instant::now();
             body.stream = use_streaming.then_some(true);
-            body.stream_options =
-                (*use_streaming && *send_stream_options).then_some(StreamOptions {
-                    include_usage: true,
-                });
+            body.stream_options = (use_streaming && send_stream_options).then_some(StreamOptions {
+                include_usage: true,
+            });
 
             let mut req = client.post(url).json(body);
-            if *use_streaming {
+            if use_streaming {
                 req = req.header(reqwest::header::ACCEPT, "text/event-stream");
             }
             if let Some(key) = &self.api_key {
@@ -918,16 +968,17 @@ impl NativeOpenAiRunner {
                         return parse_non_stream_json_turn(&val, ttft);
                     }
                     let txt = resp.text().await.unwrap_or_default();
-                    if *use_streaming
-                        && *send_stream_options
+                    if use_streaming
+                        && send_stream_options
                         && error_mentions_stream_options(status, &txt)
                     {
-                        *send_stream_options = false;
+                        // Keep streaming enabled; only drop the stream_options
+                        // extension on retry (PERF-V2-06 cache semantics).
+                        self.set_streaming_flags(use_streaming, false);
                         continue;
                     }
-                    if *use_streaming && error_rejects_streaming(status, &txt) {
-                        *use_streaming = false;
-                        *send_stream_options = false;
+                    if use_streaming && error_rejects_streaming(status, &txt) {
+                        self.set_streaming_flags(false, false);
                         continue;
                     }
                     let retryable = status.as_u16() == 429 || status.is_server_error();
@@ -967,8 +1018,12 @@ impl PhaseRunner for NativeOpenAiRunner {
     ) -> BoxFuture<'a, Result<PhaseResult, FlowError>> {
         Box::pin(async move {
             let raw_timeout = self.provider.timeout_sec.max(req.timeout_sec);
-            let turn_timeout = (raw_timeout > 0).then(|| Duration::from_secs(raw_timeout));
             let client = pooled_http_client(raw_timeout)?;
+            // `PERF-V2-10`: treat the configured timeout as a read-idle bound
+            // for streaming (floored so short inter-token gaps are safe), not
+            // as a hard wall-clock budget for the whole SSE stream.
+            let turn_timeout = (raw_timeout > 0)
+                .then(|| Duration::from_secs(raw_timeout).max(SSE_READ_IDLE_FLOOR));
 
             let url = format!(
                 "{}/chat/completions",
@@ -985,8 +1040,6 @@ impl PhaseRunner for NativeOpenAiRunner {
             let tools = filter_tool_definitions(tool_definitions_json(), req.tool_access);
             let mut final_text = String::new();
             let mut read_cache: HashMap<ReadFileCacheKey, ReadCacheEntry> = HashMap::new();
-            let mut use_streaming = true;
-            let mut send_stream_options = true;
             let reasoning_effort =
                 resolve_reasoning_effort(req.thinking.as_deref(), &self.provider.reasoning_effort);
 
@@ -1020,15 +1073,7 @@ impl PhaseRunner for NativeOpenAiRunner {
                 };
 
                 let completion = self
-                    .post_turn_with_fallback(
-                        &client,
-                        &url,
-                        &mut body,
-                        &mut use_streaming,
-                        &mut send_stream_options,
-                        turn_timeout,
-                        &events,
-                    )
+                    .post_turn_with_fallback(&client, &url, &mut body, turn_timeout, &events)
                     .await?;
                 if let Some(ttft_ms) = completion.ttft_ms {
                     let _ = events
@@ -1565,6 +1610,27 @@ mod native_runner_test {
         assert!(expected.contains(&"find"));
         assert!(expected.contains(&"git_status"));
         assert!(expected.contains(&"git_diff"));
+    }
+
+    #[test]
+    fn streaming_flags_default_enabled_and_updated() {
+        let flags = StreamingFlags::enabled();
+        assert!(flags.use_streaming && flags.send_stream_options);
+
+        // Runner-level cache persists negotiation results across steps.
+        let r = NativeOpenAiRunner::new("test", ProviderConfig::default());
+        r.set_streaming_flags(true, false);
+        {
+            let cached = r.streaming_flags.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(cached.use_streaming);
+            assert!(!cached.send_stream_options);
+        }
+
+        // Cloned runners share the same cache (Arc-shared state).
+        let clone = r.clone();
+        clone.set_streaming_flags(false, false);
+        let cached = r.streaming_flags.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!cached.use_streaming);
     }
 
     #[test]
