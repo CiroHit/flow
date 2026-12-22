@@ -30,27 +30,27 @@ impl PhaseRouter {
             let p_complete = get_prof(&wf.complete)?;
             return Ok(Self {
                 plan: resolve_runner_with_model(
-                    p_plan.runner_for_phase(&p_plan.plan_runner),
+                    p_plan.phase_runner_spec(PhaseKind::Plan),
                     p_plan.model.as_deref(),
                     cfg,
                 )?,
                 step: resolve_runner_with_model(
-                    p_step.runner_for_phase(&p_step.step_runner),
+                    p_step.phase_runner_spec(PhaseKind::Step),
                     p_step.model.as_deref(),
                     cfg,
                 )?,
                 triage: resolve_runner_with_model(
-                    p_triage.runner_for_phase(&p_triage.triage_runner),
+                    p_triage.phase_runner_spec(PhaseKind::Triage),
                     p_triage.model.as_deref(),
                     cfg,
                 )?,
                 handoff: resolve_runner_with_model(
-                    p_handoff.runner_for_phase(&p_handoff.handoff_runner),
+                    p_handoff.phase_runner_spec(PhaseKind::Handoff),
                     p_handoff.model.as_deref(),
                     cfg,
                 )?,
                 complete: resolve_runner_with_model(
-                    p_complete.runner_for_phase(&p_complete.complete_runner),
+                    p_complete.phase_runner_spec(PhaseKind::Complete),
                     p_complete.model.as_deref(),
                     cfg,
                 )?,
@@ -59,11 +59,11 @@ impl PhaseRouter {
 
         let p = &cfg.active_profile;
         Ok(Self {
-            plan: resolve_runner(p.runner_for_phase(&p.plan_runner), cfg)?,
-            step: resolve_runner(p.runner_for_phase(&p.step_runner), cfg)?,
-            triage: resolve_runner(p.runner_for_phase(&p.triage_runner), cfg)?,
-            handoff: resolve_runner(p.runner_for_phase(&p.handoff_runner), cfg)?,
-            complete: resolve_runner(p.runner_for_phase(&p.complete_runner), cfg)?,
+            plan: resolve_runner(p.phase_runner_spec(PhaseKind::Plan), cfg)?,
+            step: resolve_runner(p.phase_runner_spec(PhaseKind::Step), cfg)?,
+            triage: resolve_runner(p.phase_runner_spec(PhaseKind::Triage), cfg)?,
+            handoff: resolve_runner(p.phase_runner_spec(PhaseKind::Handoff), cfg)?,
+            complete: resolve_runner(p.phase_runner_spec(PhaseKind::Complete), cfg)?
         })
     }
 
