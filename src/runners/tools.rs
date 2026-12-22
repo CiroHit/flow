@@ -605,9 +605,47 @@ pub(crate) async fn run_cmd_bounded_raw(
 
 const SEARCH_OUTPUT_CHAR_CAP: usize = 12_000;
 const GREP_LINE_CHAR_CAP: usize = 240;
+/// Skip files larger than this during grep to avoid pathological reads.
+const GREP_FILE_SIZE_CAP: u64 = 2 * 1024 * 1024;
 
 fn should_skip_walk_dir(name: &str) -> bool {
-    matches!(name, ".git" | "target" | "node_modules")
+    matches!(
+        name,
+        ".git" | "target" | "node_modules" | ".next" | "dist" | "build" | ".venv" | "vendor"
+    )
+}
+
+/// Minimal .gitignore support: collect simple name patterns (comments, blank
+/// lines, and negated `!` entries are ignored; a trailing `/` is stripped).
+/// Patterns are matched against basenames only, which covers the common case
+/// (e.g. `build`, `*.log`, `tmp/`) without pulling in a full gitignore matcher.
+fn gitignore_names(dir: &Path) -> Vec<String> {
+    let Ok(content) = fs::read_to_string(dir.join(".gitignore")) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
+            continue;
+        }
+        let pat = line.trim_matches(|c| c == '/');
+        if pat.is_empty() {
+            continue;
+        }
+        names.push(pat.to_string());
+    }
+    names
+}
+
+fn is_gitignored(name: &str, names: &[String]) -> bool {
+    names.iter().any(|pat| {
+        if let Some(suffix) = pat.strip_prefix('*') {
+            name.ends_with(suffix)
+        } else {
+            name == pat
+        }
+    })
 }
 
 fn is_binary_bytes(bytes: &[u8]) -> bool {
@@ -632,11 +670,19 @@ fn collect_walk_files(target: &Path, out: &mut Vec<PathBuf>) {
                 if e.path().is_dir() {
                     !should_skip_walk_dir(&name_str)
                 } else {
-                    true
+                    name_str != ".gitignore"
                 }
             })
             .map(|e| e.path())
             .collect();
+        let gitignored = gitignore_names(&dir);
+        if !gitignored.is_empty() {
+            children.retain(|path| {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                name.map(|n| !is_gitignored(&n, &gitignored))
+                    .unwrap_or(true)
+            });
+        }
         children.sort();
         for child in children.into_iter().rev() {
             if child.is_dir() {
@@ -646,6 +692,25 @@ fn collect_walk_files(target: &Path, out: &mut Vec<PathBuf>) {
             }
         }
     }
+}
+
+/// Case-insensitive substring check without allocating a lowercase copy of
+/// `line`. ASCII fast path compares bytes; non-ASCII needles fall back to
+/// `to_lowercase()` for correct Unicode semantics.
+fn contains_ignore_case(line: &str, needle_lower: &str) -> bool {
+    if !needle_lower.is_ascii() {
+        return line.to_lowercase().contains(needle_lower);
+    }
+    let nb = needle_lower.as_bytes();
+    if nb.len() > line.len() {
+        return false;
+    }
+    line.as_bytes().windows(nb.len()).any(|window| {
+        window
+            .iter()
+            .enumerate()
+            .all(|(i, &b)| b.eq_ignore_ascii_case(&nb[i]))
+    })
 }
 
 fn run_grep(
@@ -669,6 +734,12 @@ fn run_grep(
     let mut truncated = false;
 
     'outer: for file in files {
+        let Ok(meta) = fs::metadata(&file) else {
+            continue;
+        };
+        if meta.len() > GREP_FILE_SIZE_CAP {
+            continue;
+        }
         let Ok(bytes) = fs::read(&file) else {
             continue;
         };
@@ -686,7 +757,7 @@ fn run_grep(
 
         for (idx, line) in text.lines().enumerate() {
             let hit = if case_insensitive {
-                line.to_lowercase().contains(&needle)
+                contains_ignore_case(line, &needle)
             } else {
                 line.contains(&needle)
             };
@@ -1015,5 +1086,48 @@ mod tests {
         let find_skip =
             execute_tool(dir.path(), "find", &json!({ "query": "pkg" })).expect("find skip");
         assert_eq!(find_skip, "no matches");
+    }
+
+    #[test]
+    fn grep_and_find_skip_new_build_dirs_gitignore_and_large_files() {
+        let dir = tempdir().expect("tempdir");
+        for ignored in [".next", "dist", "build", ".venv", "vendor"] {
+            fs::create_dir_all(dir.path().join(ignored)).expect("mkdir build dir");
+            fs::write(dir.path().join(ignored).join("gen.txt"), "Needle\n").expect("write gen");
+        }
+        fs::write(dir.path().join("src.rs"), "// NEEDLE here\n").expect("write src");
+
+        // .gitignore in root: ignore `cache.txt` and `*.log`.
+        fs::write(
+            dir.path().join(".gitignore"),
+            "# comment\n/cache.txt\n*.log\n!keep.txt\n",
+        )
+        .expect("write gitignore");
+        fs::write(dir.path().join("cache.txt"), "Needle\n").expect("write cache");
+        fs::write(dir.path().join("app.log"), "Needle\n").expect("write log");
+        fs::write(dir.path().join("keep.txt"), "Needle\n").expect("write keep");
+
+        let grep_out = execute_tool(
+            dir.path(),
+            "grep",
+            &json!({ "pattern": "needle", "case_insensitive": true }),
+        )
+        .expect("grep");
+        assert_eq!(grep_out, "keep.txt:1: Needle\nsrc.rs:1: // NEEDLE here");
+
+        let find_out = execute_tool(dir.path(), "find", &json!({ "query": "gen" })).expect("find");
+        assert_eq!(find_out, "no matches");
+    }
+
+    #[test]
+    fn grep_skips_files_above_size_cap() {
+        let dir = tempdir().expect("tempdir");
+        let big = "x".repeat((GREP_FILE_SIZE_CAP + 16) as usize);
+        fs::write(dir.path().join("huge.txt"), format!("{big}\nNeedle\n")).expect("write huge");
+        fs::write(dir.path().join("small.txt"), "needle\n").expect("write small");
+
+        let grep_out =
+            execute_tool(dir.path(), "grep", &json!({ "pattern": "needle" })).expect("grep");
+        assert_eq!(grep_out, "small.txt:1: needle");
     }
 }
