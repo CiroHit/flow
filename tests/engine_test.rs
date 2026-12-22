@@ -118,7 +118,6 @@ async fn full_cycle_completes_all_steps_and_skips_llm_handoff() {
         goal: Some("Build feature".into()),
         plan_only: false,
         yes: true,
-        publish_picot: false,
         run_complete: false,
         max_steps: 10,
         repo_dir: dir.path().to_path_buf(),
@@ -127,7 +126,7 @@ async fn full_cycle_completes_all_steps_and_skips_llm_handoff() {
         token_budget: None,
     };
 
-    let outcome = run_workflow(opts, &runner, |_| Box::pin(async { Ok(()) }))
+    let outcome = run_workflow(opts, &runner)
         .await
         .expect("workflow should complete");
 
@@ -163,7 +162,6 @@ async fn stall_guard_triggers_handoff_and_returns_stalled() {
         goal: None,
         plan_only: false,
         yes: true,
-        publish_picot: false,
         run_complete: false,
         max_steps: 10,
         repo_dir: dir.path().to_path_buf(),
@@ -172,9 +170,7 @@ async fn stall_guard_triggers_handoff_and_returns_stalled() {
         token_budget: None,
     };
 
-    let err = run_workflow(opts, &runner, |_| Box::pin(async { Ok(()) }))
-        .await
-        .expect_err("should stall");
+    let err = run_workflow(opts, &runner).await.expect_err("should stall");
     assert!(matches!(err, FlowError::Stalled));
     assert_eq!(
         runner.recorded_calls(),
@@ -196,7 +192,6 @@ async fn max_steps_pauses_cleanly_with_remaining_tasks_and_handoff() {
         goal: None,
         plan_only: false,
         yes: true,
-        publish_picot: false,
         run_complete: false,
         max_steps: 2,
         repo_dir: dir.path().to_path_buf(),
@@ -205,7 +200,7 @@ async fn max_steps_pauses_cleanly_with_remaining_tasks_and_handoff() {
         token_budget: None,
     };
 
-    let outcome = run_workflow(opts, &runner, |_| Box::pin(async { Ok(()) }))
+    let outcome = run_workflow(opts, &runner)
         .await
         .expect("should pause cleanly");
     assert_eq!(
@@ -231,7 +226,6 @@ async fn plan_only_and_dry_run_never_invoke_step() {
         goal: Some("Only plan".into()),
         plan_only: true,
         yes: true,
-        publish_picot: false,
         run_complete: false,
         max_steps: 10,
         repo_dir: dir.path().to_path_buf(),
@@ -239,7 +233,7 @@ async fn plan_only_and_dry_run_never_invoke_step() {
         time_budget_sec: None,
         token_budget: None,
     };
-    let res1 = run_workflow(plan_only_opts, &runner, |_| Box::pin(async { Ok(()) }))
+    let res1 = run_workflow(plan_only_opts, &runner)
         .await
         .expect("plan only");
     assert_eq!(res1, WorkflowOutcome::PlanOnly { remaining: 3 });
@@ -250,7 +244,6 @@ async fn plan_only_and_dry_run_never_invoke_step() {
         goal: None,
         plan_only: false,
         yes: true,
-        publish_picot: false,
         run_complete: false,
         max_steps: 10,
         repo_dir: dir.path().to_path_buf(),
@@ -258,9 +251,7 @@ async fn plan_only_and_dry_run_never_invoke_step() {
         time_budget_sec: None,
         token_budget: None,
     };
-    let res2 = run_workflow(dry_opts, &runner, |_| Box::pin(async { Ok(()) }))
-        .await
-        .expect("dry run");
+    let res2 = run_workflow(dry_opts, &runner).await.expect("dry run");
     assert_eq!(res2, WorkflowOutcome::DryRun { remaining: 3 });
     assert_eq!(runner.recorded_calls(), vec![PhaseKind::Plan]);
 }
@@ -365,7 +356,6 @@ fn usage_runner_opts(dir: &std::path::Path) -> WorkflowOptions {
         goal: Some("Goal".into()),
         plan_only: false,
         yes: true,
-        publish_picot: false,
         run_complete: false,
         max_steps: 10,
         repo_dir: dir.to_path_buf(),
@@ -391,11 +381,9 @@ async fn plan_retry_usage_is_accumulated_into_totals() {
     opts.plan_only = true;
 
     let router = pi_flow::engine::router_from_single(Arc::new(runner.clone()));
-    let outcome = pi_flow::engine::run_workflow_with_router(opts, ctx, &router, |_| {
-        Box::pin(async { Ok(()) })
-    })
-    .await
-    .expect("plan retry should succeed");
+    let outcome = pi_flow::engine::run_workflow_with_router(opts, ctx, &router)
+        .await
+        .expect("plan retry should succeed");
 
     assert_eq!(outcome, WorkflowOutcome::PlanOnly { remaining: 3 });
     assert_eq!(
@@ -434,11 +422,9 @@ async fn handoff_usage_is_accumulated_into_totals() {
     opts.max_steps = 1;
 
     let router = pi_flow::engine::router_from_single(Arc::new(runner.clone()));
-    let outcome = pi_flow::engine::run_workflow_with_router(opts, ctx, &router, |_| {
-        Box::pin(async { Ok(()) })
-    })
-    .await
-    .expect("should pause cleanly");
+    let outcome = pi_flow::engine::run_workflow_with_router(opts, ctx, &router)
+        .await
+        .expect("should pause cleanly");
 
     assert_eq!(
         outcome,
@@ -485,11 +471,9 @@ async fn complete_auto_repair_step_usage_is_accumulated_into_totals() {
     opts.run_complete = true;
 
     let router = pi_flow::engine::router_from_single(Arc::new(runner.clone()));
-    let outcome = pi_flow::engine::run_workflow_with_router(opts, ctx, &router, |_| {
-        Box::pin(async { Ok(()) })
-    })
-    .await
-    .expect("auto-repair should fix the verify gate");
+    let outcome = pi_flow::engine::run_workflow_with_router(opts, ctx, &router)
+        .await
+        .expect("auto-repair should fix the verify gate");
 
     assert_eq!(
         outcome,

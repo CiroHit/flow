@@ -3,10 +3,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use crate::config::ProviderConfig;
+use crate::config::{HookConfig, ProviderConfig};
 use crate::error::FlowError;
-use crate::policy::harriet::HarrietPolicyGate;
-use crate::runners::tools::{execute_tool_with_policy, tool_definitions_json};
+use crate::runners::tools::{execute_tool_with_pre_exec, tool_definitions_json};
 use crate::runners::usage::{OpenAiUsageAdapter, UsageAdapter};
 use crate::runners::{BoxFuture, PhaseRequest, PhaseResult, PhaseRunner, RunEvent, ToolAccess};
 
@@ -29,7 +28,8 @@ pub struct NativeOpenAiRunner {
     pub provider: ProviderConfig,
     pub max_tool_turns: usize,
     pub api_key: Option<String>,
-    pub policy: Option<HarrietPolicyGate>,
+    /// Generic `pre_exec` hook gating command execution (`run_cmd` tool).
+    pub pre_exec: HookConfig,
 }
 
 impl NativeOpenAiRunner {
@@ -44,7 +44,7 @@ impl NativeOpenAiRunner {
             provider,
             max_tool_turns: DEFAULT_MAX_TOOL_TURNS,
             api_key,
-            policy: None,
+            pre_exec: HookConfig::default(),
         }
     }
 
@@ -55,8 +55,8 @@ impl NativeOpenAiRunner {
         self
     }
 
-    pub fn with_policy(mut self, policy: HarrietPolicyGate) -> Self {
-        self.policy = Some(policy);
+    pub fn with_pre_exec(mut self, pre_exec: HookConfig) -> Self {
+        self.pre_exec = pre_exec;
         self
     }
 
@@ -224,11 +224,11 @@ impl PhaseRunner for NativeOpenAiRunner {
                         })
                         .await;
 
-                    let (tool_out, is_err) = match execute_tool_with_policy(
+                    let (tool_out, is_err) = match execute_tool_with_pre_exec(
                         &req.repo_dir,
                         name,
                         &parsed_args,
-                        self.policy.as_ref(),
+                        Some(&self.pre_exec),
                     )
                     .await
                     {

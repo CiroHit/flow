@@ -1,10 +1,75 @@
 use std::fs;
 
 use pi_flow::config::{
-    apply_profile_override, effective_max_turns_per_step, init_project_config,
-    load_resolved_config, provider_prompt_tokens, provider_timeout_sec, setup_global_config,
-    upgrade_global_config, ContextConfig,
+    apply_phase_profile_overrides, apply_profile_override, apply_workflow_override,
+    effective_max_turns_per_step, init_project_config, load_resolved_config,
+    max_prompt_tokens_for_phase, provider_for_phase, setup_global_config, timeout_sec_for_phase,
+    upgrade_global_config, ContextConfig, HookMode,
 };
+use pi_flow::runners::PhaseKind;
+
+#[test]
+fn hooks_config_defaults_parsing_and_unknown_field_rejection() {
+    let dir = tempdir().expect("tempdir");
+    let global_path = dir.path().join("config.toml");
+    fs::write(&global_path, "").expect("write global");
+
+    // (a) When [hooks] is omitted, all hooks default to unconfigured (silent).
+    fs::write(dir.path().join(".flow.toml"), "project = \"hooks\"\n").expect("write project");
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("should load");
+    assert_eq!(resolved.global.hooks, Default::default());
+    for hook in [
+        &resolved.global.hooks.pre_exec,
+        &resolved.global.hooks.post_plan,
+        &resolved.global.hooks.pre_complete,
+        &resolved.global.hooks.memory_cmd,
+    ] {
+        assert!(!hook.is_configured(), "unconfigured hook must stay silent");
+    }
+
+    // (b) A configured [hooks] section is parsed with per-hook settings.
+    fs::write(
+        &global_path,
+        r#"
+[hooks.pre_exec]
+command = "flow-policy check"
+mode = "enforce"
+timeout_sec = 5
+max_output_bytes = 4096
+fail_open = false
+
+[hooks.post_plan]
+command = "notify plan"
+mode = "observe"
+
+[hooks.pre_complete]
+command = "echo done"
+
+[hooks.memory_cmd]
+command = "flow memory"
+mode = "observe"
+"#,
+    )
+    .expect("write global hooks");
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("should load hooks");
+    assert!(resolved.global.hooks.pre_exec.is_configured());
+    assert_eq!(resolved.global.hooks.pre_exec.timeout_sec, 5);
+    assert_eq!(resolved.global.hooks.pre_exec.max_output_bytes, 4096);
+    assert!(!resolved.global.hooks.pre_exec.fail_open);
+    assert_eq!(resolved.global.hooks.post_plan.mode, HookMode::Observe);
+    assert_eq!(resolved.global.hooks.pre_exec.mode, HookMode::Enforce);
+
+    // (c) Unknown fields inside [hooks.*] must fail with an actionable error.
+    fs::write(
+        &global_path,
+        "[hooks.pre_exec]\ncommand = \"x\"\nbogus_field = true\n",
+    )
+    .expect("write bad hooks");
+    let err = load_resolved_config(Some(&global_path), dir.path()).expect_err("must reject");
+    assert!(matches!(err, FlowError::Config(_)));
+    assert!(err.to_string().contains("bogus_field"), "got: {err}");
+}
+
 use pi_flow::error::FlowError;
 use tempfile::tempdir;
 
@@ -19,7 +84,7 @@ fn rejects_unknown_fields_in_global_and_project_toml() {
     assert!(err.to_string().contains("unknown_key"));
 
     let valid_global = dir.path().join("valid.toml");
-    fs::write(&valid_global, "[harriet]\nenabled = true\n").expect("write valid");
+    fs::write(&valid_global, "").expect("write valid");
     fs::write(dir.path().join(".flow.toml"), "bogus = true\n").expect("write project");
 
     let err2 = load_resolved_config(Some(&valid_global), dir.path()).expect_err("should fail");
@@ -35,11 +100,7 @@ fn project_config_overrides_global_profile_and_settings() {
         &global_path,
         r#"
 [profiles.custom]
-plan_runner = "pi-dev"
-step_runner = "pi-dev"
-triage_runner = "native:local"
-handoff_runner = "native:local"
-complete_runner = "native:local"
+runner = "pi-dev"
 max_skills_per_step = 2
 max_files_per_step = 2
 max_steps = 5
@@ -130,8 +191,14 @@ fn setup_global_config_creates_valid_default_and_respects_force() {
 
     let resolved = load_resolved_config(Some(&cfg_path), dir.path()).expect("should parse");
     assert_eq!(resolved.active_profile_name, "local-fast");
-    assert!(!resolved.global.integrations.cato.enabled);
-    assert!(!resolved.global.integrations.memory.ph_enabled);
+    assert_eq!(
+        resolved.active_profile.runner.as_deref(),
+        Some("native:local")
+    );
+    assert_eq!(
+        resolved.global.providers["local"].base_url,
+        "http://127.0.0.1:11434/v1"
+    );
     assert_eq!(resolved.active_profile.step_thinking, "minimal");
     assert!(resolved.global.profiles.contains_key("agy"));
     assert_eq!(resolved.project.git.merge_strategy, "no-ff");
@@ -139,6 +206,53 @@ fn setup_global_config_creates_valid_default_and_respects_force() {
         resolved.project.complete.steps,
         vec!["verify", "archive", "commit", "merge", "push", "deploy", "health"]
     );
+}
+
+#[test]
+fn setup_global_config_works_without_pi_dev_or_agy() {
+    let dir = tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("flow").join("config.toml");
+
+    setup_global_config(&cfg_path, false).expect("setup");
+    let raw = fs::read_to_string(&cfg_path).expect("read config");
+    for expected in [
+        "Ollama",
+        "OpenAI-compatible",
+        "[profiles.codex]",
+        "[profiles.opencode]",
+        "[profiles.pi-dev]",
+    ] {
+        assert!(
+            raw.contains(expected),
+            "expected commented block containing '{expected}'"
+        );
+    }
+
+    let resolved = load_resolved_config(Some(&cfg_path), dir.path()).expect("load");
+    assert_eq!(resolved.active_workflow_name.as_deref(), Some("local"));
+    assert_eq!(
+        resolved.global.profiles["local-fast"].runner.as_deref(),
+        Some("native:local")
+    );
+    assert_eq!(
+        resolved.global.providers["local"].base_url,
+        "http://127.0.0.1:11434/v1"
+    );
+
+    let router = pi_flow::engine::router::PhaseRouter::from_config(&resolved)
+        .expect("router must build without pi-dev or agy");
+    for phase in [
+        PhaseKind::Plan,
+        PhaseKind::Step,
+        PhaseKind::Triage,
+        PhaseKind::Handoff,
+        PhaseKind::Complete,
+    ] {
+        let name = router.for_phase(phase).name();
+        assert_eq!(name, "native:local", "{phase:?}");
+        assert_ne!(name, "pi-dev");
+        assert_ne!(name, "agy");
+    }
 }
 
 #[test]
@@ -157,8 +271,7 @@ context_window = 131072
 max_prompt_tokens = 28000
 
 [profiles.local-fast]
-plan_runner = "pi-dev"
-step_runner = "pi-dev"
+runner = "pi-dev"
 max_files_per_step = 3
 "#,
     )
@@ -181,6 +294,108 @@ max_files_per_step = 3
 }
 
 #[test]
+fn upgrade_global_config_rejects_legacy_sections_with_actionable_error() {
+    let dir = tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("flow").join("config.toml");
+    fs::create_dir_all(cfg_path.parent().unwrap()).expect("mkdir");
+
+    for legacy in [
+        "[harriet]\nenabled = true\n",
+        "[integrations.picot]\nurl = \"http://x\"\n",
+    ] {
+        fs::write(&cfg_path, legacy).expect("write legacy config");
+        let err = upgrade_global_config(&cfg_path).expect_err("legacy section must fail");
+        let msg = err.to_string();
+        assert!(matches!(err, FlowError::Config(_)));
+        assert!(
+            msg.contains("[hooks]"),
+            "error should point to [hooks]: {msg}"
+        );
+        // File must be left untouched so no user settings are lost.
+        assert_eq!(fs::read_to_string(&cfg_path).expect("read"), legacy);
+    }
+}
+
+#[test]
+fn complete_only_provider_does_not_override_plan_and_step_limits() {
+    // Regression guard for the `used_provider` semantics: a provider configured
+    // only for the `complete` phase (here `slow`) must never override the
+    // timeout/prompt-token limits of phases served by other profiles.
+    let dir = tempdir().expect("tempdir");
+    let global_path = dir.path().join("config.toml");
+    fs::write(
+        &global_path,
+        r#"
+[providers.slow]
+base_url = "http://slow:8000/v1"
+model = "slow-model"
+timeout_sec = 999
+max_prompt_tokens = 99_999
+
+[providers.fast]
+base_url = "http://fast:8000/v1"
+model = "fast-model"
+timeout_sec = 42
+max_prompt_tokens = 3_000
+
+[profiles.plan-fast]
+runner = "native:fast"
+
+[profiles.step-fast]
+runner = "native:fast"
+
+[profiles.complete-slow]
+runner = "native:slow"
+
+[workflows.split]
+plan = "plan-fast"
+step = "step-fast"
+triage = "step-fast"
+handoff = "step-fast"
+complete = "complete-slow"
+"#,
+    )
+    .expect("write global");
+    fs::write(
+        dir.path().join(".flow.toml"),
+        "project = \"split\"\nworkflow = \"split\"\n",
+    )
+    .expect("write project");
+
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load");
+    assert!(resolved.active_workflow.is_some());
+
+    // plan/step (and triage/handoff) resolve to the `fast` provider only.
+    for phase in [
+        PhaseKind::Plan,
+        PhaseKind::Step,
+        PhaseKind::Triage,
+        PhaseKind::Handoff,
+    ] {
+        let provider = provider_for_phase(&resolved, phase).expect("phase provider");
+        assert_eq!(
+            provider.model, "fast-model",
+            "phase {phase:?} must use fast"
+        );
+        assert_eq!(timeout_sec_for_phase(&resolved, phase), 42);
+        assert_eq!(max_prompt_tokens_for_phase(&resolved, phase), 3_000);
+    }
+
+    // The `complete` phase keeps its own provider; it stays isolated.
+    assert_eq!(
+        provider_for_phase(&resolved, PhaseKind::Complete)
+            .expect("complete provider")
+            .model,
+        "slow-model"
+    );
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Complete), 999);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Complete),
+        99_999
+    );
+}
+
+#[test]
 fn profile_override_under_workflow_clears_workflow_and_scopes_provider_limits() {
     let dir = tempdir().expect("tempdir");
     let global_path = dir.path().join("config.toml");
@@ -200,18 +415,10 @@ timeout_sec = 60
 max_prompt_tokens = 4000
 
 [profiles.pi-plan]
-plan_runner = "native:slow"
-step_runner = "pi-dev"
-triage_runner = "native:fast"
-handoff_runner = "native:fast"
-complete_runner = "native:fast"
+runner = "native:slow"
 
 [profiles.pi-step]
-plan_runner = "pi-dev"
-step_runner = "native:fast"
-triage_runner = "native:fast"
-handoff_runner = "native:fast"
-complete_runner = "native:fast"
+runner = "native:fast"
 
 [workflows.hybrid]
 plan = "pi-plan"
@@ -231,10 +438,13 @@ complete = "pi-step"
     let mut resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load");
     assert!(resolved.active_workflow.is_some());
 
-    // Workflow active: the first native provider in use is `slow` (plan runner),
-    // even though `fast` exists in the same config.
-    assert_eq!(provider_timeout_sec(&resolved), 600);
-    assert_eq!(provider_prompt_tokens(&resolved), 16_000);
+    // Workflow active: the plan phase is served by `native:slow` (pi-plan
+    // profile), even though `fast` exists in the same config.
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Plan), 600);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Plan),
+        16_000
+    );
 
     // CLI profile override under an active workflow clears the workflow and
     // updates project fields so the banner reflects the real profile.
@@ -245,9 +455,12 @@ complete = "pi-step"
     assert_eq!(resolved.project.workflow, None);
     assert_eq!(resolved.project.profile.as_deref(), Some("pi-step"));
 
-    // Provider limits now come only from the provider used by the new profile.
-    assert_eq!(provider_timeout_sec(&resolved), 60);
-    assert_eq!(provider_prompt_tokens(&resolved), 4_000);
+    // Provider limits now come only from the single runner of the new profile.
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Step), 60);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Step),
+        4_000
+    );
 
     // Unknown profile still fails.
     let err =
@@ -286,4 +499,378 @@ fn effective_max_turns_per_step_resolves_overrides_below_and_above_default() {
     let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load default");
     assert_eq!(resolved.project.max_turns_per_step, None);
     assert_eq!(effective_max_turns_per_step(&resolved.project), 25);
+}
+
+#[test]
+fn precedence_cli_over_project_toml_over_global_defaults() {
+    // Precedence under test: CLI flags > `.flow.toml` > global defaults.
+    let dir = tempdir().expect("tempdir");
+    let global_path = dir.path().join("config.toml");
+    fs::write(
+        &global_path,
+        r#"
+[profiles.local-fast]
+runner = "pi-dev"
+
+[profiles.custom]
+runner = "pi-dev"
+max_steps = 9
+
+[profiles.cli-win]
+runner = "pi-dev"
+
+[workflows.alt]
+plan = "custom"
+step = "custom"
+triage = "custom"
+handoff = "custom"
+complete = "custom"
+
+[workflows.alt2]
+plan = "cli-win"
+step = "cli-win"
+triage = "cli-win"
+handoff = "cli-win"
+complete = "cli-win"
+"#,
+    )
+    .expect("write global");
+
+    // (a) Global-only: falls back to the built-in default profile.
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load global");
+    assert_eq!(resolved.active_profile_name, "local-fast");
+    assert!(resolved.active_workflow.is_none());
+
+    // (b) `.flow.toml` profile beats the global default profile.
+    fs::write(
+        dir.path().join(".flow.toml"),
+        "project = \"prec\"\nprofile = \"custom\"\n",
+    )
+    .expect("write project");
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load proj");
+    assert_eq!(resolved.active_profile_name, "custom");
+    assert_eq!(resolved.active_profile.max_steps, 9);
+
+    // (c) `.flow.toml` workflow beats `.flow.toml` profile.
+    fs::write(
+        dir.path().join(".flow.toml"),
+        "project = \"prec\"\nprofile = \"custom\"\nworkflow = \"alt\"\n",
+    )
+    .expect("rewrite project");
+    let mut resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load wf");
+    assert_eq!(resolved.active_workflow_name.as_deref(), Some("alt"));
+    assert_eq!(resolved.active_profile_name, "custom");
+
+    // (d) CLI `--workflow` beats `.flow.toml` workflow.
+    apply_workflow_override(&mut resolved, Some("alt2".into())).expect("cli workflow");
+    assert_eq!(resolved.active_workflow_name.as_deref(), Some("alt2"));
+    assert_eq!(resolved.active_profile_name, "cli-win");
+    assert_eq!(resolved.project.workflow.as_deref(), Some("alt2"));
+
+    // (e) CLI `--profile` beats the workflow (from config or CLI), clearing it.
+    apply_profile_override(&mut resolved, Some("cli-win".into())).expect("cli profile");
+    assert!(resolved.active_workflow.is_none());
+    assert!(resolved.active_workflow_name.is_none());
+    assert_eq!(resolved.active_profile_name, "cli-win");
+    assert_eq!(resolved.project.workflow, None);
+
+    // (f) Unknown names on every CLI override surface a clear error.
+    let err = apply_workflow_override(&mut resolved, Some("nope".into())).expect_err("wf");
+    assert!(err.to_string().contains("nope"));
+    let err = apply_profile_override(&mut resolved, Some("nope".into())).expect_err("prof");
+    assert!(err.to_string().contains("nope"));
+    let err =
+        apply_phase_profile_overrides(&mut resolved, Some("nope".into()), None).expect_err("plan");
+    assert!(err.to_string().contains("nope"));
+    let err =
+        apply_phase_profile_overrides(&mut resolved, None, Some("nope".into())).expect_err("step");
+    assert!(err.to_string().contains("nope"));
+}
+
+#[test]
+fn cli_phase_profile_overrides_rewire_workflow_with_isolated_limits() {
+    // `--plan-profile` / `--step-profile` rewire individual workflow phases and
+    // bring their own per-phase provider limits, without leaking into other phases.
+    let dir = tempdir().expect("tempdir");
+    let global_path = dir.path().join("config.toml");
+    fs::write(
+        &global_path,
+        r#"
+[providers.a]
+base_url = "http://a:8000/v1"
+model = "a-model"
+timeout_sec = 111
+max_prompt_tokens = 1_111
+
+[providers.b]
+base_url = "http://b:8000/v1"
+model = "b-model"
+timeout_sec = 222
+max_prompt_tokens = 2_222
+
+[providers.c]
+base_url = "http://c:8000/v1"
+model = "c-model"
+timeout_sec = 333
+max_prompt_tokens = 3_333
+
+[profiles.plan-a]
+runner = "native:a"
+
+[profiles.step-b]
+runner = "native:b"
+
+[profiles.step-c]
+runner = "native:c"
+
+[workflows.mixed]
+plan = "step-b"
+step = "step-b"
+triage = "step-b"
+handoff = "step-b"
+complete = "step-b"
+"#,
+    )
+    .expect("write global");
+    fs::write(
+        dir.path().join(".flow.toml"),
+        "project = \"mix\"\nworkflow = \"mixed\"\n",
+    )
+    .expect("write project");
+
+    let mut resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load");
+    // Baseline: every phase on provider `b`.
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Plan), 222);
+
+    // CLI `--plan-profile plan-a` rewires only the plan phase.
+    apply_phase_profile_overrides(&mut resolved, Some("plan-a".into()), None).expect("plan");
+    assert_eq!(
+        resolved.active_workflow.as_ref().expect("wf").plan,
+        "plan-a"
+    );
+    assert_eq!(
+        provider_for_phase(&resolved, PhaseKind::Plan)
+            .expect("plan provider")
+            .model,
+        "a-model"
+    );
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Plan), 111);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Plan),
+        1_111
+    );
+
+    // Step and complete phases keep provider `b` limits (isolation).
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Step), 222);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Complete),
+        2_222
+    );
+
+    // CLI `--step-profile step-c` rewires the step phase independently.
+    apply_phase_profile_overrides(&mut resolved, None, Some("step-c".into())).expect("step");
+    assert_eq!(
+        resolved.active_workflow.as_ref().expect("wf").step,
+        "step-c"
+    );
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Step), 333);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Step),
+        3_333
+    );
+    // Plan stays on provider `a`; complete untouched.
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Plan), 111);
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Complete), 222);
+}
+
+#[test]
+fn upgrade_global_config_migrates_legacy_phase_runner_keys_into_workflow() {
+    let dir = tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("flow").join("config.toml");
+    fs::create_dir_all(cfg_path.parent().unwrap()).expect("mkdir");
+    fs::write(
+        &cfg_path,
+        r#"
+[providers.plan-llm]
+base_url = "http://plan:8000/v1"
+model = "plan-model"
+
+[providers.step-llm]
+base_url = "http://step:8000/v1"
+model = "step-model"
+
+[profiles.planner]
+runner = "native:plan-llm"
+
+[profiles.stepper]
+runner = "native:step-llm"
+
+[profiles.custom]
+runner = "native:step-llm"
+plan_runner = "native:plan-llm"
+step_runner = "stepper"
+triage_runner = "native:step-llm"
+handoff_runner = "stepper"
+complete_runner = "native:plan-llm"
+"#,
+    )
+    .expect("write legacy config");
+
+    let (_path, notes) = upgrade_global_config(&cfg_path).expect("upgrade");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("[workflows.custom]") && n.contains("migrated")),
+        "expected migration note, got: {notes:?}"
+    );
+
+    let upgraded_raw = fs::read_to_string(&cfg_path).expect("read upgraded");
+    assert!(
+        !upgraded_raw.contains("plan_runner")
+            && !upgraded_raw.contains("step_runner")
+            && !upgraded_raw.contains("triage_runner")
+            && !upgraded_raw.contains("handoff_runner")
+            && !upgraded_raw.contains("complete_runner"),
+        "legacy *_runner keys must be removed:\n{upgraded_raw}"
+    );
+
+    let resolved = load_resolved_config(Some(&cfg_path), dir.path()).expect("reload");
+    let wf = resolved
+        .global
+        .workflows
+        .get("custom")
+        .expect("migrated [workflows.custom]");
+    assert_eq!(wf.plan, "planner");
+    assert_eq!(wf.step, "stepper");
+    assert_eq!(wf.handoff, "stepper");
+    assert_eq!(wf.complete, "planner");
+}
+
+#[test]
+fn upgrade_global_config_rejects_unmappable_legacy_runner_key_without_modifying_file() {
+    let dir = tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("flow").join("config.toml");
+    fs::create_dir_all(cfg_path.parent().unwrap()).expect("mkdir");
+    let legacy = r#"
+[profiles.custom]
+runner = "pi-dev"
+plan_runner = "native:does-not-exist"
+"#;
+    fs::write(&cfg_path, legacy).expect("write legacy config");
+
+    let err = upgrade_global_config(&cfg_path).expect_err("unmappable *_runner must fail");
+    let msg = err.to_string();
+    assert!(matches!(err, FlowError::Config(_)));
+    assert!(msg.contains("plan_runner"), "missing key in error: {msg}");
+    assert!(
+        msg.contains("native:does-not-exist"),
+        "missing spec in error: {msg}"
+    );
+    assert!(
+        msg.contains("[workflows.custom]"),
+        "missing workflow guidance in error: {msg}"
+    );
+    // File must remain untouched when migration fails.
+    assert_eq!(fs::read_to_string(&cfg_path).expect("read"), legacy);
+}
+
+#[test]
+fn cli_phase_profile_overrides_without_workflow_isolate_plan_and_step_limits() {
+    let dir = tempdir().expect("tempdir");
+    let global_path = dir.path().join("config.toml");
+    fs::write(
+        &global_path,
+        r#"
+[providers.base]
+base_url = "http://base:8000/v1"
+model = "base-model"
+timeout_sec = 50
+max_prompt_tokens = 5_000
+
+[providers.planner]
+base_url = "http://planner:8000/v1"
+model = "plan-model"
+timeout_sec = 180
+max_prompt_tokens = 12_000
+
+[providers.stepper]
+base_url = "http://stepper:8000/v1"
+model = "step-model"
+timeout_sec = 90
+max_prompt_tokens = 6_000
+
+[profiles.base]
+runner = "native:base"
+
+[profiles.plan-prof]
+runner = "native:planner"
+
+[profiles.step-prof]
+runner = "native:stepper"
+"#,
+    )
+    .expect("write global");
+    fs::write(
+        dir.path().join(".flow.toml"),
+        "project = \"no-wf\"\nprofile = \"base\"\n",
+    )
+    .expect("write project");
+
+    let mut resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load");
+    assert!(resolved.active_workflow.is_none());
+
+    // Apply both --plan-profile and --step-profile with no active workflow.
+    apply_phase_profile_overrides(
+        &mut resolved,
+        Some("plan-prof".into()),
+        Some("step-prof".into()),
+    )
+    .expect("apply phase overrides");
+
+    let wf = resolved
+        .active_workflow
+        .as_ref()
+        .expect("implicit workflow materialized");
+    assert_eq!(wf.plan, "plan-prof");
+    assert_eq!(wf.step, "step-prof");
+    assert_eq!(wf.complete, "base");
+
+    // Plan phase uses planner provider limits.
+    assert_eq!(
+        provider_for_phase(&resolved, PhaseKind::Plan)
+            .expect("plan provider")
+            .model,
+        "plan-model"
+    );
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Plan), 180);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Plan),
+        12_000
+    );
+
+    // Step phase uses stepper provider limits.
+    assert_eq!(
+        provider_for_phase(&resolved, PhaseKind::Step)
+            .expect("step provider")
+            .model,
+        "step-model"
+    );
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Step), 90);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Step),
+        6_000
+    );
+
+    // Unoverridden phases stay seeded with the base profile limits.
+    assert_eq!(
+        provider_for_phase(&resolved, PhaseKind::Complete)
+            .expect("complete provider")
+            .model,
+        "base-model"
+    );
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Complete), 50);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Complete),
+        5_000
+    );
 }

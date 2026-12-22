@@ -3,31 +3,27 @@ pub mod router;
 pub mod state;
 pub mod verify_extract;
 
-use std::future::Future;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use crate::config::{effective_max_turns_per_step, ProjectConfig};
+use crate::config::{effective_max_turns_per_step, HookConfig, HooksConfig, ProjectConfig};
 use crate::context::packer::{pack_context, PackRequest};
 use crate::context::skills::{scan_skills_dir, select_skills, stage_selected_skills};
 use crate::engine::plan::{validate_plan, PlanDocument, PlanTask};
 use crate::engine::router::PhaseRouter;
 use crate::engine::state::RunControlState;
 use crate::error::FlowError;
-use crate::integrations::cato::{CatoGate, CatoStatus};
+use crate::hooks::run_hook;
 use crate::integrations::deploy::execute_complete_pipeline_with_bump;
 use crate::integrations::git::{
     commit_code_changes_opts, ensure_workflow_branch, has_dirty_code_changes, is_git_repo,
     last_commit_subjects,
 };
-use crate::integrations::memory::MemoryClient;
 use crate::integrations::version::BumpRequest;
-use crate::policy::harriet::HarrietPolicyGate;
 use crate::prompts;
 use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent, ToolAccess};
 use crate::ui::console::{bash_matches_verify, format_task_line, spawn_console_renderer};
@@ -49,7 +45,6 @@ pub struct WorkflowOptions {
     pub goal: Option<String>,
     pub plan_only: bool,
     pub yes: bool,
-    pub publish_picot: bool,
     pub run_complete: bool,
     pub max_steps: usize,
     pub repo_dir: PathBuf,
@@ -66,9 +61,7 @@ pub struct ContextOptions {
     pub max_skills_per_step: usize,
     pub pinned_skills: Vec<String>,
     pub skills_root: Option<PathBuf>,
-    pub memory_client: Option<MemoryClient>,
-    pub cato_gate: Option<CatoGate>,
-    pub harriet_gate: Option<HarrietPolicyGate>,
+    pub hooks: HooksConfig,
     pub project_config: ProjectConfig,
     pub project_name: String,
     pub step_thinking: String,
@@ -92,9 +85,7 @@ impl Default for ContextOptions {
             max_skills_per_step: 3,
             pinned_skills: Vec::new(),
             skills_root: None,
-            memory_client: None,
-            cato_gate: None,
-            harriet_gate: None,
+            hooks: HooksConfig::default(),
             project_config: ProjectConfig::default(),
             project_name: "project".to_string(),
             step_thinking: "minimal".to_string(),
@@ -116,16 +107,10 @@ pub enum WorkflowOutcome {
     CompletedWithDeploy { steps_run: usize },
 }
 
-pub type PicotFuture<'a> = Pin<Box<dyn Future<Output = Result<(), FlowError>> + Send + 'a>>;
-
-pub async fn run_workflow<F>(
+pub async fn run_workflow(
     opts: WorkflowOptions,
     runner: &dyn PhaseRunner,
-    on_picot: F,
-) -> Result<WorkflowOutcome, FlowError>
-where
-    F: for<'a> Fn(&'a Path) -> PicotFuture<'a>,
-{
+) -> Result<WorkflowOutcome, FlowError> {
     let plan_path = opts.repo_dir.join("PLAN.md");
     let ctx_opts = ContextOptions::default();
 
@@ -139,7 +124,7 @@ where
     }
 
     if opts.mode == WorkflowMode::PlanAndLoop {
-        let outcome = run_plan_phase(&opts, &ctx_opts, runner, &plan_path, &on_picot).await?;
+        let outcome = run_plan_phase(&opts, &ctx_opts, runner, &plan_path).await?;
         if let Some(early) = outcome {
             return Ok(early);
         }
@@ -148,15 +133,11 @@ where
     run_loop_and_handoff(&opts, &ctx_opts, runner, runner, runner, &plan_path).await
 }
 
-pub async fn run_workflow_with_router<F>(
+pub async fn run_workflow_with_router(
     opts: WorkflowOptions,
     ctx_opts: ContextOptions,
     router: &PhaseRouter,
-    on_picot: F,
-) -> Result<WorkflowOutcome, FlowError>
-where
-    F: for<'a> Fn(&'a Path) -> PicotFuture<'a>,
-{
+) -> Result<WorkflowOutcome, FlowError> {
     let plan_path = opts.repo_dir.join("PLAN.md");
 
     if opts.mode == WorkflowMode::DryRun {
@@ -174,7 +155,6 @@ where
             &ctx_opts,
             router.for_phase(PhaseKind::Plan),
             &plan_path,
-            &on_picot,
         )
         .await?
         {
@@ -221,16 +201,12 @@ fn handle_dry_run(opts: &WorkflowOptions, plan_path: &Path) -> Result<WorkflowOu
     Ok(WorkflowOutcome::DryRun { remaining })
 }
 
-async fn run_plan_phase<F>(
+async fn run_plan_phase(
     opts: &WorkflowOptions,
     ctx_opts: &ContextOptions,
     plan_runner: &dyn PhaseRunner,
     plan_path: &Path,
-    on_picot: &F,
-) -> Result<Option<WorkflowOutcome>, FlowError>
-where
-    F: for<'a> Fn(&'a Path) -> PicotFuture<'a>,
-{
+) -> Result<Option<WorkflowOutcome>, FlowError> {
     let goal = opts.goal.as_deref().ok_or_else(|| {
         FlowError::Usage("provide a goal or use 'loop' with an existing PLAN.md".into())
     })?;
@@ -281,11 +257,6 @@ where
             &ctx_opts.max_files_per_step.max(1).to_string(),
         )
         .replace("{{PLAN_GRANULARITY}}", granularity_hint);
-    if let Some(mem) = &ctx_opts.memory_client {
-        if let Some(ctx) = mem.fetch_context(&ctx_opts.project_name, goal).await {
-            prompt.push_str(&format!("\n\n## Historical Context\n{ctx}"));
-        }
-    }
     if let Some(ctx_layer) =
         crate::context::layer::load_context_index(&opts.repo_dir, &ctx_opts.project_config.context)
     {
@@ -386,9 +357,15 @@ where
     }
     println!();
 
-    if opts.publish_picot {
-        on_picot(&opts.repo_dir).await?;
-        println!();
+    let post_plan = run_hook(&ctx_opts.hooks.post_plan).await;
+    if !post_plan.allowed {
+        return Err(FlowError::PolicyDenied(format!(
+            "post_plan hook blocked the workflow: {}",
+            post_plan.message.unwrap_or_default()
+        )));
+    }
+    if let Some(msg) = &post_plan.message {
+        eprintln!("{}", color::warn(&format!("post_plan hook: {msg}")));
     }
 
     if opts.plan_only {
@@ -615,25 +592,7 @@ async fn run_loop_and_handoff(
         );
 
         let max_turns = effective_max_turns_per_step(&ctx_opts.project_config);
-        if stats.turns > max_turns {
-            eprintln!(
-                "{}",
-                color::warn(&format!(
-                    "Step {i} exceeded max_turns_per_step ({} > {max_turns}); stopping and recording handoff.",
-                    stats.turns
-                ))
-            );
-            append_progress_diagnostic(
-                &opts.repo_dir,
-                next,
-                &format!(
-                    "Stopped step: turn cap exceeded ({} > max_turns_per_step={max_turns}). Split this task before resuming.",
-                    stats.turns
-                ),
-            );
-            stalled = true;
-            break;
-        }
+        let exceeded_turn_cap = stats.turns > max_turns;
         let mut after = PlanDocument::from_file(plan_path)?.count_remaining();
         let mut retry_on_verify_failure = false;
         if after >= before {
@@ -646,8 +605,7 @@ async fn run_loop_and_handoff(
                 let (verified, err_output) = if already_verified {
                     (true, String::new())
                 } else {
-                    run_step_verify(&opts.repo_dir, verify_cmd, ctx_opts.harriet_gate.as_ref())
-                        .await
+                    run_step_verify(&opts.repo_dir, verify_cmd, None).await
                 };
                 if verified {
                     retry_state = None;
@@ -692,7 +650,7 @@ async fn run_loop_and_handoff(
                             ))
                         );
                     }
-                    if attempts_used < MAX_TASK_RETRIES {
+                    if !exceeded_turn_cap && attempts_used < MAX_TASK_RETRIES {
                         let next_attempt = attempts_used + 1;
                         retry_state = Some((task_label.clone(), next_attempt));
                         if let (Some(run_id), Some(db_path)) = (&ctx_opts.run_id, &ctx_opts.db_path)
@@ -723,6 +681,35 @@ async fn run_loop_and_handoff(
                         );
                     }
                 }
+            }
+        }
+        if exceeded_turn_cap {
+            if after < before {
+                eprintln!(
+                    "{}",
+                    color::warn(&format!(
+                        "Step {i} exceeded max_turns_per_step ({} > {max_turns}), but Verify passed; keeping task completed.",
+                        stats.turns
+                    ))
+                );
+            } else {
+                eprintln!(
+                    "{}",
+                    color::warn(&format!(
+                        "Step {i} exceeded max_turns_per_step ({} > {max_turns}) without passing Verify; stopping and recording handoff.",
+                        stats.turns
+                    ))
+                );
+                append_progress_diagnostic(
+                    &opts.repo_dir,
+                    next,
+                    &format!(
+                        "Stopped step: turn cap exceeded ({} > max_turns_per_step={max_turns}) without passing Verify. Split this task before resuming.",
+                        stats.turns
+                    ),
+                );
+                stalled = true;
+                break;
             }
         }
         if retry_on_verify_failure {
@@ -867,13 +854,15 @@ async fn run_complete_phase(
         ))
     );
     let complete_started = Instant::now();
-    if let Some(cato) = &ctx_opts.cato_gate {
-        if let CatoStatus::StaleWarn(msg) = cato.check_freshness(&opts.repo_dir)? {
-            eprintln!(
-                "{}",
-                color::warn(&format!("Cato warning (stale docs): {msg}"))
-            );
-        }
+    let pre_complete = run_hook(&ctx_opts.hooks.pre_complete).await;
+    if !pre_complete.allowed {
+        return Err(FlowError::PolicyDenied(format!(
+            "pre_complete hook blocked the workflow: {}",
+            pre_complete.message.unwrap_or_default()
+        )));
+    }
+    if let Some(msg) = &pre_complete.message {
+        eprintln!("{}", color::warn(&format!("pre_complete hook: {msg}")));
     }
 
     let has_declarative_pipeline = ctx_opts.project_config.verify.gate.is_some()
@@ -882,11 +871,6 @@ async fn run_complete_phase(
         || ctx_opts.project_config.git.remote.is_some();
 
     if has_declarative_pipeline {
-        let cato_noop = CatoGate {
-            enabled: false,
-            binary: "cato".into(),
-            block_on_stale: false,
-        };
         let push_enabled = ctx_opts.project_config.git.remote.is_some();
         const MAX_COMPLETE_REPAIRS: usize = 2;
         let mut repair_attempt = 0usize;
@@ -894,8 +878,6 @@ async fn run_complete_phase(
             let res = execute_complete_pipeline_with_bump(
                 &opts.repo_dir,
                 &ctx_opts.project_config,
-                &cato_noop,
-                ctx_opts.harriet_gate.as_ref(),
                 push_enabled,
                 ctx_opts.bump.clone(),
                 opts.goal.as_deref(),
@@ -1199,27 +1181,32 @@ const VERIFY_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Run a verify command with an explicit timeout and capped output.
 ///
-/// When a [`HarrietPolicyGate`] is active the command is gated through it
-/// first (deny/rewrite semantics, same as the `run_cmd` tool); a denied
-/// verify fails closed. The child is spawned via `tokio::process::Command`
-/// with `kill_on_drop`, and stdout/stderr are drained concurrently on the
-/// Tokio runtime, each capped at [`VERIFY_OUTPUT_CAP`] bytes.
+/// When a `pre_exec` [`HookConfig`] is provided the command is gated through
+/// the hook first (same semantics as the `run_cmd` tool); a denied verify
+/// fails closed. The child is spawned via `tokio::process::Command` with
+/// `kill_on_drop`, and stdout/stderr are drained concurrently on the Tokio
+/// runtime, each capped at [`VERIFY_OUTPUT_CAP`] bytes.
 ///
 /// Returns `(verified, error_tail)` where `error_tail` is empty on success
 /// and otherwise the (capped) combined output or failure reason.
 pub async fn run_step_verify(
     repo_dir: &Path,
     cmd: &str,
-    gate: Option<&HarrietPolicyGate>,
+    pre_exec: Option<&HookConfig>,
 ) -> (bool, String) {
-    // Gate through the policy engine first when active.
-    let effective_cmd = match gate {
-        Some(g) => match g.enforce_bash(repo_dir, cmd) {
-            Ok(c) => c,
-            Err(e) => return (false, format!("verify blocked by policy gate: {e}")),
-        },
-        None => cmd.to_string(),
-    };
+    // Gate through the pre_exec hook first when configured.
+    if let Some(hook) = pre_exec {
+        let outcome = run_hook(hook).await;
+        if !outcome.allowed {
+            return (
+                false,
+                format!(
+                    "verify blocked by pre_exec hook: {}",
+                    outcome.message.as_deref().unwrap_or("hook denied")
+                ),
+            );
+        }
+    }
 
     use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -1236,7 +1223,7 @@ pub async fn run_step_verify(
 
     let mut child = match tokio::process::Command::new("sh")
         .arg("-c")
-        .arg(&effective_cmd)
+        .arg(cmd)
         .current_dir(repo_dir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

@@ -3,8 +3,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::ResolvedConfig;
+use crate::config::{phase_runner_spec, ResolvedConfig};
 use crate::error::FlowError;
+use crate::runners::PhaseKind;
 use crate::store::{PhaseRecord, RunParams, RunRecord};
 
 pub const MANIFEST_SCHEMA_VERSION: &str = "flow.benchmark.manifest/v2";
@@ -41,8 +42,6 @@ pub struct ExecutionConfig {
     pub max_steps: Option<u32>,
     pub auto_branch: bool,
     pub auto_commit_step: bool,
-    pub harriet_enabled: bool,
-    pub ph_enabled: bool,
     pub skills: Vec<String>,
 }
 
@@ -155,9 +154,7 @@ impl BenchmarkManifest {
         ];
 
         let effective_profile = profile_name.unwrap_or(&cfg.active_profile_name);
-        let step_runner = cfg
-            .active_profile
-            .runner_for_phase(&cfg.active_profile.step_runner);
+        let step_runner = phase_runner_spec(cfg, PhaseKind::Step);
 
         Self {
             schema_version: MANIFEST_SCHEMA_VERSION.to_string(),
@@ -183,8 +180,6 @@ impl BenchmarkManifest {
                 max_steps: Some(cfg.active_profile.max_steps as u32),
                 auto_branch: cfg.project.git.auto_branch,
                 auto_commit_step: cfg.project.git.auto_commit_step,
-                harriet_enabled: cfg.global.harriet.enabled,
-                ph_enabled: cfg.global.integrations.memory.ph_enabled,
                 skills: Vec::new(),
             },
             generation: GenerationParams {
@@ -246,8 +241,6 @@ impl BenchmarkManifest {
                 max_steps: Some(1),
                 auto_branch: false,
                 auto_commit_step: false,
-                harriet_enabled: false,
-                ph_enabled: false,
                 skills: Vec::new(),
             },
             generation: GenerationParams {

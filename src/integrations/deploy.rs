@@ -5,7 +5,6 @@ use std::time::Duration;
 use crate::config::{CompleteConfig, ProjectConfig};
 use crate::engine::plan::archive_plan_to_spec;
 use crate::error::FlowError;
-use crate::integrations::cato::{CatoGate, CatoStatus};
 use crate::integrations::git::{
     commit_code_changes, current_branch, is_git_repo, merge_workflow_branch,
 };
@@ -13,7 +12,6 @@ use crate::integrations::version::{
     apply_version_bump, detect_current_version, propose_bump_from_commits,
     recent_commits_since_last_tag, resolve_bump_level_interactively, BumpRequest,
 };
-use crate::policy::harriet::HarrietPolicyGate;
 use crate::runners::tools::run_cmd_bounded_raw;
 use crate::ui::color;
 
@@ -35,13 +33,8 @@ pub async fn run_verify_gate(repo_dir: &Path, gate_cmd: &str) -> Result<(), Flow
     Ok(())
 }
 
-pub fn run_git_push(
-    repo_dir: &Path,
-    remote: &str,
-    branch: &str,
-    policy: Option<&HarrietPolicyGate>,
-) -> Result<(), FlowError> {
-    run_git_push_with_tags(repo_dir, remote, branch, false, policy)
+pub fn run_git_push(repo_dir: &Path, remote: &str, branch: &str) -> Result<(), FlowError> {
+    run_git_push_with_tags(repo_dir, remote, branch, false)
 }
 
 pub fn run_git_push_with_tags(
@@ -49,16 +42,7 @@ pub fn run_git_push_with_tags(
     remote: &str,
     branch: &str,
     follow_tags: bool,
-    policy: Option<&HarrietPolicyGate>,
 ) -> Result<(), FlowError> {
-    if let Some(gate) = policy {
-        let raw_cmd = if follow_tags {
-            format!("git push {remote} {branch} --follow-tags")
-        } else {
-            format!("git push {remote} {branch}")
-        };
-        gate.enforce_bash(repo_dir, &raw_cmd)?;
-    }
     let mut args: Vec<&str> = vec!["push", remote, branch];
     if follow_tags {
         args.push("--follow-tags");
@@ -79,16 +63,8 @@ pub fn run_git_push_with_tags(
     Ok(())
 }
 
-pub async fn run_deploy_cmd(
-    repo_dir: &Path,
-    deploy_cmd: &str,
-    policy: Option<&HarrietPolicyGate>,
-) -> Result<(), FlowError> {
-    let effective = match policy {
-        Some(gate) => gate.enforce_bash(repo_dir, deploy_cmd)?,
-        None => deploy_cmd.to_string(),
-    };
-    let (status, _stdout, stderr) = run_cmd_bounded_raw(repo_dir, &effective).await?;
+pub async fn run_deploy_cmd(repo_dir: &Path, deploy_cmd: &str) -> Result<(), FlowError> {
+    let (status, _stdout, stderr) = run_cmd_bounded_raw(repo_dir, deploy_cmd).await?;
     if !status.success() {
         return Err(FlowError::Integration(
             "deploy",
@@ -137,38 +113,19 @@ pub async fn poll_health_url(
 pub async fn execute_complete_pipeline(
     repo_dir: &Path,
     project: &ProjectConfig,
-    cato: &CatoGate,
-    policy: Option<&HarrietPolicyGate>,
     push_enabled: bool,
 ) -> Result<(), FlowError> {
-    execute_complete_pipeline_with_bump(
-        repo_dir,
-        project,
-        cato,
-        policy,
-        push_enabled,
-        None,
-        None,
-        true,
-    )
-    .await
+    execute_complete_pipeline_with_bump(repo_dir, project, push_enabled, None, None, true).await
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn execute_complete_pipeline_with_bump(
     repo_dir: &Path,
     project: &ProjectConfig,
-    cato: &CatoGate,
-    policy: Option<&HarrietPolicyGate>,
     push_enabled: bool,
     bump_request: Option<BumpRequest>,
     goal_hint: Option<&str>,
     yes: bool,
 ) -> Result<(), FlowError> {
-    if let CatoStatus::StaleWarn(msg) = cato.check_freshness(repo_dir)? {
-        eprintln!("Cato warning (stale docs): {msg}");
-    }
-
     let mut steps = if project.complete.steps.is_empty() {
         CompleteConfig::default().steps
     } else {
@@ -338,14 +295,14 @@ pub async fn execute_complete_pipeline_with_bump(
                         "{}",
                         color::tool(&format!("> [git push] {remote} {branch}{tag_note}"))
                     );
-                    run_git_push_with_tags(repo_dir, remote, &branch, follow_tags, policy)?;
+                    run_git_push_with_tags(repo_dir, remote, &branch, follow_tags)?;
                     println!("{}", color::ok("✓ git push OK"));
                 }
             }
             "deploy" => {
                 if let Some(cmd) = &project.deploy.cmd {
                     println!("{}", color::tool(&format!("> [deploy] {cmd}")));
-                    run_deploy_cmd(repo_dir, cmd, policy).await?;
+                    run_deploy_cmd(repo_dir, cmd).await?;
                     println!("{}", color::ok("✓ deploy OK"));
                 }
             }

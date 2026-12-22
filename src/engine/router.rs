@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use crate::config::ResolvedConfig;
 use crate::error::FlowError;
-use crate::policy::harriet::HarrietPolicyGate;
 use crate::runners::cli::GenericCliAdapter;
 use crate::runners::native::NativeOpenAiRunner;
 use crate::runners::pidev::PiDevAdapter;
@@ -31,28 +30,33 @@ impl PhaseRouter {
             let p_complete = get_prof(&wf.complete)?;
             return Ok(Self {
                 plan: resolve_runner_with_model(
-                    p_plan.runner_for_phase(&p_plan.plan_runner),
+                    p_plan.runner_spec(),
                     p_plan.model.as_deref(),
+                    p_plan.allow_skip_permissions,
                     cfg,
                 )?,
                 step: resolve_runner_with_model(
-                    p_step.runner_for_phase(&p_step.step_runner),
+                    p_step.runner_spec(),
                     p_step.model.as_deref(),
+                    p_step.allow_skip_permissions,
                     cfg,
                 )?,
                 triage: resolve_runner_with_model(
-                    p_triage.runner_for_phase(&p_triage.triage_runner),
+                    p_triage.runner_spec(),
                     p_triage.model.as_deref(),
+                    p_triage.allow_skip_permissions,
                     cfg,
                 )?,
                 handoff: resolve_runner_with_model(
-                    p_handoff.runner_for_phase(&p_handoff.handoff_runner),
+                    p_handoff.runner_spec(),
                     p_handoff.model.as_deref(),
+                    p_handoff.allow_skip_permissions,
                     cfg,
                 )?,
                 complete: resolve_runner_with_model(
-                    p_complete.runner_for_phase(&p_complete.complete_runner),
+                    p_complete.runner_spec(),
                     p_complete.model.as_deref(),
+                    p_complete.allow_skip_permissions,
                     cfg,
                 )?,
             });
@@ -60,11 +64,11 @@ impl PhaseRouter {
 
         let p = &cfg.active_profile;
         Ok(Self {
-            plan: resolve_runner(p.runner_for_phase(&p.plan_runner), cfg)?,
-            step: resolve_runner(p.runner_for_phase(&p.step_runner), cfg)?,
-            triage: resolve_runner(p.runner_for_phase(&p.triage_runner), cfg)?,
-            handoff: resolve_runner(p.runner_for_phase(&p.handoff_runner), cfg)?,
-            complete: resolve_runner(p.runner_for_phase(&p.complete_runner), cfg)?,
+            plan: resolve_runner(p.runner_spec(), p.allow_skip_permissions, cfg)?,
+            step: resolve_runner(p.runner_spec(), p.allow_skip_permissions, cfg)?,
+            triage: resolve_runner(p.runner_spec(), p.allow_skip_permissions, cfg)?,
+            handoff: resolve_runner(p.runner_spec(), p.allow_skip_permissions, cfg)?,
+            complete: resolve_runner(p.runner_spec(), p.allow_skip_permissions, cfg)?,
         })
     }
 
@@ -89,13 +93,23 @@ impl PhaseRouter {
     }
 }
 
-pub fn resolve_runner(spec: &str, cfg: &ResolvedConfig) -> Result<Arc<dyn PhaseRunner>, FlowError> {
-    resolve_runner_with_model(spec, cfg.active_profile.model.as_deref(), cfg)
+pub fn resolve_runner(
+    spec: &str,
+    allow_skip_permissions: bool,
+    cfg: &ResolvedConfig,
+) -> Result<Arc<dyn PhaseRunner>, FlowError> {
+    resolve_runner_with_model(
+        spec,
+        cfg.active_profile.model.as_deref(),
+        allow_skip_permissions,
+        cfg,
+    )
 }
 
 pub fn resolve_runner_with_model(
     spec: &str,
     default_model: Option<&str>,
+    allow_skip_permissions: bool,
     cfg: &ResolvedConfig,
 ) -> Result<Arc<dyn PhaseRunner>, FlowError> {
     let (base_spec, inline_model) = match spec.split_once('@') {
@@ -106,7 +120,13 @@ pub fn resolve_runner_with_model(
 
     match base_spec {
         "pi-dev" => return Ok(Arc::new(PiDevAdapter::default().with_model(model))),
-        "agy" => return Ok(Arc::new(GenericCliAdapter::agy().with_model(model))),
+        "agy" => {
+            return Ok(Arc::new(
+                GenericCliAdapter::agy()
+                    .with_model(model)
+                    .with_allow_skip_permissions(allow_skip_permissions),
+            ))
+        }
         "opencode" => return Ok(Arc::new(GenericCliAdapter::opencode().with_model(model))),
         "codex" => return Ok(Arc::new(GenericCliAdapter::codex().with_model(model))),
         "lens" => return Ok(Arc::new(GenericCliAdapter::lens())),
@@ -123,11 +143,10 @@ pub fn resolve_runner_with_model(
                     "unknown provider '{prov_name}' in runner spec '{spec}'"
                 ))
             })?;
-        let policy = HarrietPolicyGate::from_config(&cfg.global.harriet);
         return Ok(Arc::new(
             NativeOpenAiRunner::new(spec, provider)
                 .with_max_turns(cfg.project.max_turns_per_step)
-                .with_policy(policy),
+                .with_pre_exec(cfg.global.hooks.pre_exec.clone()),
         ));
     }
     Err(FlowError::Config(format!(

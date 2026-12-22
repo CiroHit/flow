@@ -179,7 +179,7 @@ fn run_git_push_pushes_current_flow_branch_without_bash_interpolation() {
 
     let cur = current_branch(dir.path()).expect("cur").expect("branch");
     assert_eq!(cur, branch);
-    run_git_push_with_tags(dir.path(), "origin", &cur, true, None).expect("push on flow branch");
+    run_git_push_with_tags(dir.path(), "origin", &cur, true).expect("push on flow branch");
 
     let out = Command::new("git")
         .arg("-C")

@@ -268,6 +268,14 @@ pub fn validate_plan(doc: &PlanDocument, max_files_per_step: usize) -> Vec<Strin
                 warnings.push(format!("{label}: unsafe path '{f}'"));
             }
         }
+        if let Some(verify_cmd) = task.verify.as_deref() {
+            let lower_v = verify_cmd.to_lowercase();
+            if lower_v.contains("-d warnings") || lower_v.contains("make check") {
+                warnings.push(format!(
+                    "{label}: Verify command '{verify_cmd}' runs whole-repo strict lint/check; prefer a fast module-targeted command and leave global lint to `flow complete`"
+                ));
+            }
+        }
         if looks_like_combined_signature_migration(task) {
             warnings.push(format!(
                 "{label}: combines signature/sync-contract change with call-site migration and/or tests in one step; split into (A) new API/shim, (B) migrate call-sites per module, (C) remove shim & update tests"

@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::config::HookConfig;
 use crate::error::FlowError;
-use crate::policy::harriet::HarrietPolicyGate;
+use crate::hooks::run_hook;
 
 /// Return the native tool schemas in a deterministic, stable order.
 ///
@@ -181,9 +182,9 @@ pub fn execute_tool_blocking(
     repo_dir: &Path,
     name: &str,
     args: &Value,
-    policy: Option<&HarrietPolicyGate>,
+    pre_exec: Option<&HookConfig>,
 ) -> Result<String, FlowError> {
-    let fut = execute_tool_with_policy(repo_dir, name, args, policy);
+    let fut = execute_tool_with_pre_exec(repo_dir, name, args, pre_exec);
     match tokio::runtime::Handle::try_current() {
         Ok(handle) => handle.block_on(fut),
         Err(_) => tokio::runtime::Builder::new_current_thread()
@@ -195,16 +196,16 @@ pub fn execute_tool_blocking(
 }
 
 /// Keep the previous 3-argument synchronous `execute_tool` contract for
-/// callers and tests that do not need a policy gate.
+/// callers and tests that do not need a pre_exec hook.
 pub fn execute_tool(repo_dir: &Path, name: &str, args: &Value) -> Result<String, FlowError> {
     execute_tool_blocking(repo_dir, name, args, None)
 }
 
-pub async fn execute_tool_with_policy(
+pub async fn execute_tool_with_pre_exec(
     repo_dir: &Path,
     name: &str,
     args: &Value,
-    policy: Option<&HarrietPolicyGate>,
+    pre_exec: Option<&HookConfig>,
 ) -> Result<String, FlowError> {
     match name {
         "read_file" => {
@@ -278,11 +279,16 @@ pub async fn execute_tool_with_policy(
                 .get("command")
                 .and_then(Value::as_str)
                 .ok_or_else(|| FlowError::Usage("run_cmd requires 'command'".into()))?;
-            let effective_cmd = match policy {
-                Some(gate) => gate.enforce_bash(repo_dir, cmd)?,
-                None => cmd.to_string(),
-            };
-            run_cmd_bounded(repo_dir, &effective_cmd).await
+            if let Some(hook) = pre_exec {
+                let outcome = run_hook(hook).await;
+                if !outcome.allowed {
+                    return Err(FlowError::Runner(format!(
+                        "run_cmd blocked by pre_exec hook: {}",
+                        outcome.message.as_deref().unwrap_or("hook denied")
+                    )));
+                }
+            }
+            run_cmd_bounded(repo_dir, cmd).await
         }
         other => Err(FlowError::Usage(format!("unknown native tool: {other}"))),
     }

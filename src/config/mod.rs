@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::FlowError;
+use crate::runners::PhaseKind;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -14,8 +15,7 @@ pub struct Config {
     pub providers: HashMap<String, ProviderConfig>,
     pub profiles: HashMap<String, ProfileConfig>,
     pub workflows: HashMap<String, WorkflowConfig>,
-    pub harriet: HarrietConfig,
-    pub integrations: IntegrationsConfig,
+    pub hooks: HooksConfig,
 }
 
 impl Default for Config {
@@ -24,16 +24,17 @@ impl Default for Config {
         providers.insert("local".to_string(), ProviderConfig::default_local());
 
         let mut profiles = HashMap::new();
-        profiles.insert("local-fast".to_string(), ProfileConfig::default());
+        profiles.insert(
+            "local-fast".to_string(),
+            ProfileConfig {
+                runner: Some("native:local".to_string()),
+                ..ProfileConfig::default()
+            },
+        );
         profiles.insert(
             "agy".to_string(),
             ProfileConfig {
                 runner: Some("agy".to_string()),
-                plan_runner: "agy".to_string(),
-                step_runner: "agy".to_string(),
-                triage_runner: "agy".to_string(),
-                handoff_runner: "agy".to_string(),
-                complete_runner: "native:local".to_string(),
                 max_skills_per_step: 6,
                 max_files_per_step: 10,
                 max_prompt_tokens: Some(100_000),
@@ -71,8 +72,7 @@ impl Default for Config {
             providers,
             profiles,
             workflows,
-            harriet: HarrietConfig::default(),
-            integrations: IntegrationsConfig::default(),
+            hooks: HooksConfig::default(),
         }
     }
 }
@@ -118,7 +118,7 @@ impl ProviderConfig {
     pub fn default_local() -> Self {
         Self {
             kind: "openai-compat".to_string(),
-            base_url: "http://localhost:8000/v1".to_string(),
+            base_url: "http://127.0.0.1:11434/v1".to_string(),
             model: "local-model".to_string(),
             api_key_env: Some("OPENAI_API_KEY".to_string()),
             context_window: 131_072,
@@ -158,11 +158,6 @@ impl Default for WorkflowConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct ProfileConfig {
     pub runner: Option<String>,
-    pub plan_runner: String,
-    pub step_runner: String,
-    pub triage_runner: String,
-    pub handoff_runner: String,
-    pub complete_runner: String,
     pub max_skills_per_step: usize,
     pub max_files_per_step: usize,
     pub max_steps: usize,
@@ -174,14 +169,23 @@ pub struct ProfileConfig {
     pub context_window: Option<usize>,
     pub model: Option<String>,
     pub step_thinking: String,
+    /// Opt-in permission bypass for CLI adapters that support it (e.g. agy
+    /// passes `--dangerously-skip-permissions`). Defaults to `false`.
+    #[serde(default)]
+    pub allow_skip_permissions: bool,
 }
 
 /// Default `max_files_per_step`; a profile left at this value adopts the derived budget.
 pub const DEFAULT_MAX_FILES_PER_STEP: usize = 3;
 
+/// Default runner spec used when a profile does not set `runner`.
+pub const DEFAULT_RUNNER: &str = "native:local";
+
 impl ProfileConfig {
-    pub fn runner_for_phase<'a>(&'a self, legacy_phase_runner: &'a str) -> &'a str {
-        self.runner.as_deref().unwrap_or(legacy_phase_runner)
+    /// Effective runner spec of the profile: the single `runner` field, or
+    /// [`DEFAULT_RUNNER`] when unset.
+    pub fn runner_spec(&self) -> &str {
+        self.runner.as_deref().unwrap_or(DEFAULT_RUNNER)
     }
 }
 
@@ -189,11 +193,6 @@ impl Default for ProfileConfig {
     fn default() -> Self {
         Self {
             runner: None,
-            plan_runner: "pi-dev".to_string(),
-            step_runner: "pi-dev".to_string(),
-            triage_runner: "native:local".to_string(),
-            handoff_runner: "native:local".to_string(),
-            complete_runner: "native:local".to_string(),
             max_skills_per_step: 3,
             max_files_per_step: DEFAULT_MAX_FILES_PER_STEP,
             max_steps: 10,
@@ -202,63 +201,63 @@ impl Default for ProfileConfig {
             context_window: None,
             model: None,
             step_thinking: "minimal".to_string(),
+            allow_skip_permissions: false,
         }
     }
 }
 
+/// Execution mode of a hook: `observe` logs only, `enforce` blocks on non-zero exit.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum HookMode {
+    #[default]
+    Observe,
+    Enforce,
+}
+
+/// Configuration for a single declarative shell hook.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
-pub struct HarrietConfig {
-    pub enabled: bool,
-    pub binary: String,
-    pub mode: String,
+pub struct HookConfig {
+    /// Shell command executed for the hook.
+    pub command: String,
+    /// Whether failures block (`enforce`) or only log (`observe`).
+    pub mode: HookMode,
+    /// Execution timeout in seconds (0 = no timeout).
+    pub timeout_sec: u64,
+    /// Maximum number of output bytes captured from the hook.
+    pub max_output_bytes: usize,
+    /// If true, hook failures do not block the workflow (fail-open).
+    pub fail_open: bool,
 }
 
-impl Default for HarrietConfig {
+impl Default for HookConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
-            binary: "harriet".to_string(),
-            mode: "enforce".to_string(),
+            command: String::new(),
+            mode: HookMode::default(),
+            timeout_sec: 30,
+            max_output_bytes: 64 * 1024,
+            fail_open: true,
         }
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct IntegrationsConfig {
-    pub picot: PicotConfig,
-    pub memory: MemoryConfig,
-    pub cato: CatoConfig,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct PicotConfig {
-    pub url: String,
-    pub auto_publish_plan: bool,
-}
-
-impl Default for PicotConfig {
-    fn default() -> Self {
-        Self {
-            url: "http://localhost:3030".to_string(),
-            auto_publish_plan: false,
-        }
+impl HookConfig {
+    /// A hook is considered configured when it declares a non-empty command.
+    pub fn is_configured(&self) -> bool {
+        !self.command.trim().is_empty()
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct MemoryConfig {
-    pub ph_enabled: bool,
-}
-
+/// The four declarative hooks. Unconfigured hooks (empty command) stay silent.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
-pub struct CatoConfig {
-    pub enabled: bool,
-    pub block_on_stale: bool,
+pub struct HooksConfig {
+    pub pre_exec: HookConfig,
+    pub post_plan: HookConfig,
+    pub pre_complete: HookConfig,
+    pub memory_cmd: HookConfig,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -526,6 +525,114 @@ pub fn apply_profile_override(
     Ok(())
 }
 
+/// Apply a CLI `--workflow` override: the explicit workflow wins over the
+/// config-file workflow (and the default `local` workflow), updating the
+/// resolved profile and `project.workflow` to keep the banner consistent.
+pub fn apply_workflow_override(
+    resolved: &mut ResolvedConfig,
+    workflow: Option<String>,
+) -> Result<(), FlowError> {
+    if let Some(wf_name) = workflow {
+        let wf = resolved
+            .global
+            .workflows
+            .get(&wf_name)
+            .cloned()
+            .ok_or_else(|| FlowError::Config(format!("unknown workflow '{wf_name}' in config")))?;
+        let step_prof = resolved
+            .global
+            .profiles
+            .get(&wf.step)
+            .cloned()
+            .ok_or_else(|| {
+                FlowError::Config(format!(
+                    "unknown step profile '{}' in workflow '{wf_name}'",
+                    wf.step
+                ))
+            })?;
+        resolved.active_profile_name = wf.step.clone();
+        resolved.active_profile = step_prof;
+        resolved.active_workflow_name = Some(wf_name.clone());
+        resolved.active_workflow = Some(wf);
+        resolved.project.workflow = Some(wf_name);
+    }
+    Ok(())
+}
+
+/// Build the runner spec for a profile override, honoring a profile-level
+/// `model` only when the runner does not already carry an explicit model
+/// (`runner@model`) and is not a `native:` spec.
+pub fn runner_with_profile_model(runner: &str, model: Option<&str>) -> String {
+    if runner.contains('@') || runner.starts_with("native:") {
+        return runner.to_string();
+    }
+    match model.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(m) => format!("{runner}@{m}"),
+        None => runner.to_string(),
+    }
+}
+
+/// Apply CLI `--plan-profile` / `--step-profile` overrides: they override the
+/// per-phase profile routing of the active workflow. When no workflow is active,
+/// an implicit workflow seeded with `active_profile_name` is materialized so
+/// per-phase routing (`profile_for_phase`, `phase_runner_spec`,
+/// `provider_for_phase`, `timeout_sec_for_phase`, `max_prompt_tokens_for_phase`)
+/// stays isolated instead of overwriting `active_profile.runner` in place.
+/// Unknown profile names are rejected.
+pub fn apply_phase_profile_overrides(
+    resolved: &mut ResolvedConfig,
+    plan_profile: Option<String>,
+    step_profile: Option<String>,
+) -> Result<(), FlowError> {
+    if let Some(plan_name) = plan_profile {
+        if !resolved.global.profiles.contains_key(&plan_name) {
+            return Err(FlowError::Config(format!(
+                "unknown plan profile '{plan_name}' in config"
+            )));
+        }
+        let wf = resolved.active_workflow.get_or_insert_with(|| {
+            let base = resolved.active_profile_name.clone();
+            WorkflowConfig {
+                plan: base.clone(),
+                step: base.clone(),
+                triage: base.clone(),
+                handoff: base.clone(),
+                complete: base,
+            }
+        });
+        wf.plan = plan_name;
+    }
+    if let Some(step_name) = step_profile {
+        let prof = resolved
+            .global
+            .profiles
+            .get(&step_name)
+            .cloned()
+            .ok_or_else(|| {
+                FlowError::Config(format!("unknown step profile '{step_name}' in config"))
+            })?;
+        let wf = resolved.active_workflow.get_or_insert_with(|| {
+            let base = resolved.active_profile_name.clone();
+            WorkflowConfig {
+                plan: base.clone(),
+                step: base.clone(),
+                triage: base.clone(),
+                handoff: base.clone(),
+                complete: base,
+            }
+        });
+        wf.step = step_name;
+        resolved.active_profile.max_files_per_step = prof.max_files_per_step;
+        resolved.active_profile.max_skills_per_step = prof.max_skills_per_step;
+        resolved.active_profile.max_steps = prof.max_steps;
+        resolved.active_profile.max_prompt_tokens = prof.max_prompt_tokens;
+        resolved.active_profile.max_chars_per_file = prof.max_chars_per_file;
+        resolved.active_profile.context_window = prof.context_window;
+        resolved.active_profile.step_thinking = prof.step_thinking;
+    }
+    Ok(())
+}
+
 /// Effective per-step turn cap, shared by the native runner (via
 /// `NativeOpenAiRunner::with_max_turns`) and the engine end-of-step check,
 /// so runner stop and handoff stop stay aligned. Clamped to the safety cap.
@@ -533,50 +640,52 @@ pub fn effective_max_turns_per_step(project: &ProjectConfig) -> usize {
     crate::runners::native::resolve_max_tool_turns(project.max_turns_per_step)
 }
 
-/// Runner specs of the phases actually driven by the active profile/workflow.
-pub fn active_runner_specs(resolved: &ResolvedConfig) -> Vec<String> {
-    let mut specs = Vec::new();
+/// The profile that drives the given phase under the active workflow/profile:
+/// the workflow's per-phase profile when a workflow is active, otherwise the
+/// active profile itself.
+pub fn profile_for_phase(resolved: &ResolvedConfig, phase: PhaseKind) -> &ProfileConfig {
     if let Some(wf) = &resolved.active_workflow {
-        let mut push_for = |prof_name: &str, field: fn(&ProfileConfig) -> &str| {
-            if let Some(p) = resolved.global.profiles.get(prof_name) {
-                specs.push(p.runner_for_phase(field(p)).to_string());
-            }
+        let name = match phase {
+            PhaseKind::Plan => &wf.plan,
+            PhaseKind::Step => &wf.step,
+            PhaseKind::Triage => &wf.triage,
+            PhaseKind::Handoff => &wf.handoff,
+            PhaseKind::Complete => &wf.complete,
         };
-        push_for(&wf.plan, |p| &p.plan_runner);
-        push_for(&wf.step, |p| &p.step_runner);
-        push_for(&wf.triage, |p| &p.triage_runner);
-        push_for(&wf.handoff, |p| &p.handoff_runner);
-        push_for(&wf.complete, |p| &p.complete_runner);
-    } else {
-        let p = &resolved.active_profile;
-        specs.push(p.runner_for_phase(&p.plan_runner).to_string());
-        specs.push(p.runner_for_phase(&p.step_runner).to_string());
-        specs.push(p.runner_for_phase(&p.triage_runner).to_string());
-        specs.push(p.runner_for_phase(&p.handoff_runner).to_string());
-        specs.push(p.runner_for_phase(&p.complete_runner).to_string());
+        if let Some(p) = resolved.global.profiles.get(name) {
+            return p;
+        }
     }
-    specs
+    &resolved.active_profile
 }
 
-/// The provider actually used by the runner specs of the active profile/workflow
-/// (first `native:<provider>` spec wins). Providers unused by the active
-/// configuration are never considered.
-pub fn used_provider(resolved: &ResolvedConfig) -> Option<&ProviderConfig> {
-    active_runner_specs(resolved)
-        .iter()
-        .filter_map(|s| s.strip_prefix("native:"))
-        .filter_map(|name| resolved.global.providers.get(name))
-        .next()
+/// Runner spec of the profile driving the given phase under the active
+/// workflow/profile (single-runner model: the profile's `runner` field).
+pub fn phase_runner_spec(resolved: &ResolvedConfig, phase: PhaseKind) -> &str {
+    profile_for_phase(resolved, phase).runner_spec()
 }
 
-/// Timeout in seconds of the provider actually used (0 means "no timeout").
-pub fn provider_timeout_sec(resolved: &ResolvedConfig) -> u64 {
-    used_provider(resolved).map(|p| p.timeout_sec).unwrap_or(0)
+/// The provider serving the given phase: the `native:<name>` provider of the
+/// phase's runner spec, if any. Per-phase isolation: providers configured for
+/// other phases are never considered.
+pub fn provider_for_phase(resolved: &ResolvedConfig, phase: PhaseKind) -> Option<&ProviderConfig> {
+    phase_runner_spec(resolved, phase)
+        .strip_prefix("native:")
+        .and_then(|name| resolved.global.providers.get(name))
 }
 
-/// `max_prompt_tokens` of the provider actually used, with the historical fallback.
-pub fn provider_prompt_tokens(resolved: &ResolvedConfig) -> usize {
-    used_provider(resolved)
+/// Timeout in seconds of the provider serving the given phase
+/// (0 means "no timeout").
+pub fn timeout_sec_for_phase(resolved: &ResolvedConfig, phase: PhaseKind) -> u64 {
+    provider_for_phase(resolved, phase)
+        .map(|p| p.timeout_sec)
+        .unwrap_or(0)
+}
+
+/// `max_prompt_tokens` of the provider serving the given phase, with the
+/// historical fallback when the phase has no native provider.
+pub fn max_prompt_tokens_for_phase(resolved: &ResolvedConfig, phase: PhaseKind) -> usize {
+    provider_for_phase(resolved, phase)
         .map(|p| p.max_prompt_tokens)
         .unwrap_or(28_000)
 }
@@ -645,7 +754,48 @@ pub fn setup_global_config(config_path: &Path, force: bool) -> Result<PathBuf, F
     let serialized = toml::to_string_pretty(&cfg)
         .map_err(|e| FlowError::Config(format!("failed to serialize config.toml: {e}")))?;
     let with_comments = format!(
-        "{serialized}\n# Optional project-level guardrails (can be set per repo in .flow.toml):\n\
+        "{serialized}\n\
+         # Ready-to-use provider & profile examples (uncomment and adjust as needed):\n\
+         #\n\
+         # --- Ollama (local OpenAI-compatible endpoint) ---\n\
+         # [providers.ollama]\n\
+         # type = \"openai-compat\"\n\
+         # base_url = \"http://127.0.0.1:11434/v1\"\n\
+         # model = \"qwen3:8b\"\n\
+         # context_window = 32768\n\
+         # max_prompt_tokens = 24000\n\
+         #\n\
+         # [profiles.ollama-fast]\n\
+         # runner = \"native:ollama\"\n\
+         #\n\
+         # --- Generic OpenAI-compatible endpoint (LM Studio, vLLM, llama.cpp, OpenRouter, etc.) ---\n\
+         # [providers.openai-custom]\n\
+         # type = \"openai-compat\"\n\
+         # base_url = \"http://127.0.0.1:8000/v1\"\n\
+         # model = \"your-model-name\"\n\
+         # api_key_env = \"OPENAI_API_KEY\"\n\
+         # context_window = 131072\n\
+         # max_prompt_tokens = 28000\n\
+         #\n\
+         # [profiles.openai-custom]\n\
+         # runner = \"native:openai-custom\"\n\
+         #\n\
+         # --- Codex CLI ---\n\
+         # [profiles.codex]\n\
+         # runner = \"codex\"\n\
+         # max_files_per_step = 6\n\
+         #\n\
+         # --- OpenCode CLI ---\n\
+         # [profiles.opencode]\n\
+         # runner = \"opencode\"\n\
+         # max_files_per_step = 6\n\
+         #\n\
+         # --- pi-dev CLI ---\n\
+         # [profiles.pi-dev]\n\
+         # runner = \"pi-dev\"\n\
+         # max_files_per_step = 3\n\
+         #\n\
+         # Optional project-level guardrails (can be set per repo in .flow.toml):\n\
          # max_turns_per_step = 25          # Default per-step turn cap across runners (native & external)\n\
          # plan_gate_mode = \"warn\"          # \"warn\" (default) or \"block\" when a task mixes signature change + call-sites + tests\n\
          # [verify]\n\
@@ -661,11 +811,28 @@ pub fn upgrade_global_config(config_path: &Path) -> Result<(PathBuf, Vec<String>
         return Ok((created, vec!["created new global config.toml".to_string()]));
     }
     let raw = fs::read_to_string(config_path)?;
+    // Legacy shim sections ([harriet], [integrations.*]) were removed in favor of
+    // the declarative [hooks] section: fail with a clear, actionable error before
+    // touching the file, so no user settings are lost.
+    if let Ok(value) = toml::from_str::<toml::Value>(&raw) {
+        for legacy in ["harriet", "integrations"] {
+            if value.get(legacy).is_some() {
+                return Err(FlowError::Config(format!(
+                    "{} contains the legacy [{}] section, which is no longer supported. \
+                     Remove it and migrate to the [hooks] section (declarative shell hooks: \
+                     pre_exec, post_plan, pre_complete, memory_cmd). \
+                     Your other settings are preserved.",
+                    config_path.display(),
+                    legacy
+                )));
+            }
+        }
+    }
+    let (raw, mut notes) = migrate_legacy_phase_runner_keys(&raw, config_path)?;
     let mut cfg: Config = toml::from_str(&raw).map_err(|e| {
         FlowError::Config(format!("failed to parse {}: {e}", config_path.display()))
     })?;
     let defaults = Config::default();
-    let mut notes = Vec::new();
 
     for (name, def_prof) in &defaults.profiles {
         if !cfg.profiles.contains_key(name) {
@@ -708,4 +875,139 @@ pub fn upgrade_global_config(config_path: &Path) -> Result<(PathBuf, Vec<String>
         notes.push("schema refreshed (existing settings preserved)".to_string());
     }
     Ok((config_path.to_path_buf(), notes))
+}
+
+/// Legacy per-phase runner keys (removed from `ProfileConfig`) mapped to the
+/// workflow phase field they used to configure.
+const LEGACY_PHASE_RUNNER_KEYS: [(&str, &str); 5] = [
+    ("plan_runner", "plan"),
+    ("step_runner", "step"),
+    ("triage_runner", "triage"),
+    ("handoff_runner", "handoff"),
+    ("complete_runner", "complete"),
+];
+
+/// Maps a legacy per-phase runner spec onto a profile name for workflow
+/// assignment. Returns `None` when the spec cannot be migrated automatically.
+fn map_legacy_runner_spec_to_profile(
+    spec: &str,
+    profiles: &toml::map::Map<String, toml::Value>,
+) -> Option<String> {
+    if profiles.contains_key(spec) {
+        return Some(spec.to_string());
+    }
+    for (name, prof) in profiles {
+        if prof.get("runner").and_then(toml::Value::as_str) == Some(spec) {
+            return Some(name.clone());
+        }
+    }
+    // The historical default runner spec matches the default local profile.
+    if spec == DEFAULT_RUNNER && profiles.contains_key("local-fast") {
+        return Some("local-fast".to_string());
+    }
+    None
+}
+
+/// Best-effort migration of legacy `*_runner` keys from `[profiles.*]` into a
+/// per-phase `[workflows.<profile>]` assignment. Returns the (possibly
+/// rewritten) raw TOML plus notes, or a clear actionable error when a spec
+/// cannot be mapped automatically.
+fn migrate_legacy_phase_runner_keys(
+    raw: &str,
+    config_path: &Path,
+) -> Result<(String, Vec<String>), FlowError> {
+    let Ok(value) = toml::from_str::<toml::Value>(raw) else {
+        return Ok((raw.to_string(), Vec::new()));
+    };
+    let Some(profiles) = value.get("profiles").and_then(toml::Value::as_table) else {
+        return Ok((raw.to_string(), Vec::new()));
+    };
+    let snapshot: toml::map::Map<String, toml::Value> = profiles.clone();
+
+    // Pass 1: plan the migration for each legacy profile (read-only borrow).
+    let mut planned: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for (name, prof) in &snapshot {
+        let mut phase_targets: Vec<(String, String)> = Vec::new();
+        for (legacy_key, phase) in LEGACY_PHASE_RUNNER_KEYS {
+            let Some(spec) = prof
+                .get(legacy_key)
+                .and_then(toml::Value::as_str)
+                .map(String::from)
+            else {
+                continue;
+            };
+            let Some(target) = map_legacy_runner_spec_to_profile(&spec, &snapshot) else {
+                return Err(FlowError::Config(format!(
+                    "{} contains the legacy per-phase key '{legacy_key}' = '{spec}' in \
+                     profile '{name}', which cannot be migrated automatically. Remove the \
+                     '*_runner' keys manually and declare per-phase assignments instead: add a \
+                     '[workflows.{name}]' section mapping plan/step/triage/handoff/complete to \
+                     profile names, and set 'runner' on the profile if needed.",
+                    config_path.display()
+                )));
+            };
+            phase_targets.push((phase.to_string(), target));
+        }
+        if !phase_targets.is_empty() {
+            planned.push((name.clone(), phase_targets));
+        }
+    }
+    if planned.is_empty() {
+        return Ok((raw.to_string(), Vec::new()));
+    }
+
+    // Pass 2: apply mutations (legacy keys removed, workflows created).
+    let mut value = value;
+    let mut notes = Vec::new();
+    if let Some(profiles) = value
+        .get_mut("profiles")
+        .and_then(toml::Value::as_table_mut)
+    {
+        for (name, _) in &planned {
+            if let Some(prof) = profiles.get_mut(name).and_then(toml::Value::as_table_mut) {
+                for (legacy_key, _) in LEGACY_PHASE_RUNNER_KEYS {
+                    prof.remove(legacy_key);
+                }
+            }
+        }
+    }
+    for (name, phase_targets) in &planned {
+        let already_exists = value
+            .get("workflows")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|w| w.contains_key(name.as_str()));
+        if already_exists {
+            notes.push(format!(
+                "removed legacy '*_runner' keys from profile '{name}'; \
+                 [workflows.{name}] already exists — review its per-phase assignments"
+            ));
+            continue;
+        }
+        let mut table = toml::map::Map::new();
+        for (phase, target) in phase_targets {
+            table.insert(phase.clone(), toml::Value::String(target.clone()));
+        }
+        // Phases without a legacy override keep the profile itself.
+        for (_, phase) in LEGACY_PHASE_RUNNER_KEYS {
+            table
+                .entry(phase.to_string())
+                .or_insert_with(|| toml::Value::String(name.clone()));
+        }
+        if let Some(workflows) = value
+            .as_table_mut()
+            .expect("parsed TOML document is a table")
+            .entry("workflows")
+            .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+            .as_table_mut()
+        {
+            workflows.insert(name.clone(), toml::Value::Table(table));
+        }
+        notes.push(format!(
+            "migrated legacy '*_runner' keys of profile '{name}' into [workflows.{name}]; \
+             set workflow = '{name}' in .flow.toml to keep using the old per-phase assignment"
+        ));
+    }
+    let rewritten = toml::to_string(&value)
+        .map_err(|e| FlowError::Config(format!("failed to rewrite migrated config: {e}")))?;
+    Ok((rewritten, notes))
 }

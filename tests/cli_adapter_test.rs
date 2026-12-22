@@ -138,12 +138,13 @@ async fn generic_cli_adapter_omits_skip_permissions_in_readonly_allowlist_mode()
 }
 
 #[tokio::test]
-async fn generic_cli_adapter_keeps_skip_permissions_without_allowlist() {
+async fn generic_cli_adapter_skip_permissions_requires_explicit_opt_in() {
     let dir = tempdir().expect("tempdir");
     let script = write_echo_script(dir.path());
 
+    // Default: opt-out — even in full-access mode the flag is never passed.
     let mut adapter = GenericCliAdapter::agy();
-    adapter.binary = script;
+    adapter.binary = script.clone();
 
     let (tx, _rx) = mpsc::channel(16);
     let res = adapter
@@ -166,7 +167,80 @@ async fn generic_cli_adapter_keeps_skip_permissions_without_allowlist() {
         .await
         .expect("should succeed");
 
+    assert!(
+        !res.output_text.contains("--dangerously-skip-permissions"),
+        "skip-permissions must be opt-in, not default"
+    );
+
+    // Explicit opt-in: the flag is passed in full-access mode.
+    let mut opt_in = GenericCliAdapter::agy().with_allow_skip_permissions(true);
+    opt_in.binary = script;
+
+    let (tx, _rx) = mpsc::channel(16);
+    let res = opt_in
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Plan,
+                prompt: "full-prompt".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tool_access: ToolAccess::Full,
+                thinking: None,
+                timeout_sec: 5,
+                max_turns: None,
+            },
+            tx,
+        )
+        .await
+        .expect("should succeed");
+
     assert!(res
         .output_text
         .contains("ARG=--dangerously-skip-permissions"));
+}
+
+#[tokio::test]
+async fn generic_cli_adapter_reports_unsupported_params() {
+    let dir = tempdir().expect("tempdir");
+    let script = write_echo_script(dir.path());
+
+    let mut adapter = GenericCliAdapter::agy();
+    adapter.binary = script;
+
+    let (tx, mut rx) = mpsc::channel(16);
+    adapter
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Plan,
+                prompt: "p".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: Some(dir.path().to_path_buf()),
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tool_access: ToolAccess::Full,
+                thinking: Some("low".into()),
+                timeout_sec: 5,
+                max_turns: Some(10),
+            },
+            tx,
+        )
+        .await
+        .expect("should succeed");
+
+    let mut saw_notice = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let RunEvent::Info(msg) = ev {
+            if msg.contains("max_turns") && msg.contains("skills_dir") && msg.contains("thinking") {
+                saw_notice = true;
+            }
+        }
+    }
+    assert!(
+        saw_notice,
+        "unsupported params must be transparently reported"
+    );
 }

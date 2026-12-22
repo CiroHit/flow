@@ -4,9 +4,10 @@ use clap::{Parser, Subcommand};
 
 use pi_flow::benchmark::BenchmarkManifest;
 use pi_flow::config::{
-    apply_profile_override, default_global_config_path, expand_tilde, init_project_config,
-    load_resolved_config, provider_prompt_tokens, provider_timeout_sec, setup_global_config,
-    upgrade_global_config, used_provider, ResolvedConfig,
+    apply_phase_profile_overrides, apply_profile_override, apply_workflow_override,
+    default_global_config_path, expand_tilde, init_project_config, load_resolved_config,
+    max_prompt_tokens_for_phase, setup_global_config, timeout_sec_for_phase, upgrade_global_config,
+    ResolvedConfig,
 };
 use pi_flow::context::skills::default_skills_root;
 use pi_flow::doctor::run_doctor;
@@ -14,11 +15,7 @@ use pi_flow::engine::plan::archive_plan_to_spec;
 use pi_flow::engine::router::PhaseRouter;
 use pi_flow::engine::{run_workflow_with_router, ContextOptions, WorkflowMode, WorkflowOptions};
 use pi_flow::error::{ExitCode, FlowError};
-use pi_flow::integrations::cato::CatoGate;
-use pi_flow::integrations::memory::MemoryClient;
-use pi_flow::integrations::picot::{publish_analysis_to_picot, publish_plan_to_picot};
 use pi_flow::integrations::version::{parse_bump_request, BumpRequest};
-use pi_flow::policy::harriet::HarrietPolicyGate;
 use pi_flow::prompts::load_prompt;
 use pi_flow::runners::{PhaseKind, PhaseRequest, ToolAccess};
 use pi_flow::store::{RunParams, RunStore};
@@ -49,7 +46,7 @@ pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Commands>,
 
-    /// Goal string, or legacy positional command ('loop', 'LOOP', 'resume', 'complete', 'picot')
+    /// Goal string, or legacy positional command ('loop', 'LOOP', 'resume', 'complete')
     pub args: Vec<String>,
 
     /// Skip confirmation pause after /plan
@@ -63,10 +60,6 @@ pub struct Cli {
     /// Run only /plan and stop
     #[arg(long = "plan-only")]
     pub plan_only: bool,
-
-    /// Publish generated PLAN.md as HTML to PicoT after /plan
-    #[arg(long = "picot")]
-    pub picot: bool,
 
     /// Also run /complete (push + deploy) after handoff
     #[arg(long = "complete")]
@@ -147,8 +140,6 @@ pub enum Commands {
         #[arg(long)]
         profile: Option<String>,
     },
-    /// Publish current PLAN.md (+ PROGRESS.md) to PicoT
-    Picot,
     /// Create or upgrade global configuration (~/.config/flow/config.toml)
     Setup {
         /// Overwrite existing config.toml from scratch
@@ -181,9 +172,6 @@ pub enum Commands {
     Analyze {
         /// Analysis question or focus area
         query: String,
-        /// Publish the analysis report as HTML to PicoT
-        #[arg(long)]
-        picot: bool,
         /// Write the Markdown report to a local file
         #[arg(long)]
         out: Option<std::path::PathBuf>,
@@ -509,7 +497,6 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
         },
         Some(Commands::Analyze {
             query,
-            picot,
             out,
             profile,
         }) => {
@@ -537,8 +524,13 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                     ))
                 ))
             );
-            let output_text =
-                run_readonly_prompt(&router, &cwd, prompt, provider_timeout_sec(&resolved)).await?;
+            let output_text = run_readonly_prompt(
+                &router,
+                &cwd,
+                prompt,
+                timeout_sec_for_phase(&resolved, PhaseKind::Plan),
+            )
+            .await?;
 
             println!(
                 "\n{}",
@@ -556,30 +548,6 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 );
             }
 
-            if picot {
-                let res = publish_analysis_to_picot(
-                    &cwd,
-                    &resolved.global.integrations.picot.url,
-                    &resolved.project_name,
-                    &query,
-                    &output_text,
-                )
-                .await?;
-                println!(
-                    "{}",
-                    color::ok(&format!("✓ PicoT Analysis URL: {}", res.document_url))
-                );
-                println!(
-                    "{}",
-                    color::dim(&format!(
-                        "  Tags: {} ({}, sha256={} verified)",
-                        res.tags,
-                        res.status,
-                        &res.sha256[..12.min(res.sha256.len())]
-                    ))
-                );
-            }
-
             Ok(())
         }
         Some(Commands::Craft { idea, profile }) => {
@@ -588,7 +556,7 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             let mut resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
             apply_profile_override(&mut resolved, profile)?;
             let router = PhaseRouter::from_config(&resolved)?;
-            let timeout_sec = provider_timeout_sec(&resolved);
+            let timeout_sec = timeout_sec_for_phase(&resolved, PhaseKind::Plan);
 
             let q_started = std::time::Instant::now();
             println!(
@@ -659,7 +627,6 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                     goal: Some(goal),
                     plan_only: false,
                     yes: false,
-                    publish_picot: false,
                     run_complete: false,
                     max_steps: resolved.active_profile.max_steps,
                     repo_dir: cwd,
@@ -687,23 +654,6 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             }
             Ok(())
         }
-        Some(Commands::Picot) => {
-            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
-            let res = publish_plan_to_picot(
-                &cwd,
-                &resolved.global.integrations.picot.url,
-                &resolved.project_name,
-            )
-            .await?;
-            println!("PicoT Plan URL: {}", res.document_url);
-            println!(
-                "Tags: {} ({}, sha256={} verified)",
-                res.tags,
-                res.status,
-                &res.sha256[..12.min(res.sha256.len())]
-            );
-            Ok(())
-        }
         Some(Commands::Loop {
             max_steps,
             time_budget,
@@ -727,11 +677,10 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 goal: None,
                 plan_only: false,
                 yes: true,
-                publish_picot: false,
                 run_complete: complete,
                 max_steps: max_steps.unwrap_or(resolved.active_profile.max_steps),
                 repo_dir: cwd,
-                timeout_sec: provider_timeout_sec(&resolved),
+                timeout_sec: timeout_sec_for_phase(&resolved, PhaseKind::Step),
                 time_budget_sec: time_budget,
                 token_budget,
             };
@@ -746,11 +695,10 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 goal: None,
                 plan_only: false,
                 yes,
-                publish_picot: false,
                 run_complete: true,
                 max_steps: 1,
                 repo_dir: cwd,
-                timeout_sec: provider_timeout_sec(&resolved),
+                timeout_sec: timeout_sec_for_phase(&resolved, PhaseKind::Complete),
                 time_budget_sec: None,
                 token_budget: None,
             };
@@ -772,23 +720,6 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 cli.plan_profile.clone(),
                 cli.step_profile.clone(),
             )?;
-            if first_lower.as_deref() == Some("picot") && cli.args.len() == 1 {
-                let res = publish_plan_to_picot(
-                    &cwd,
-                    &resolved.global.integrations.picot.url,
-                    &resolved.project_name,
-                )
-                .await?;
-                println!("PicoT Plan URL: {}", res.document_url);
-                println!(
-                    "Tags: {} ({}, sha256={} verified)",
-                    res.tags,
-                    res.status,
-                    &res.sha256[..12.min(res.sha256.len())]
-                );
-                return Ok(());
-            }
-
             let (mode, goal, max_steps) = if first_lower.as_deref() == Some("complete") {
                 (WorkflowMode::CompleteOnly, None, 1)
             } else if cli.dry_run {
@@ -825,11 +756,10 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 goal,
                 plan_only: cli.plan_only,
                 yes: cli.yes,
-                publish_picot: cli.picot || resolved.global.integrations.picot.auto_publish_plan,
                 run_complete: cli.complete,
                 max_steps,
                 repo_dir: cwd,
-                timeout_sec: provider_timeout_sec(&resolved),
+                timeout_sec: timeout_sec_for_phase(&resolved, PhaseKind::Step),
                 time_budget_sec: cli.time_budget,
                 token_budget: cli.token_budget,
             };
@@ -851,7 +781,6 @@ async fn execute_workflow_with_bump(
     resolved: &ResolvedConfig,
     bump: Option<BumpRequest>,
 ) -> Result<(), FlowError> {
-    let picot_url = resolved.global.integrations.picot.url.clone();
     let proj_name = resolved.project_name.clone();
     let router = PhaseRouter::from_config(resolved)?;
     let mut ctx_opts = context_options_from(resolved);
@@ -882,7 +811,7 @@ async fn execute_workflow_with_bump(
         .map(|r| r.id);
 
     if let (Some(s), Some(id)) = (store.as_ref(), run_id.as_deref()) {
-        let provider = used_provider(resolved);
+        let provider = pi_flow::config::provider_for_phase(resolved, PhaseKind::Step);
         let run_params = RunParams {
             temperature: provider.map(|p| p.temperature as f64),
             top_p: provider.map(|p| p.top_p as f64),
@@ -911,22 +840,7 @@ async fn execute_workflow_with_bump(
     ctx_opts.run_id = run_id.clone();
     ctx_opts.db_path = Some(db_path.clone());
 
-    let res = run_workflow_with_router(opts, ctx_opts, &router, move |dir| {
-        let url = picot_url.clone();
-        let proj = proj_name.clone();
-        Box::pin(async move {
-            let res = publish_plan_to_picot(dir, &url, &proj).await?;
-            println!("PicoT Plan URL: {}", res.document_url);
-            println!(
-                "Tags: {} ({}, sha256={} verified)",
-                res.tags,
-                res.status,
-                &res.sha256[..12.min(res.sha256.len())]
-            );
-            Ok(())
-        })
-    })
-    .await;
+    let res = run_workflow_with_router(opts, ctx_opts, &router).await;
 
     if let (Some(s), Some(id)) = (store.as_ref(), run_id.as_deref()) {
         let final_status = match &res {
@@ -964,7 +878,7 @@ async fn execute_workflow_with_bump(
 }
 
 fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
-    let provider_prompt_tokens = provider_prompt_tokens(cfg);
+    let provider_prompt_tokens = max_prompt_tokens_for_phase(cfg, PhaseKind::Step);
     let budget = cfg
         .active_profile
         .context_window
@@ -994,12 +908,7 @@ fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
         max_skills_per_step: cfg.active_profile.max_skills_per_step,
         pinned_skills: cfg.project.pinned_skills.clone(),
         skills_root: default_skills_root(),
-        memory_client: Some(MemoryClient {
-            ph_enabled: cfg.global.integrations.memory.ph_enabled,
-            ..MemoryClient::default()
-        }),
-        cato_gate: Some(CatoGate::from_config(&cfg.global.integrations.cato)),
-        harriet_gate: Some(HarrietPolicyGate::from_config(&cfg.global.harriet)),
+        hooks: cfg.global.hooks.clone(),
         project_config: cfg.project.clone(),
         project_name: cfg.project_name.clone(),
         step_thinking: cfg.active_profile.step_thinking.clone(),
@@ -1010,87 +919,6 @@ fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
         run_id: None,
         db_path: None,
     }
-}
-
-fn apply_workflow_override(
-    resolved: &mut ResolvedConfig,
-    workflow: Option<String>,
-) -> Result<(), FlowError> {
-    if let Some(wf_name) = workflow {
-        let wf = resolved
-            .global
-            .workflows
-            .get(&wf_name)
-            .cloned()
-            .ok_or_else(|| FlowError::Config(format!("unknown workflow '{wf_name}' in config")))?;
-        let step_prof = resolved
-            .global
-            .profiles
-            .get(&wf.step)
-            .cloned()
-            .ok_or_else(|| {
-                FlowError::Config(format!(
-                    "unknown step profile '{}' in workflow '{wf_name}'",
-                    wf.step
-                ))
-            })?;
-        resolved.active_profile_name = wf.step.clone();
-        resolved.active_profile = step_prof;
-        resolved.active_workflow_name = Some(wf_name.clone());
-        resolved.active_workflow = Some(wf);
-        resolved.project.workflow = Some(wf_name);
-    }
-    Ok(())
-}
-
-fn runner_with_profile_model(runner: &str, model: Option<&str>) -> String {
-    if runner.contains('@') || runner.starts_with("native:") {
-        return runner.to_string();
-    }
-    match model.map(str::trim).filter(|m| !m.is_empty()) {
-        Some(m) => format!("{runner}@{m}"),
-        None => runner.to_string(),
-    }
-}
-
-fn apply_phase_profile_overrides(
-    resolved: &mut ResolvedConfig,
-    plan_profile: Option<String>,
-    step_profile: Option<String>,
-) -> Result<(), FlowError> {
-    if let Some(plan_name) = plan_profile {
-        let prof = resolved.global.profiles.get(&plan_name).ok_or_else(|| {
-            FlowError::Config(format!("unknown plan profile '{plan_name}' in config"))
-        })?;
-        resolved.active_profile.plan_runner =
-            runner_with_profile_model(&prof.plan_runner, prof.model.as_deref());
-        if let Some(wf) = resolved.active_workflow.as_mut() {
-            wf.plan = plan_name.clone();
-        }
-    }
-    if let Some(step_name) = step_profile {
-        let prof = resolved
-            .global
-            .profiles
-            .get(&step_name)
-            .cloned()
-            .ok_or_else(|| {
-                FlowError::Config(format!("unknown step profile '{step_name}' in config"))
-            })?;
-        resolved.active_profile.step_runner =
-            runner_with_profile_model(&prof.step_runner, prof.model.as_deref());
-        resolved.active_profile.max_files_per_step = prof.max_files_per_step;
-        resolved.active_profile.max_skills_per_step = prof.max_skills_per_step;
-        resolved.active_profile.max_steps = prof.max_steps;
-        resolved.active_profile.max_prompt_tokens = prof.max_prompt_tokens;
-        resolved.active_profile.max_chars_per_file = prof.max_chars_per_file;
-        resolved.active_profile.context_window = prof.context_window;
-        resolved.active_profile.step_thinking = prof.step_thinking;
-        if let Some(wf) = resolved.active_workflow.as_mut() {
-            wf.step = step_name.clone();
-        }
-    }
-    Ok(())
 }
 
 async fn run_readonly_prompt(
