@@ -668,11 +668,11 @@ pub fn upgrade_global_config(config_path: &Path) -> Result<(PathBuf, Vec<String>
             }
         }
     }
+    let (raw, mut notes) = migrate_legacy_phase_runner_keys(&raw, config_path)?;
     let mut cfg: Config = toml::from_str(&raw).map_err(|e| {
         FlowError::Config(format!("failed to parse {}: {e}", config_path.display()))
     })?;
     let defaults = Config::default();
-    let mut notes = Vec::new();
 
     for (name, def_prof) in &defaults.profiles {
         if !cfg.profiles.contains_key(name) {
@@ -715,4 +715,139 @@ pub fn upgrade_global_config(config_path: &Path) -> Result<(PathBuf, Vec<String>
         notes.push("schema refreshed (existing settings preserved)".to_string());
     }
     Ok((config_path.to_path_buf(), notes))
+}
+
+/// Legacy per-phase runner keys (removed from `ProfileConfig`) mapped to the
+/// workflow phase field they used to configure.
+const LEGACY_PHASE_RUNNER_KEYS: [(&str, &str); 5] = [
+    ("plan_runner", "plan"),
+    ("step_runner", "step"),
+    ("triage_runner", "triage"),
+    ("handoff_runner", "handoff"),
+    ("complete_runner", "complete"),
+];
+
+/// Maps a legacy per-phase runner spec onto a profile name for workflow
+/// assignment. Returns `None` when the spec cannot be migrated automatically.
+fn map_legacy_runner_spec_to_profile(
+    spec: &str,
+    profiles: &toml::map::Map<String, toml::Value>,
+) -> Option<String> {
+    if profiles.contains_key(spec) {
+        return Some(spec.to_string());
+    }
+    for (name, prof) in profiles {
+        if prof.get("runner").and_then(toml::Value::as_str) == Some(spec) {
+            return Some(name.clone());
+        }
+    }
+    // The historical default runner spec matches the default local profile.
+    if spec == DEFAULT_RUNNER && profiles.contains_key("local-fast") {
+        return Some("local-fast".to_string());
+    }
+    None
+}
+
+/// Best-effort migration of legacy `*_runner` keys from `[profiles.*]` into a
+/// per-phase `[workflows.<profile>]` assignment. Returns the (possibly
+/// rewritten) raw TOML plus notes, or a clear actionable error when a spec
+/// cannot be mapped automatically.
+fn migrate_legacy_phase_runner_keys(
+    raw: &str,
+    config_path: &Path,
+) -> Result<(String, Vec<String>), FlowError> {
+    let Ok(value) = toml::from_str::<toml::Value>(raw) else {
+        return Ok((raw.to_string(), Vec::new()));
+    };
+    let Some(profiles) = value.get("profiles").and_then(toml::Value::as_table) else {
+        return Ok((raw.to_string(), Vec::new()));
+    };
+    let snapshot: toml::map::Map<String, toml::Value> = profiles.clone();
+
+    // Pass 1: plan the migration for each legacy profile (read-only borrow).
+    let mut planned: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for (name, prof) in &snapshot {
+        let mut phase_targets: Vec<(String, String)> = Vec::new();
+        for (legacy_key, phase) in LEGACY_PHASE_RUNNER_KEYS {
+            let Some(spec) = prof
+                .get(legacy_key)
+                .and_then(toml::Value::as_str)
+                .map(String::from)
+            else {
+                continue;
+            };
+            let Some(target) = map_legacy_runner_spec_to_profile(&spec, &snapshot) else {
+                return Err(FlowError::Config(format!(
+                    "{} contains the legacy per-phase key '{legacy_key}' = '{spec}' in \
+                     profile '{name}', which cannot be migrated automatically. Remove the \
+                     '*_runner' keys manually and declare per-phase assignments instead: add a \
+                     '[workflows.{name}]' section mapping plan/step/triage/handoff/complete to \
+                     profile names, and set 'runner' on the profile if needed.",
+                    config_path.display()
+                )));
+            };
+            phase_targets.push((phase.to_string(), target));
+        }
+        if !phase_targets.is_empty() {
+            planned.push((name.clone(), phase_targets));
+        }
+    }
+    if planned.is_empty() {
+        return Ok((raw.to_string(), Vec::new()));
+    }
+
+    // Pass 2: apply mutations (legacy keys removed, workflows created).
+    let mut value = value;
+    let mut notes = Vec::new();
+    if let Some(profiles) = value
+        .get_mut("profiles")
+        .and_then(toml::Value::as_table_mut)
+    {
+        for (name, _) in &planned {
+            if let Some(prof) = profiles.get_mut(name).and_then(toml::Value::as_table_mut) {
+                for (legacy_key, _) in LEGACY_PHASE_RUNNER_KEYS {
+                    prof.remove(legacy_key);
+                }
+            }
+        }
+    }
+    for (name, phase_targets) in &planned {
+        let already_exists = value
+            .get("workflows")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|w| w.contains_key(name.as_str()));
+        if already_exists {
+            notes.push(format!(
+                "removed legacy '*_runner' keys from profile '{name}'; \
+                 [workflows.{name}] already exists — review its per-phase assignments"
+            ));
+            continue;
+        }
+        let mut table = toml::map::Map::new();
+        for (phase, target) in phase_targets {
+            table.insert(phase.clone(), toml::Value::String(target.clone()));
+        }
+        // Phases without a legacy override keep the profile itself.
+        for (_, phase) in LEGACY_PHASE_RUNNER_KEYS {
+            table
+                .entry(phase.to_string())
+                .or_insert_with(|| toml::Value::String(name.clone()));
+        }
+        if let Some(workflows) = value
+            .as_table_mut()
+            .expect("parsed TOML document is a table")
+            .entry("workflows")
+            .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+            .as_table_mut()
+        {
+            workflows.insert(name.clone(), toml::Value::Table(table));
+        }
+        notes.push(format!(
+            "migrated legacy '*_runner' keys of profile '{name}' into [workflows.{name}]; \
+             set workflow = '{name}' in .flow.toml to keep using the old per-phase assignment"
+        ));
+    }
+    let rewritten = toml::to_string(&value)
+        .map_err(|e| FlowError::Config(format!("failed to rewrite migrated config: {e}")))?;
+    Ok((rewritten, notes))
 }
