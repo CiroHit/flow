@@ -567,24 +567,34 @@ pub fn runner_with_profile_model(runner: &str, model: Option<&str>) -> String {
 }
 
 /// Apply CLI `--plan-profile` / `--step-profile` overrides: they override the
-/// per-phase profile routing of the active workflow (when present) and of the
-/// active profile itself. Unknown profile names are rejected.
+/// per-phase profile routing of the active workflow. When no workflow is active,
+/// an implicit workflow seeded with `active_profile_name` is materialized so
+/// per-phase routing (`profile_for_phase`, `phase_runner_spec`,
+/// `provider_for_phase`, `timeout_sec_for_phase`, `max_prompt_tokens_for_phase`)
+/// stays isolated instead of overwriting `active_profile.runner` in place.
+/// Unknown profile names are rejected.
 pub fn apply_phase_profile_overrides(
     resolved: &mut ResolvedConfig,
     plan_profile: Option<String>,
     step_profile: Option<String>,
 ) -> Result<(), FlowError> {
     if let Some(plan_name) = plan_profile {
-        let prof = resolved.global.profiles.get(&plan_name).ok_or_else(|| {
-            FlowError::Config(format!("unknown plan profile '{plan_name}' in config"))
-        })?;
-        resolved.active_profile.runner = Some(runner_with_profile_model(
-            prof.runner.as_deref().unwrap_or(DEFAULT_RUNNER),
-            prof.model.as_deref(),
-        ));
-        if let Some(wf) = resolved.active_workflow.as_mut() {
-            wf.plan = plan_name.clone();
+        if !resolved.global.profiles.contains_key(&plan_name) {
+            return Err(FlowError::Config(format!(
+                "unknown plan profile '{plan_name}' in config"
+            )));
         }
+        let wf = resolved.active_workflow.get_or_insert_with(|| {
+            let base = resolved.active_profile_name.clone();
+            WorkflowConfig {
+                plan: base.clone(),
+                step: base.clone(),
+                triage: base.clone(),
+                handoff: base.clone(),
+                complete: base,
+            }
+        });
+        wf.plan = plan_name;
     }
     if let Some(step_name) = step_profile {
         let prof = resolved
@@ -595,10 +605,17 @@ pub fn apply_phase_profile_overrides(
             .ok_or_else(|| {
                 FlowError::Config(format!("unknown step profile '{step_name}' in config"))
             })?;
-        resolved.active_profile.runner = Some(runner_with_profile_model(
-            prof.runner.as_deref().unwrap_or(DEFAULT_RUNNER),
-            prof.model.as_deref(),
-        ));
+        let wf = resolved.active_workflow.get_or_insert_with(|| {
+            let base = resolved.active_profile_name.clone();
+            WorkflowConfig {
+                plan: base.clone(),
+                step: base.clone(),
+                triage: base.clone(),
+                handoff: base.clone(),
+                complete: base,
+            }
+        });
+        wf.step = step_name;
         resolved.active_profile.max_files_per_step = prof.max_files_per_step;
         resolved.active_profile.max_skills_per_step = prof.max_skills_per_step;
         resolved.active_profile.max_steps = prof.max_steps;
@@ -606,9 +623,6 @@ pub fn apply_phase_profile_overrides(
         resolved.active_profile.max_chars_per_file = prof.max_chars_per_file;
         resolved.active_profile.context_window = prof.context_window;
         resolved.active_profile.step_thinking = prof.step_thinking;
-        if let Some(wf) = resolved.active_workflow.as_mut() {
-            wf.step = step_name.clone();
-        }
     }
     Ok(())
 }
