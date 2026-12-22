@@ -64,9 +64,6 @@ pub struct PhaseRequest {
     pub disable_mcp: bool,
     /// Semantic tool access contract; adapters translate this to their own tool names/flags.
     pub tool_access: ToolAccess,
-    /// Deprecated shim: kept temporarily so existing construction sites keep compiling.
-    #[deprecated(note = "use `tool_access` instead")]
-    pub tools_allowlist: Option<String>,
     pub thinking: Option<String>,
     pub timeout_sec: u64,
     /// Optional per-phase turn cap; runners fall back to their default when `None`.

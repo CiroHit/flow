@@ -1113,7 +1113,6 @@ async fn run_readonly_prompt(
                 disable_extensions: true,
                 disable_mcp: true,
                 tool_access: ToolAccess::ReadOnly,
-                tools_allowlist: Some("read,grep,find,ls".to_string()),
                 thinking: Some("low".to_string()),
                 timeout_sec,
                 max_turns: None,

@@ -1028,7 +1028,6 @@ async fn invoke_phase(
         disable_extensions,
         disable_mcp,
         tool_access: ToolAccess::Full,
-        tools_allowlist: None,
         thinking,
         timeout_sec: opts.timeout_sec,
         max_turns,

@@ -177,7 +177,6 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
                 disable_extensions: false,
                 disable_mcp: false,
                 tool_access: ToolAccess::Full,
-                tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 5,
                 max_turns: None,
@@ -205,7 +204,6 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
                 disable_extensions: false,
                 disable_mcp: false,
                 tool_access: ToolAccess::Full,
-                tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 5,
                 max_turns: None,
@@ -234,7 +232,6 @@ async fn native_runner_direct_response_and_tool_loop_and_max_turns() {
                 disable_extensions: false,
                 disable_mcp: false,
                 tool_access: ToolAccess::Full,
-                tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 5,
                 max_turns: None,
@@ -265,7 +262,6 @@ async fn allowlist_filters_advertised_tools_and_blocks_dispatch() {
                 disable_extensions: false,
                 disable_mcp: false,
                 tool_access: ToolAccess::ReadOnly,
-                tools_allowlist: Some("read_file".to_string()),
                 thinking: None,
                 timeout_sec: 5,
                 max_turns: None,
@@ -319,7 +315,6 @@ async fn bounded_cap_via_with_max_turns_stops_infinite_loop() {
                 disable_extensions: false,
                 disable_mcp: false,
                 tool_access: ToolAccess::Full,
-                tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 5,
                 max_turns: None,
@@ -352,7 +347,6 @@ async fn request_max_turns_overrides_runner_default() {
                 disable_extensions: false,
                 disable_mcp: false,
                 tool_access: ToolAccess::Full,
-                tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 15,
                 max_turns: Some(2),
@@ -385,7 +379,6 @@ async fn request_max_turns_overrides_runner_default() {
                 disable_extensions: false,
                 disable_mcp: false,
                 tool_access: ToolAccess::Full,
-                tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 15,
                 max_turns: None,
@@ -425,7 +418,6 @@ async fn high_cap_via_with_max_turns_allows_more_than_25_tool_loop_turns() {
                 disable_extensions: false,
                 disable_mcp: false,
                 tool_access: ToolAccess::Full,
-                tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 15,
                 max_turns: None,
@@ -444,21 +436,30 @@ async fn high_cap_via_with_max_turns_allows_more_than_25_tool_loop_turns() {
 }
 
 #[test]
-fn tool_allowed_respects_comma_separated_allowlist() {
+fn tool_allowed_respects_tool_access_contract() {
     use pi_flow::runners::native::{filter_tool_definitions, tool_allowed};
 
-    assert!(tool_allowed(None, "anything"));
-    assert!(tool_allowed(Some("read_file, write_file"), "write_file"));
-    assert!(!tool_allowed(Some("read_file, write_file"), "git_status"));
-    assert!(tool_allowed(Some(" read_file "), "read_file"));
+    // Full access allows everything
+    assert!(tool_allowed(ToolAccess::Full, "anything"));
+    assert!(tool_allowed(ToolAccess::Full, "write_file"));
+    assert!(tool_allowed(ToolAccess::Full, "run_cmd"));
+
+    // ReadOnly access only allows read-only tools
+    assert!(tool_allowed(ToolAccess::ReadOnly, "read_file"));
+    assert!(tool_allowed(ToolAccess::ReadOnly, "list_files"));
+    assert!(tool_allowed(ToolAccess::ReadOnly, "git_status"));
+    assert!(tool_allowed(ToolAccess::ReadOnly, "git_diff"));
+    assert!(!tool_allowed(ToolAccess::ReadOnly, "write_file"));
+    assert!(!tool_allowed(ToolAccess::ReadOnly, "append_file"));
+    assert!(!tool_allowed(ToolAccess::ReadOnly, "run_cmd"));
 
     let defs = json!([
         { "type": "function", "function": { "name": "read_file" } },
         { "type": "function", "function": { "name": "write_file" } }
     ]);
-    let filtered = filter_tool_definitions(defs.clone(), None);
+    let filtered = filter_tool_definitions(defs.clone(), ToolAccess::Full);
     assert_eq!(filtered, defs);
-    let filtered = filter_tool_definitions(defs, Some("read_file"));
+    let filtered = filter_tool_definitions(defs, ToolAccess::ReadOnly);
     let names: Vec<&str> = filtered
         .as_array()
         .expect("array")

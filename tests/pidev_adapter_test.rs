@@ -45,7 +45,6 @@ echo '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","d
                 disable_extensions: false,
                 disable_mcp: false,
                 tool_access: ToolAccess::Full,
-                tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 10,
                 max_turns: None,
@@ -105,7 +104,6 @@ exit 7
                 disable_extensions: false,
                 disable_mcp: false,
                 tool_access: ToolAccess::Full,
-                tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 10,
                 max_turns: None,
@@ -159,7 +157,6 @@ echo '{{"type":"agent_end","messages":[]}}'
                 disable_extensions: true,
                 disable_mcp: true,
                 tool_access: ToolAccess::ReadOnly,
-                tools_allowlist: Some("read,grep,find,ls".into()),
                 thinking: Some("low".into()),
                 timeout_sec: 10,
                 max_turns: None,
@@ -175,7 +172,7 @@ echo '{{"type":"agent_end","messages":[]}}'
         .iter()
         .position(|&l| l == "--tools")
         .expect("--tools flag missing");
-    assert_eq!(lines.get(pos + 1).copied(), Some("read,grep,find,ls"));
+    assert_eq!(lines.get(pos + 1).copied(), Some("read"));
 }
 
 #[tokio::test]
@@ -209,7 +206,6 @@ echo '{"type":"agent_end","usage":{"input":12400,"output":620,"cacheRead":9800,"
                 disable_extensions: true,
                 disable_mcp: true,
                 tool_access: ToolAccess::Full,
-                tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 10,
                 max_turns: None,
