@@ -10,21 +10,20 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use crate::config::{effective_max_turns_per_step, HooksConfig, ProjectConfig};
-use crate::hooks::run_hook;
+use crate::config::{effective_max_turns_per_step, HookConfig, HooksConfig, ProjectConfig};
 use crate::context::packer::{pack_context, PackRequest};
 use crate::context::skills::{scan_skills_dir, select_skills, stage_selected_skills};
 use crate::engine::plan::{validate_plan, PlanDocument, PlanTask};
 use crate::engine::router::PhaseRouter;
 use crate::engine::state::RunControlState;
 use crate::error::FlowError;
+use crate::hooks::run_hook;
 use crate::integrations::deploy::execute_complete_pipeline_with_bump;
 use crate::integrations::git::{
     commit_code_changes_opts, ensure_workflow_branch, has_dirty_code_changes, is_git_repo,
     last_commit_subjects,
 };
 use crate::integrations::version::BumpRequest;
-use crate::policy::harriet::HarrietPolicyGate;
 use crate::prompts;
 use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent, ToolAccess};
 use crate::ui::console::{bash_matches_verify, format_task_line, spawn_console_renderer};
@@ -151,8 +150,13 @@ pub async fn run_workflow_with_router(
     }
 
     if opts.mode == WorkflowMode::PlanAndLoop {
-        if let Some(early) =
-            run_plan_phase(&opts, &ctx_opts, router.for_phase(PhaseKind::Plan), &plan_path).await?
+        if let Some(early) = run_plan_phase(
+            &opts,
+            &ctx_opts,
+            router.for_phase(PhaseKind::Plan),
+            &plan_path,
+        )
+        .await?
         {
             return Ok(early);
         }
@@ -601,8 +605,7 @@ async fn run_loop_and_handoff(
                 let (verified, err_output) = if already_verified {
                     (true, String::new())
                 } else {
-                    run_step_verify(&opts.repo_dir, verify_cmd, None)
-                        .await
+                    run_step_verify(&opts.repo_dir, verify_cmd, None).await
                 };
                 if verified {
                     retry_state = None;
@@ -1180,27 +1183,32 @@ const VERIFY_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Run a verify command with an explicit timeout and capped output.
 ///
-/// When a [`HarrietPolicyGate`] is active the command is gated through it
-/// first (deny/rewrite semantics, same as the `run_cmd` tool); a denied
-/// verify fails closed. The child is spawned via `tokio::process::Command`
-/// with `kill_on_drop`, and stdout/stderr are drained concurrently on the
-/// Tokio runtime, each capped at [`VERIFY_OUTPUT_CAP`] bytes.
+/// When a `pre_exec` [`HookConfig`] is provided the command is gated through
+/// the hook first (same semantics as the `run_cmd` tool); a denied verify
+/// fails closed. The child is spawned via `tokio::process::Command` with
+/// `kill_on_drop`, and stdout/stderr are drained concurrently on the Tokio
+/// runtime, each capped at [`VERIFY_OUTPUT_CAP`] bytes.
 ///
 /// Returns `(verified, error_tail)` where `error_tail` is empty on success
 /// and otherwise the (capped) combined output or failure reason.
 pub async fn run_step_verify(
     repo_dir: &Path,
     cmd: &str,
-    gate: Option<&HarrietPolicyGate>,
+    pre_exec: Option<&HookConfig>,
 ) -> (bool, String) {
-    // Gate through the policy engine first when active.
-    let effective_cmd = match gate {
-        Some(g) => match g.enforce_bash(repo_dir, cmd) {
-            Ok(c) => c,
-            Err(e) => return (false, format!("verify blocked by policy gate: {e}")),
-        },
-        None => cmd.to_string(),
-    };
+    // Gate through the pre_exec hook first when configured.
+    if let Some(hook) = pre_exec {
+        let outcome = run_hook(hook).await;
+        if !outcome.allowed {
+            return (
+                false,
+                format!(
+                    "verify blocked by pre_exec hook: {}",
+                    outcome.message.as_deref().unwrap_or("hook denied")
+                ),
+            );
+        }
+    }
 
     use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -1217,7 +1225,7 @@ pub async fn run_step_verify(
 
     let mut child = match tokio::process::Command::new("sh")
         .arg("-c")
-        .arg(&effective_cmd)
+        .arg(cmd)
         .current_dir(repo_dir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use crate::config::ResolvedConfig;
 use crate::error::FlowError;
-use crate::policy::harriet::HarrietPolicyGate;
 use crate::runners::cli::GenericCliAdapter;
 use crate::runners::native::NativeOpenAiRunner;
 use crate::runners::pidev::PiDevAdapter;
@@ -123,11 +122,10 @@ pub fn resolve_runner_with_model(
                     "unknown provider '{prov_name}' in runner spec '{spec}'"
                 ))
             })?;
-        let policy = HarrietPolicyGate::from_config(&cfg.global.harriet);
         return Ok(Arc::new(
             NativeOpenAiRunner::new(spec, provider)
                 .with_max_turns(cfg.project.max_turns_per_step)
-                .with_policy(policy),
+                .with_pre_exec(cfg.global.hooks.pre_exec.clone()),
         ));
     }
     Err(FlowError::Config(format!(
