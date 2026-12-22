@@ -59,10 +59,10 @@ pub struct PiDevUsageAdapter;
 impl UsageAdapter for PiDevUsageAdapter {
     fn parse_usage_json(&self, val: &Value) -> Option<RunEvent> {
         let ev_type = val.get("type").and_then(Value::as_str).unwrap_or("");
-        // `pi` repeats cumulative usage on `message_end` and `turn_end` before the
-        // final `agent_end` snapshot. Since consumers aggregate every Usage event,
-        // only the final cumulative snapshot is reported to avoid double counting.
-        if !matches!(ev_type, "agent_end" | "usage") {
+        // `pi` emits per-message cumulative usage on `message_end` and the final
+        // snapshot on `agent_end`. `turn_end` repeats usage per turn and is
+        // ignored to avoid double counting.
+        if !matches!(ev_type, "message_end" | "agent_end" | "usage") {
             return None;
         }
         let usage = val
@@ -164,17 +164,30 @@ mod tests {
     }
 
     #[test]
-    fn pidev_adapter_ignores_intermediate_usage_events() {
+    fn pidev_adapter_parses_message_end_usage() {
         let adapter = PiDevUsageAdapter;
-        for t in ["message_end", "turn_end"] {
-            let line =
-                format!(r#"{{"type":"{t}","usage":{{"input":100,"output":10,"cacheRead":50}}}}"#);
-            assert_eq!(
-                adapter.parse_usage_line(&line),
-                None,
-                "{t} must not emit usage"
-            );
-        }
+        let line = r#"{"type":"message_end","usage":{"input":100,"output":10,"cacheRead":50}}"#;
+        // prompt_tokens = input + cacheRead (pi `input` excludes cached reads).
+        assert_eq!(
+            adapter.parse_usage_line(line),
+            Some(RunEvent::Usage {
+                prompt_tokens: 150,
+                cached_tokens: 50,
+                completion_tokens: 10,
+                reasoning_tokens: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn pidev_adapter_ignores_turn_end_events() {
+        let adapter = PiDevUsageAdapter;
+        let line = r#"{"type":"turn_end","usage":{"input":100,"output":10,"cacheRead":50}}"#;
+        assert_eq!(
+            adapter.parse_usage_line(line),
+            None,
+            "turn_end must not emit usage"
+        );
     }
 
     #[test]

@@ -223,11 +223,19 @@ echo '{"type":"agent_end","usage":{"input":12400,"output":620,"cacheRead":9800,"
     }
     assert_eq!(
         usage_events,
-        vec![RunEvent::Usage {
-            prompt_tokens: 22200,
-            cached_tokens: 9800,
-            completion_tokens: 620,
-            reasoning_tokens: 210,
-        }]
+        vec![
+            RunEvent::Usage {
+                prompt_tokens: 150,
+                cached_tokens: 50,
+                completion_tokens: 10,
+                reasoning_tokens: 0,
+            },
+            RunEvent::Usage {
+                prompt_tokens: 22200,
+                cached_tokens: 9800,
+                completion_tokens: 620,
+                reasoning_tokens: 210,
+            },
+        ]
     );
 }
