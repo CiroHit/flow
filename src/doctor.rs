@@ -1,16 +1,24 @@
 use std::process::Command;
 use std::time::Duration;
 
-use crate::config::{active_runner_specs, ResolvedConfig};
+use crate::config::{phase_runner_spec, ResolvedConfig};
 use crate::error::FlowError;
+use crate::runners::PhaseKind;
 use crate::ui::color;
 
 /// Whether the active profile/workflow drives any phase with the `pi-dev`
 /// runner, and therefore requires the `pi` binary to be installed.
 pub fn pi_binary_required(cfg: &ResolvedConfig) -> bool {
-    active_runner_specs(cfg)
-        .iter()
-        .any(|s| s == "pi-dev" || s.starts_with("pi-dev@"))
+    [
+        PhaseKind::Plan,
+        PhaseKind::Step,
+        PhaseKind::Triage,
+        PhaseKind::Handoff,
+        PhaseKind::Complete,
+    ]
+    .iter()
+    .map(|phase| phase_runner_spec(cfg, *phase))
+    .any(|s| s == "pi-dev" || s.starts_with("pi-dev@"))
 }
 
 #[derive(Debug, Clone)]

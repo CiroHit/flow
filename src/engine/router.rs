@@ -63,7 +63,7 @@ impl PhaseRouter {
             step: resolve_runner(p.phase_runner_spec(PhaseKind::Step), cfg)?,
             triage: resolve_runner(p.phase_runner_spec(PhaseKind::Triage), cfg)?,
             handoff: resolve_runner(p.phase_runner_spec(PhaseKind::Handoff), cfg)?,
-            complete: resolve_runner(p.phase_runner_spec(PhaseKind::Complete), cfg)?
+            complete: resolve_runner(p.phase_runner_spec(PhaseKind::Complete), cfg)?,
         })
     }
 

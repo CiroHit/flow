@@ -5,8 +5,8 @@ use clap::{Parser, Subcommand};
 use pi_flow::benchmark::BenchmarkManifest;
 use pi_flow::config::{
     apply_profile_override, default_global_config_path, expand_tilde, init_project_config,
-    load_resolved_config, provider_prompt_tokens, provider_timeout_sec, setup_global_config,
-    upgrade_global_config, used_provider, ResolvedConfig,
+    load_resolved_config, max_prompt_tokens_for_phase, setup_global_config, timeout_sec_for_phase,
+    upgrade_global_config, ResolvedConfig,
 };
 use pi_flow::context::skills::default_skills_root;
 use pi_flow::doctor::run_doctor;
@@ -523,8 +523,13 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                     ))
                 ))
             );
-            let output_text =
-                run_readonly_prompt(&router, &cwd, prompt, provider_timeout_sec(&resolved)).await?;
+            let output_text = run_readonly_prompt(
+                &router,
+                &cwd,
+                prompt,
+                timeout_sec_for_phase(&resolved, PhaseKind::Plan),
+            )
+            .await?;
 
             println!(
                 "\n{}",
@@ -550,7 +555,7 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             let mut resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
             apply_profile_override(&mut resolved, profile)?;
             let router = PhaseRouter::from_config(&resolved)?;
-            let timeout_sec = provider_timeout_sec(&resolved);
+            let timeout_sec = timeout_sec_for_phase(&resolved, PhaseKind::Plan);
 
             let q_started = std::time::Instant::now();
             println!(
@@ -674,7 +679,7 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 run_complete: complete,
                 max_steps: max_steps.unwrap_or(resolved.active_profile.max_steps),
                 repo_dir: cwd,
-                timeout_sec: provider_timeout_sec(&resolved),
+                timeout_sec: timeout_sec_for_phase(&resolved, PhaseKind::Step),
                 time_budget_sec: time_budget,
                 token_budget,
             };
@@ -692,7 +697,7 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 run_complete: true,
                 max_steps: 1,
                 repo_dir: cwd,
-                timeout_sec: provider_timeout_sec(&resolved),
+                timeout_sec: timeout_sec_for_phase(&resolved, PhaseKind::Complete),
                 time_budget_sec: None,
                 token_budget: None,
             };
@@ -753,7 +758,7 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 run_complete: cli.complete,
                 max_steps,
                 repo_dir: cwd,
-                timeout_sec: provider_timeout_sec(&resolved),
+                timeout_sec: timeout_sec_for_phase(&resolved, PhaseKind::Step),
                 time_budget_sec: cli.time_budget,
                 token_budget: cli.token_budget,
             };
@@ -805,7 +810,7 @@ async fn execute_workflow_with_bump(
         .map(|r| r.id);
 
     if let (Some(s), Some(id)) = (store.as_ref(), run_id.as_deref()) {
-        let provider = used_provider(resolved);
+        let provider = pi_flow::config::provider_for_phase(resolved, PhaseKind::Step);
         let run_params = RunParams {
             temperature: provider.map(|p| p.temperature as f64),
             top_p: provider.map(|p| p.top_p as f64),
@@ -872,7 +877,7 @@ async fn execute_workflow_with_bump(
 }
 
 fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
-    let provider_prompt_tokens = provider_prompt_tokens(cfg);
+    let provider_prompt_tokens = max_prompt_tokens_for_phase(cfg, PhaseKind::Step);
     let budget = cfg
         .active_profile
         .context_window
