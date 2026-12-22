@@ -519,6 +519,100 @@ pub fn apply_profile_override(
     Ok(())
 }
 
+/// Apply a CLI `--workflow` override: the explicit workflow wins over the
+/// config-file workflow (and the default `local` workflow), updating the
+/// resolved profile and `project.workflow` to keep the banner consistent.
+pub fn apply_workflow_override(
+    resolved: &mut ResolvedConfig,
+    workflow: Option<String>,
+) -> Result<(), FlowError> {
+    if let Some(wf_name) = workflow {
+        let wf = resolved
+            .global
+            .workflows
+            .get(&wf_name)
+            .cloned()
+            .ok_or_else(|| FlowError::Config(format!("unknown workflow '{wf_name}' in config")))?;
+        let step_prof = resolved
+            .global
+            .profiles
+            .get(&wf.step)
+            .cloned()
+            .ok_or_else(|| {
+                FlowError::Config(format!(
+                    "unknown step profile '{}' in workflow '{wf_name}'",
+                    wf.step
+                ))
+            })?;
+        resolved.active_profile_name = wf.step.clone();
+        resolved.active_profile = step_prof;
+        resolved.active_workflow_name = Some(wf_name.clone());
+        resolved.active_workflow = Some(wf);
+        resolved.project.workflow = Some(wf_name);
+    }
+    Ok(())
+}
+
+/// Build the runner spec for a profile override, honoring a profile-level
+/// `model` only when the runner does not already carry an explicit model
+/// (`runner@model`) and is not a `native:` spec.
+pub fn runner_with_profile_model(runner: &str, model: Option<&str>) -> String {
+    if runner.contains('@') || runner.starts_with("native:") {
+        return runner.to_string();
+    }
+    match model.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(m) => format!("{runner}@{m}"),
+        None => runner.to_string(),
+    }
+}
+
+/// Apply CLI `--plan-profile` / `--step-profile` overrides: they override the
+/// per-phase profile routing of the active workflow (when present) and of the
+/// active profile itself. Unknown profile names are rejected.
+pub fn apply_phase_profile_overrides(
+    resolved: &mut ResolvedConfig,
+    plan_profile: Option<String>,
+    step_profile: Option<String>,
+) -> Result<(), FlowError> {
+    if let Some(plan_name) = plan_profile {
+        let prof = resolved.global.profiles.get(&plan_name).ok_or_else(|| {
+            FlowError::Config(format!("unknown plan profile '{plan_name}' in config"))
+        })?;
+        resolved.active_profile.runner = Some(runner_with_profile_model(
+            prof.runner.as_deref().unwrap_or(DEFAULT_RUNNER),
+            prof.model.as_deref(),
+        ));
+        if let Some(wf) = resolved.active_workflow.as_mut() {
+            wf.plan = plan_name.clone();
+        }
+    }
+    if let Some(step_name) = step_profile {
+        let prof = resolved
+            .global
+            .profiles
+            .get(&step_name)
+            .cloned()
+            .ok_or_else(|| {
+                FlowError::Config(format!("unknown step profile '{step_name}' in config"))
+            })?;
+        resolved.active_profile.runner = Some(runner_with_profile_model(
+            prof.runner.as_deref().unwrap_or(DEFAULT_RUNNER),
+            prof.model.as_deref(),
+        ));
+        resolved.active_profile.max_files_per_step = prof.max_files_per_step;
+        resolved.active_profile.max_skills_per_step = prof.max_skills_per_step;
+        resolved.active_profile.max_steps = prof.max_steps;
+        resolved.active_profile.max_prompt_tokens = prof.max_prompt_tokens;
+        resolved.active_profile.max_chars_per_file = prof.max_chars_per_file;
+        resolved.active_profile.context_window = prof.context_window;
+        resolved.active_profile.step_thinking = prof.step_thinking;
+        if let Some(wf) = resolved.active_workflow.as_mut() {
+            wf.step = step_name.clone();
+        }
+    }
+    Ok(())
+}
+
 /// Effective per-step turn cap, shared by the native runner (via
 /// `NativeOpenAiRunner::with_max_turns`) and the engine end-of-step check,
 /// so runner stop and handoff stop stay aligned. Clamped to the safety cap.

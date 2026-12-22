@@ -1,8 +1,9 @@
 use std::fs;
 
 use pi_flow::config::{
-    apply_profile_override, effective_max_turns_per_step, init_project_config,
-    load_resolved_config, max_prompt_tokens_for_phase, provider_for_phase, setup_global_config,
+    apply_phase_profile_overrides, apply_profile_override, apply_workflow_override,
+    effective_max_turns_per_step, init_project_config, load_resolved_config,
+    max_prompt_tokens_for_phase, provider_for_phase, setup_global_config,
     timeout_sec_for_phase, upgrade_global_config, ContextConfig, HookMode,
 };
 use pi_flow::runners::PhaseKind;
@@ -443,4 +444,182 @@ fn effective_max_turns_per_step_resolves_overrides_below_and_above_default() {
     let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load default");
     assert_eq!(resolved.project.max_turns_per_step, None);
     assert_eq!(effective_max_turns_per_step(&resolved.project), 25);
+}
+
+#[test]
+fn precedence_cli_over_project_toml_over_global_defaults() {
+    // Precedence under test: CLI flags > `.flow.toml` > global defaults.
+    let dir = tempdir().expect("tempdir");
+    let global_path = dir.path().join("config.toml");
+    fs::write(
+        &global_path,
+        r#"
+[profiles.local-fast]
+runner = "pi-dev"
+
+[profiles.custom]
+runner = "pi-dev"
+max_steps = 9
+
+[profiles.cli-win]
+runner = "pi-dev"
+
+[workflows.alt]
+plan = "custom"
+step = "custom"
+triage = "custom"
+handoff = "custom"
+complete = "custom"
+
+[workflows.alt2]
+plan = "cli-win"
+step = "cli-win"
+triage = "cli-win"
+handoff = "cli-win"
+complete = "cli-win"
+"#,
+    )
+    .expect("write global");
+
+    // (a) Global-only: falls back to the built-in default profile.
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load global");
+    assert_eq!(resolved.active_profile_name, "local-fast");
+    assert!(resolved.active_workflow.is_none());
+
+    // (b) `.flow.toml` profile beats the global default profile.
+    fs::write(
+        dir.path().join(".flow.toml"),
+        "project = \"prec\"\nprofile = \"custom\"\n",
+    )
+    .expect("write project");
+    let mut resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load proj");
+    assert_eq!(resolved.active_profile_name, "custom");
+    assert_eq!(resolved.active_profile.max_steps, 9);
+
+    // (c) `.flow.toml` workflow beats `.flow.toml` profile.
+    fs::write(
+        dir.path().join(".flow.toml"),
+        "project = \"prec\"\nprofile = \"custom\"\nworkflow = \"alt\"\n",
+    )
+    .expect("rewrite project");
+    let mut resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load wf");
+    assert_eq!(resolved.active_workflow_name.as_deref(), Some("alt"));
+    assert_eq!(resolved.active_profile_name, "custom");
+
+    // (d) CLI `--workflow` beats `.flow.toml` workflow.
+    apply_workflow_override(&mut resolved, Some("alt2".into())).expect("cli workflow");
+    assert_eq!(resolved.active_workflow_name.as_deref(), Some("alt2"));
+    assert_eq!(resolved.active_profile_name, "cli-win");
+    assert_eq!(resolved.project.workflow.as_deref(), Some("alt2"));
+
+    // (e) CLI `--profile` beats the workflow (from config or CLI), clearing it.
+    apply_profile_override(&mut resolved, Some("cli-win".into())).expect("cli profile");
+    assert!(resolved.active_workflow.is_none());
+    assert!(resolved.active_workflow_name.is_none());
+    assert_eq!(resolved.active_profile_name, "cli-win");
+    assert_eq!(resolved.project.workflow, None);
+
+    // (f) Unknown names on every CLI override surface a clear error.
+    let err = apply_workflow_override(&mut resolved, Some("nope".into())).expect_err("wf");
+    assert!(err.to_string().contains("nope"));
+    let err = apply_profile_override(&mut resolved, Some("nope".into())).expect_err("prof");
+    assert!(err.to_string().contains("nope"));
+    let err =
+        apply_phase_profile_overrides(&mut resolved, Some("nope".into()), None).expect_err("plan");
+    assert!(err.to_string().contains("nope"));
+    let err =
+        apply_phase_profile_overrides(&mut resolved, None, Some("nope".into())).expect_err("step");
+    assert!(err.to_string().contains("nope"));
+}
+
+#[test]
+fn cli_phase_profile_overrides_rewire_workflow_with_isolated_limits() {
+    // `--plan-profile` / `--step-profile` rewire individual workflow phases and
+    // bring their own per-phase provider limits, without leaking into other phases.
+    let dir = tempdir().expect("tempdir");
+    let global_path = dir.path().join("config.toml");
+    fs::write(
+        &global_path,
+        r#"
+[providers.a]
+base_url = "http://a:8000/v1"
+model = "a-model"
+timeout_sec = 111
+max_prompt_tokens = 1_111
+
+[providers.b]
+base_url = "http://b:8000/v1"
+model = "b-model"
+timeout_sec = 222
+max_prompt_tokens = 2_222
+
+[providers.c]
+base_url = "http://c:8000/v1"
+model = "c-model"
+timeout_sec = 333
+max_prompt_tokens = 3_333
+
+[profiles.plan-a]
+runner = "native:a"
+
+[profiles.step-b]
+runner = "native:b"
+
+[profiles.step-c]
+runner = "native:c"
+
+[workflows.mixed]
+plan = "step-b"
+step = "step-b"
+triage = "step-b"
+handoff = "step-b"
+complete = "step-b"
+"#,
+    )
+    .expect("write global");
+    fs::write(
+        dir.path().join(".flow.toml"),
+        "project = \"mix\"\nworkflow = \"mixed\"\n",
+    )
+    .expect("write project");
+
+    let mut resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load");
+    // Baseline: every phase on provider `b`.
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Plan), 222);
+
+    // CLI `--plan-profile plan-a` rewires only the plan phase.
+    apply_phase_profile_overrides(&mut resolved, Some("plan-a".into()), None).expect("plan");
+    assert_eq!(
+        resolved.active_workflow.as_ref().expect("wf").plan, "plan-a");
+    assert_eq!(
+        provider_for_phase(&resolved, PhaseKind::Plan)
+            .expect("plan provider")
+            .model,
+        "a-model"
+    );
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Plan), 111);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Plan),
+        1_111
+    );
+
+    // Step and complete phases keep provider `b` limits (isolation).
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Step), 222);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Complete),
+        2_222
+    );
+
+    // CLI `--step-profile step-c` rewires the step phase independently.
+    apply_phase_profile_overrides(&mut resolved, None, Some("step-c".into())).expect("step");
+    assert_eq!(
+        resolved.active_workflow.as_ref().expect("wf").step, "step-c");
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Step), 333);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Step),
+        3_333
+    );
+    // Plan stays on provider `a`; complete untouched.
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Plan), 111);
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Complete), 222);
 }

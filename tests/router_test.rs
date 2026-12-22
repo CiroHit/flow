@@ -170,3 +170,94 @@ fn native_runner_receives_project_turn_cap_and_engine_check_stays_aligned() {
     let router = PhaseRouter::from_config(&cfg).expect("router with turn cap");
     assert_eq!(router.for_phase(PhaseKind::Step).name(), "pi-dev");
 }
+
+#[test]
+fn cli_workflow_override_routes_all_phases_to_workflow_profiles() {
+    // CLI `--workflow` (apply_workflow_override) beats the file-configured
+    // profile and routes every phase through the workflow's per-phase mapping.
+    let mut resolved = ResolvedConfig {
+        global: Config::default(),
+        project: ProjectConfig::default(),
+        active_workflow_name: None,
+        active_workflow: None,
+        active_profile_name: "local-fast".into(),
+        active_profile: Config::default().profiles["local-fast"].clone(),
+        project_name: "my-app".into(),
+    };
+
+    pi_flow::config::apply_workflow_override(&mut resolved, Some("agy".into()))
+        .expect("cli workflow override");
+
+    // Default `agy` workflow: plan..handoff -> agy, complete -> local-fast.
+    let router = PhaseRouter::from_config(&resolved).expect("router after workflow override");
+    for phase in [
+        PhaseKind::Plan,
+        PhaseKind::Step,
+        PhaseKind::Triage,
+        PhaseKind::Handoff,
+    ] {
+        assert_eq!(router.for_phase(phase).name(), "agy", "{phase:?}");
+    }
+    assert_eq!(router.for_phase(PhaseKind::Complete).name(), "pi-dev");
+    assert_eq!(resolved.project.workflow.as_deref(), Some("agy"));
+    assert_eq!(resolved.active_profile_name, "agy");
+
+    // Unknown workflow on the CLI override fails clearly.
+    let err = pi_flow::config::apply_workflow_override(&mut resolved, Some("nope".into()))
+        .expect_err("unknown workflow");
+    assert!(err.to_string().contains("nope"));
+}
+
+#[test]
+fn cli_phase_profile_overrides_route_plan_and_step_independently() {
+    // `--plan-profile` / `--step-profile` rewire single phases of an active
+    // workflow without touching the routing of the remaining phases.
+    let global = Config::default();
+    let mut resolved = ResolvedConfig {
+        active_workflow_name: Some("hybrid".into()),
+        active_workflow: Some(global.workflows["hybrid"].clone()),
+        active_profile_name: "local-fast".into(),
+        active_profile: global.profiles["local-fast"].clone(),
+        global,
+        project: ProjectConfig::default(),
+        project_name: "my-app".into(),
+    };
+
+    // Baseline hybrid: plan -> agy, all others -> local-fast.
+    let router = PhaseRouter::from_config(&resolved).expect("hybrid router");
+    assert_eq!(router.for_phase(PhaseKind::Plan).name(), "agy");
+
+    // `--plan-profile local-fast` rewires only the plan phase.
+    pi_flow::config::apply_phase_profile_overrides(
+        &mut resolved,
+        Some("local-fast".into()),
+        None,
+    )
+    .expect("plan profile override");
+    let router = PhaseRouter::from_config(&resolved).expect("router after plan override");
+    assert_eq!(router.for_phase(PhaseKind::Plan).name(), "pi-dev");
+    assert_eq!(router.for_phase(PhaseKind::Step).name(), "pi-dev");
+
+    // Fresh hybrid: `--step-profile agy` rewires the step phase only.
+    let global = Config::default();
+    let mut resolved = ResolvedConfig {
+        active_workflow_name: Some("hybrid".into()),
+        active_workflow: Some(global.workflows["hybrid"].clone()),
+        active_profile_name: "local-fast".into(),
+        active_profile: global.profiles["local-fast"].clone(),
+        global,
+        project: ProjectConfig::default(),
+        project_name: "my-app".into(),
+    };
+    pi_flow::config::apply_phase_profile_overrides(&mut resolved, None, Some("agy".into()))
+        .expect("step profile override");
+
+    let router = PhaseRouter::from_config(&resolved).expect("router after step override");
+    assert_eq!(router.for_phase(PhaseKind::Plan).name(), "agy");
+    // Step now follows the agy profile.
+    assert_eq!(router.for_phase(PhaseKind::Step).name(), "agy");
+    // Triage/Handoff/Complete keep their own workflow mappings (local-fast).
+    assert_eq!(router.for_phase(PhaseKind::Triage).name(), "pi-dev");
+    assert_eq!(router.for_phase(PhaseKind::Handoff).name(), "pi-dev");
+    assert_eq!(router.for_phase(PhaseKind::Complete).name(), "pi-dev");
+}
