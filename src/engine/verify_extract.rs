@@ -206,4 +206,26 @@ mod tests {
         let extracted = extract_verify_diagnostics(&raw, Some("java"));
         assert!(extracted.contains("[ERROR] /src/Main.java:[18,5] cannot find symbol"));
     }
+
+    #[test]
+    fn short_output_returned_verbatim() {
+        // Boundary 1: exactly 24 lines, well under 1500 chars.
+        let lines: Vec<String> = (1..=24).map(|i| format!("line {i} output")).collect();
+        let raw_24 = lines.join("\n");
+        let extracted = extract_verify_diagnostics(&raw_24, Some("auto"));
+        assert_eq!(extracted.trim(), raw_24.trim());
+        assert!(!extracted.contains("... [key diagnostics] ..."));
+        assert!(!extracted.contains("... [tail] ..."));
+        assert!(!extracted.contains("... [truncated]"));
+
+        // Boundary 2: under 24 lines, exactly 1500 chars.
+        let pad = 1500 - "header".len() - 1; // 1 for trailing newline
+        let raw_1500 = format!("header\n{}", "x".repeat(pad));
+        assert_eq!(raw_1500.trim().len(), 1500);
+        let extracted = extract_verify_diagnostics(&raw_1500, Some("auto"));
+        assert_eq!(extracted.trim(), raw_1500.trim());
+        assert!(!extracted.contains("... [key diagnostics] ..."));
+        assert!(!extracted.contains("... [tail] ..."));
+        assert!(!extracted.contains("... [truncated]"));
+    }
 }

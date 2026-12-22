@@ -81,8 +81,8 @@ pub async fn execute_workflow_with_bump(
     if let (Some(s), Some(id)) = (store.as_ref(), run_id.as_deref()) {
         let provider = provider_for_phase(resolved, PhaseKind::Step);
         let run_params = RunParams {
-            temperature: provider.map(|p| p.temperature as f64),
-            top_p: provider.map(|p| p.top_p as f64),
+            temperature: provider.map(|p| p.temperature),
+            top_p: provider.map(|p| p.top_p),
             max_tokens: provider.map(|p| p.max_tokens as i64),
             thinking_token_budget: None,
             stream: None,
