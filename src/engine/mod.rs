@@ -1,5 +1,6 @@
 pub mod plan;
 pub mod router;
+pub mod state;
 pub mod verify_extract;
 
 use std::future::Future;
@@ -16,6 +17,7 @@ use crate::context::packer::{pack_context, PackRequest};
 use crate::context::skills::{scan_skills_dir, select_skills, stage_selected_skills};
 use crate::engine::plan::{validate_plan, PlanDocument, PlanTask};
 use crate::engine::router::PhaseRouter;
+use crate::engine::state::RunControlState;
 use crate::error::FlowError;
 use crate::integrations::cato::{CatoGate, CatoStatus};
 use crate::integrations::deploy::execute_complete_pipeline_with_bump;
@@ -28,9 +30,7 @@ use crate::integrations::version::BumpRequest;
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::prompts;
 use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent, ToolAccess};
-use crate::ui::console::{
-    bash_matches_verify, format_task_line, spawn_console_renderer, RenderStats,
-};
+use crate::ui::console::{bash_matches_verify, format_task_line, spawn_console_renderer};
 use crate::ui::{
     color, format_duration, format_phase_banner, format_subphase_banner, now_timestamp,
 };
@@ -962,7 +962,7 @@ async fn run_complete_phase(
 }
 
 /// Accumulate the token usage of a phase invocation into `ctx_opts.usage_totals`.
-fn record_usage(ctx_opts: &ContextOptions, stats: &RenderStats) {
+fn record_usage(ctx_opts: &ContextOptions, stats: &RunControlState) {
     if let Some(totals) = &ctx_opts.usage_totals {
         if let Ok(mut u) = totals.lock() {
             u.add_assign_counts(
@@ -1003,7 +1003,7 @@ async fn invoke_phase(
     disable_default_skills: bool,
     step_thinking: &str,
     max_turns: Option<usize>,
-) -> Result<RenderStats, FlowError> {
+) -> Result<RunControlState, FlowError> {
     let (tx, rx) = mpsc::channel::<RunEvent>(64);
     let ui_task = spawn_console_renderer(rx);
     let (thinking, disable_extensions, disable_mcp) = match phase {

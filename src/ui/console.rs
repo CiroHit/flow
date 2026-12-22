@@ -4,17 +4,10 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RenderStats {
-    pub turns: usize,
-    pub tool_calls: usize,
-    pub prompt_tokens: u64,
-    pub cached_tokens: u64,
-    pub completion_tokens: u64,
-    pub reasoning_tokens: u64,
-    pub last_bash_ok_cmd: Option<String>,
-    pub edited_after_bash: bool,
-}
+pub use crate::engine::state::RunControlState as RenderStats;
+
+use crate::runners::RunEvent;
+use crate::ui::{color, format_turn_banner};
 
 pub fn bash_matches_verify(bash_cmd: &str, verify_cmd: &str) -> bool {
     let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -25,9 +18,6 @@ pub fn bash_matches_verify(bash_cmd: &str, verify_cmd: &str) -> bool {
     }
     b == v || b.strip_suffix(" 2>&1").is_some_and(|prefix| prefix == v)
 }
-
-use crate::runners::RunEvent;
-use crate::ui::{color, format_turn_banner};
 
 const RESPONSE_RULE: &str =
     "────────────────────────────────────────────────────────────────────────";
@@ -165,7 +155,6 @@ pub fn format_markdown_line(line: &str, in_code_block: &mut bool) -> String {
 pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<RenderStats> {
     tokio::spawn(async move {
         let mut stats = RenderStats::default();
-        let mut pending_bash_cmd: Option<String> = None;
         let mut in_thinking = false;
         let mut think_count: usize = 0;
         let mut in_text = false;
@@ -198,7 +187,7 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<Re
         while let Some(ev) = rx.recv().await {
             match ev {
                 RunEvent::TurnStart => {
-                    stats.turns += 1;
+                    stats.on_turn_start();
                     end_thinking(&mut in_thinking, &mut think_count);
                     if in_text {
                         flush_text(&mut in_text, &mut line_buf, &mut in_code_block);
@@ -242,15 +231,8 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<Re
                     let _ = io::stdout().flush();
                 }
                 RunEvent::ToolStart { tool, hint } => {
-                    stats.tool_calls += 1;
+                    stats.on_tool_start(&tool, hint.as_deref());
                     saw_activity = true;
-                    if tool == "bash" {
-                        pending_bash_cmd = hint.clone();
-                    } else if matches!(tool.as_str(), "edit" | "write")
-                        && stats.last_bash_ok_cmd.is_some()
-                    {
-                        stats.edited_after_bash = true;
-                    }
                     end_thinking(&mut in_thinking, &mut think_count);
                     if in_text {
                         flush_text(&mut in_text, &mut line_buf, &mut in_code_block);
@@ -261,15 +243,7 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<Re
                     }
                 }
                 RunEvent::ToolEnd { tool, is_error } => {
-                    if tool == "bash" {
-                        if is_error {
-                            pending_bash_cmd = None;
-                            stats.last_bash_ok_cmd = None;
-                        } else {
-                            stats.last_bash_ok_cmd = pending_bash_cmd.take();
-                            stats.edited_after_bash = false;
-                        }
-                    }
+                    stats.on_tool_end(&tool, is_error);
                     if is_error {
                         end_thinking(&mut in_thinking, &mut think_count);
                         eprintln!("{}", color::err(&format!("  ! [{tool}] error")));
@@ -289,10 +263,12 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<Re
                     completion_tokens,
                     reasoning_tokens,
                 } => {
-                    stats.prompt_tokens += prompt_tokens;
-                    stats.cached_tokens += cached_tokens;
-                    stats.completion_tokens += completion_tokens;
-                    stats.reasoning_tokens += reasoning_tokens;
+                    stats.on_usage(
+                        prompt_tokens,
+                        cached_tokens,
+                        completion_tokens,
+                        reasoning_tokens,
+                    );
                     end_thinking(&mut in_thinking, &mut think_count);
                     println!(
                         "{}",
