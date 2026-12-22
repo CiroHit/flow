@@ -586,7 +586,8 @@ Implement modular runner
                 && w.contains("make check")
                 && w.contains("flow complete")));
 
-        let md_clippy = "- [ ] **T2**: Edit | Files: `a.rs` | Verify: `cargo clippy -- -D warnings`\n";
+        let md_clippy =
+            "- [ ] **T2**: Edit | Files: `a.rs` | Verify: `cargo clippy -- -D warnings`\n";
         let doc_clippy = parse_plan(md_clippy);
         let warnings_clippy = validate_plan(&doc_clippy, 3);
         assert!(warnings_clippy
