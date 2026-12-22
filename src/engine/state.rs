@@ -252,7 +252,7 @@ mod tests {
             "ttft should be measured: {}",
             s.llm_ttft_ms
         );
-        assert_eq!(s.turn_ttft_measured, true);
+        assert!(s.turn_ttft_measured);
         // A runner-reported ttft is ignored once measured from the stream.
         s.on_event(&RunEvent::Info("llm_ttft_ms=9999".into()));
         assert!(s.llm_ttft_ms < 9000);
