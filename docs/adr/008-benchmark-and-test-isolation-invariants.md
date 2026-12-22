@@ -1,6 +1,6 @@
 # ADR 008: Benchmark manifest/CLI and test isolation invariants
 
-- **Status**: accepted
+- **Status**: accepted (amended by [ADR 009](009-generic-shell-hooks.md) and [ADR 012](012-cli-engine-split-and-bounded-async-gates.md))
 - **Date**: 2026-12-20
 
 ## Context
