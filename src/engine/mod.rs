@@ -652,7 +652,10 @@ async fn run_loop_and_handoff(
                 if verified {
                     retry_state = None;
                     if let Ok(raw) = std::fs::read_to_string(plan_path) {
-                        let ticked = raw.replacen("- [ ] ", "- [x] ", 1);
+                        let ticked = match next {
+                            Some(t) => tick_task_line(&raw, t),
+                            None => raw.replacen("- [ ] ", "- [x] ", 1),
+                        };
                         let _ = std::fs::write(plan_path, ticked);
                         after = PlanDocument::from_file(plan_path)
                             .map(|d| d.count_remaining())
@@ -1057,6 +1060,45 @@ fn append_progress_diagnostic(repo_dir: &Path, task: Option<&PlanTask>, note: &s
     {
         let _ = f.write_all(entry.as_bytes());
     }
+}
+
+/// Ticks the exact PLAN.md line of `task` (matching `- [ ] **<id>**` or the task title
+/// when no id is available), leaving every other line — including other unchecked
+/// tasks — untouched.
+pub fn tick_task_line(plan_raw: &str, task: &PlanTask) -> String {
+    let bold_marker = task.id.as_deref().map(|id| format!("**{id}**"));
+    let trailing_newline = plan_raw.ends_with('\n');
+    let mut out: Vec<String> = Vec::with_capacity(plan_raw.lines().count());
+    let mut ticked = false;
+    for line in plan_raw.lines() {
+        if !ticked {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
+                let matches = match bold_marker.as_deref() {
+                    Some(marker) => {
+                        rest.contains(marker)
+                            || rest.starts_with(&format!(
+                                "{}:",
+                                bold_marker.as_deref().unwrap_or_default().trim_matches('*')
+                            ))
+                    }
+                    None => !task.title.is_empty() && rest.contains(&task.title),
+                };
+                if matches {
+                    let indent_len = line.len() - trimmed.len();
+                    out.push(format!("{}- [x] {}", &line[..indent_len], rest));
+                    ticked = true;
+                    continue;
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+    let mut joined = out.join("\n");
+    if trailing_newline {
+        joined.push('\n');
+    }
+    joined
 }
 
 fn append_progress_entry(repo_dir: &Path, task: Option<&PlanTask>, verify_cmd: &str) {

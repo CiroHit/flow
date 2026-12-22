@@ -342,8 +342,7 @@ async fn verify_gate_huge_stdout_is_capped_in_error() {
     let mut project = ProjectConfig::default();
     // Emit ~1 MiB of stdout then fail; the bounded helper caps captured
     // output per stream, so the error message must stay far below 1 MiB.
-    project.verify.gate =
-        Some("head -c 1048576 /dev/zero | tr '\\0' 'x'; exit 1".to_string());
+    project.verify.gate = Some("head -c 1048576 /dev/zero | tr '\\0' 'x'; exit 1".to_string());
 
     let err = execute_complete_pipeline(dir.path(), &project, &disabled_cato(), None, false)
         .await

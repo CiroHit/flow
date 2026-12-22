@@ -1,8 +1,9 @@
 use std::fs;
 use std::sync::{Arc, Mutex};
 
+use pi_flow::engine::plan::parse_plan;
 use pi_flow::engine::{
-    run_step_verify, run_workflow, WorkflowMode, WorkflowOptions, WorkflowOutcome,
+    run_step_verify, run_workflow, tick_task_line, WorkflowMode, WorkflowOptions, WorkflowOutcome,
 };
 use pi_flow::error::FlowError;
 use pi_flow::runners::{BoxFuture, PhaseKind, PhaseRequest, PhaseResult, PhaseRunner, RunEvent};
@@ -509,4 +510,42 @@ async fn complete_auto_repair_step_usage_is_accumulated_into_totals() {
         ),
         (7, 0, 5, 0)
     );
+}
+
+#[test]
+fn tick_task_line_ticks_only_the_matching_task() {
+    let md = "\
+## Tasks
+- [x] **T1**: Already done
+- [ ] **T2**: Current task
+- [ ] **T3**: Other task
+- [ ] T4: No bold id
+";
+    let doc = parse_plan(md);
+    let current = doc
+        .tasks
+        .iter()
+        .find(|t| t.id.as_deref() == Some("T2"))
+        .expect("T2");
+    let ticked = tick_task_line(md, current);
+
+    assert!(ticked.contains("- [x] **T2**: Current task"));
+    // Other unchecked tasks remain untouched, and T1 stays done.
+    assert!(ticked.contains("- [x] **T1**: Already done"));
+    assert!(ticked.contains("- [ ] **T3**: Other task"));
+    assert!(ticked.contains("- [ ] T4: No bold id"));
+    assert_eq!(ticked.matches("- [x] ").count(), 2);
+    assert_eq!(ticked.matches("- [ ] ").count(), 2);
+    // Trailing newline preserved.
+    assert!(ticked.ends_with("- [ ] T4: No bold id\n"));
+}
+
+#[test]
+fn tick_task_line_without_id_matches_title() {
+    let md = "- [ ] T4: No bold id\n- [ ] **T5**: Another\n";
+    let doc = parse_plan(md);
+    let current = doc.tasks.first().expect("first task");
+    let ticked = tick_task_line(md, current);
+    assert!(ticked.starts_with("- [x] T4: No bold id"));
+    assert!(ticked.contains("- [ ] **T5**: Another"));
 }

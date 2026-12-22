@@ -6,7 +6,6 @@ use crate::config::{CompleteConfig, ProjectConfig};
 use crate::engine::plan::archive_plan_to_spec;
 use crate::error::FlowError;
 use crate::integrations::cato::{CatoGate, CatoStatus};
-use crate::runners::tools::run_cmd_bounded_raw;
 use crate::integrations::git::{
     commit_code_changes, current_branch, is_git_repo, merge_workflow_branch,
 };
@@ -15,6 +14,7 @@ use crate::integrations::version::{
     recent_commits_since_last_tag, resolve_bump_level_interactively, BumpRequest,
 };
 use crate::policy::harriet::HarrietPolicyGate;
+use crate::runners::tools::run_cmd_bounded_raw;
 use crate::ui::color;
 
 pub async fn run_verify_gate(repo_dir: &Path, gate_cmd: &str) -> Result<(), FlowError> {
