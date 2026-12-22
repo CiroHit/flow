@@ -4,6 +4,7 @@ pub mod context;
 pub mod doctor;
 pub mod engine;
 pub mod error;
+pub mod hooks;
 pub mod integrations;
 pub mod policy;
 pub mod prompts;

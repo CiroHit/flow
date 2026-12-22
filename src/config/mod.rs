@@ -227,17 +227,12 @@ impl Default for HarrietConfig {
 }
 
 /// Execution mode of a hook: `observe` logs only, `enforce` blocks on non-zero exit.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum HookMode {
+    #[default]
     Observe,
     Enforce,
-}
-
-impl Default for HookMode {
-    fn default() -> Self {
-        Self::Observe
-    }
 }
 
 /// Configuration for a single declarative shell hook.
