@@ -39,7 +39,7 @@ pub fn required_binaries(cfg: &ResolvedConfig) -> BTreeSet<&'static str> {
     ALL_PHASES
         .iter()
         .map(|phase| phase_runner_spec(cfg, *phase))
-        .filter_map(|s| runner_binary(&s))
+        .filter_map(|s| runner_binary(s))
         .collect()
 }
 
@@ -48,7 +48,7 @@ pub fn required_native_providers(cfg: &ResolvedConfig) -> BTreeSet<String> {
     ALL_PHASES
         .iter()
         .map(|phase| phase_runner_spec(cfg, *phase))
-        .filter_map(|s| native_provider_name(&s).map(str::to_string))
+        .filter_map(|s| native_provider_name(s).map(str::to_string))
         .collect()
 }
 
@@ -228,13 +228,11 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
         let addr = listener.local_addr().expect("local addr");
         thread::spawn(move || {
-            for stream in listener.incoming().take(2) {
-                if let Ok(mut stream) = stream {
-                    let mut buf = [0u8; 512];
-                    let _ = stream.read(&mut buf);
-                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":[]}";
-                    let _ = stream.write_all(resp.as_bytes());
-                }
+            for mut stream in listener.incoming().take(2).flatten() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":[]}";
+                let _ = stream.write_all(resp.as_bytes());
             }
         });
         format!("http://127.0.0.1:{}/v1", addr.port())
@@ -265,7 +263,10 @@ mod tests {
         };
         let cfg = resolved(p);
         assert!(pi_binary_required(&cfg));
-        assert_eq!(required_binaries(&cfg).into_iter().collect::<Vec<_>>(), vec!["pi"]);
+        assert_eq!(
+            required_binaries(&cfg).into_iter().collect::<Vec<_>>(),
+            vec!["pi"]
+        );
     }
 
     #[test]
@@ -357,14 +358,25 @@ mod tests {
         };
 
         let items = collect_checks(&cfg).await;
-        let git_item = items.iter().find(|i| i.name == "git").expect("git check present");
-        assert!(git_item.ok, "expected git to be available: {}", git_item.detail);
+        let git_item = items
+            .iter()
+            .find(|i| i.name == "git")
+            .expect("git check present");
+        assert!(
+            git_item.ok,
+            "expected git to be available: {}",
+            git_item.detail
+        );
 
         let active_item = items
             .iter()
             .find(|i| i.name == "native:active")
             .expect("active native provider checked");
-        assert!(active_item.ok, "expected active provider reachable: {}", active_item.detail);
+        assert!(
+            active_item.ok,
+            "expected active provider reachable: {}",
+            active_item.detail
+        );
 
         assert!(
             items.iter().all(|i| !i.name.contains("inactive")),
@@ -397,10 +409,18 @@ mod tests {
             project_name: "test".into(),
         };
 
-        let err = run_doctor(&cfg).await.expect_err("unreachable provider must fail");
+        let err = run_doctor(&cfg)
+            .await
+            .expect_err("unreachable provider must fail");
         let msg = err.to_string();
-        assert!(msg.contains("native:down"), "error should mention provider: {msg}");
-        assert!(msg.contains("curl -fsS"), "error should include actionable fix command: {msg}");
+        assert!(
+            msg.contains("native:down"),
+            "error should mention provider: {msg}"
+        );
+        assert!(
+            msg.contains("curl -fsS"),
+            "error should include actionable fix command: {msg}"
+        );
     }
 
     #[tokio::test]
@@ -410,9 +430,17 @@ mod tests {
             ..Default::default()
         });
 
-        let err = run_doctor(&cfg).await.expect_err("unconfigured provider must fail");
+        let err = run_doctor(&cfg)
+            .await
+            .expect_err("unconfigured provider must fail");
         let msg = err.to_string();
-        assert!(msg.contains("native:missing"), "error should mention provider: {msg}");
-        assert!(msg.contains("[providers.missing]"), "error should include config hint: {msg}");
+        assert!(
+            msg.contains("native:missing"),
+            "error should mention provider: {msg}"
+        );
+        assert!(
+            msg.contains("[providers.missing]"),
+            "error should include config hint: {msg}"
+        );
     }
 }

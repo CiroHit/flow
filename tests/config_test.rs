@@ -3,8 +3,8 @@ use std::fs;
 use pi_flow::config::{
     apply_phase_profile_overrides, apply_profile_override, apply_workflow_override,
     effective_max_turns_per_step, init_project_config, load_resolved_config,
-    max_prompt_tokens_for_phase, provider_for_phase, setup_global_config,
-    timeout_sec_for_phase, upgrade_global_config, ContextConfig, HookMode,
+    max_prompt_tokens_for_phase, provider_for_phase, setup_global_config, timeout_sec_for_phase,
+    upgrade_global_config, ContextConfig, HookMode,
 };
 use pi_flow::runners::PhaseKind;
 
@@ -547,7 +547,7 @@ complete = "cli-win"
         "project = \"prec\"\nprofile = \"custom\"\n",
     )
     .expect("write project");
-    let mut resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load proj");
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load proj");
     assert_eq!(resolved.active_profile_name, "custom");
     assert_eq!(resolved.active_profile.max_steps, 9);
 
@@ -645,7 +645,9 @@ complete = "step-b"
     // CLI `--plan-profile plan-a` rewires only the plan phase.
     apply_phase_profile_overrides(&mut resolved, Some("plan-a".into()), None).expect("plan");
     assert_eq!(
-        resolved.active_workflow.as_ref().expect("wf").plan, "plan-a");
+        resolved.active_workflow.as_ref().expect("wf").plan,
+        "plan-a"
+    );
     assert_eq!(
         provider_for_phase(&resolved, PhaseKind::Plan)
             .expect("plan provider")
@@ -668,7 +670,9 @@ complete = "step-b"
     // CLI `--step-profile step-c` rewires the step phase independently.
     apply_phase_profile_overrides(&mut resolved, None, Some("step-c".into())).expect("step");
     assert_eq!(
-        resolved.active_workflow.as_ref().expect("wf").step, "step-c");
+        resolved.active_workflow.as_ref().expect("wf").step,
+        "step-c"
+    );
     assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Step), 333);
     assert_eq!(
         max_prompt_tokens_for_phase(&resolved, PhaseKind::Step),
@@ -870,4 +874,3 @@ runner = "native:stepper"
         5_000
     );
 }
-

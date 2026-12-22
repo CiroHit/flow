@@ -228,12 +228,8 @@ fn cli_phase_profile_overrides_route_plan_and_step_independently() {
     assert_eq!(router.for_phase(PhaseKind::Plan).name(), "agy");
 
     // `--plan-profile local-fast` rewires only the plan phase.
-    pi_flow::config::apply_phase_profile_overrides(
-        &mut resolved,
-        Some("local-fast".into()),
-        None,
-    )
-    .expect("plan profile override");
+    pi_flow::config::apply_phase_profile_overrides(&mut resolved, Some("local-fast".into()), None)
+        .expect("plan profile override");
     let router = PhaseRouter::from_config(&resolved).expect("router after plan override");
     assert_eq!(router.for_phase(PhaseKind::Plan).name(), "native:local");
     assert_eq!(router.for_phase(PhaseKind::Step).name(), "native:local");
