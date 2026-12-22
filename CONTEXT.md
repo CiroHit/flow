@@ -28,8 +28,12 @@
 - 001 Dogfood flow with context layer and Rust invariants.
 - 002 Rust single-binary CLI, no TUI.
 - 003 Deterministic PLAN → STEP LOOP → COMPLETE orchestrator, fail-closed verify gate.
-- 004 Multi-phase profile and workflow routing (local, hybrid, agy, native).
+- 004 Multi-phase profile and workflow routing (superseded by ADR 010).
 - 005 Generic Context Layer (`CONTEXT.md`, ADR index, glob rules, hard budgets).
 - 006 Dynamic budget from `context_window`, symbol-focused truncation, ranked file map.
 - 007 `UsageAdapter` trait + SQLite per-phase token persistence.
 - 008 Benchmark manifest/CLI and test isolation invariants.
+- 009 Generic declarative shell hooks instead of in-tree personal integrations.
+- 010 Simplified single-runner profiles, per-phase workflows, and isolated provider resolution.
+- 011 Semantic `ToolAccess` contract and engine-owned `RunControlState`.
+- 012 CLI/Engine structural split, exact plan I/O, and bounded async gates.

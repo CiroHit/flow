@@ -1,6 +1,6 @@
 # ADR 002: Rust single-binary CLI, no TUI
 
-- **Status**: accepted
+- **Status**: accepted (amended by [ADR 011](011-tool-access-contract-and-run-control-state.md) and [ADR 012](012-cli-engine-split-and-bounded-async-gates.md))
 - **Date**: 2026-12-20
 
 ## Context
