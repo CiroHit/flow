@@ -623,3 +623,196 @@ complete = "step-b"
     assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Plan), 111);
     assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Complete), 222);
 }
+
+#[test]
+fn upgrade_global_config_migrates_legacy_phase_runner_keys_into_workflow() {
+    let dir = tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("flow").join("config.toml");
+    fs::create_dir_all(cfg_path.parent().unwrap()).expect("mkdir");
+    fs::write(
+        &cfg_path,
+        r#"
+[providers.plan-llm]
+base_url = "http://plan:8000/v1"
+model = "plan-model"
+
+[providers.step-llm]
+base_url = "http://step:8000/v1"
+model = "step-model"
+
+[profiles.planner]
+runner = "native:plan-llm"
+
+[profiles.stepper]
+runner = "native:step-llm"
+
+[profiles.custom]
+runner = "native:step-llm"
+plan_runner = "native:plan-llm"
+step_runner = "stepper"
+triage_runner = "native:step-llm"
+handoff_runner = "stepper"
+complete_runner = "native:plan-llm"
+"#,
+    )
+    .expect("write legacy config");
+
+    let (_path, notes) = upgrade_global_config(&cfg_path).expect("upgrade");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("[workflows.custom]") && n.contains("migrated")),
+        "expected migration note, got: {notes:?}"
+    );
+
+    let upgraded_raw = fs::read_to_string(&cfg_path).expect("read upgraded");
+    assert!(
+        !upgraded_raw.contains("plan_runner")
+            && !upgraded_raw.contains("step_runner")
+            && !upgraded_raw.contains("triage_runner")
+            && !upgraded_raw.contains("handoff_runner")
+            && !upgraded_raw.contains("complete_runner"),
+        "legacy *_runner keys must be removed:\n{upgraded_raw}"
+    );
+
+    let resolved = load_resolved_config(Some(&cfg_path), dir.path()).expect("reload");
+    let wf = resolved
+        .global
+        .workflows
+        .get("custom")
+        .expect("migrated [workflows.custom]");
+    assert_eq!(wf.plan, "planner");
+    assert_eq!(wf.step, "stepper");
+    assert_eq!(wf.handoff, "stepper");
+    assert_eq!(wf.complete, "planner");
+}
+
+#[test]
+fn upgrade_global_config_rejects_unmappable_legacy_runner_key_without_modifying_file() {
+    let dir = tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("flow").join("config.toml");
+    fs::create_dir_all(cfg_path.parent().unwrap()).expect("mkdir");
+    let legacy = r#"
+[profiles.custom]
+runner = "pi-dev"
+plan_runner = "native:does-not-exist"
+"#;
+    fs::write(&cfg_path, legacy).expect("write legacy config");
+
+    let err = upgrade_global_config(&cfg_path).expect_err("unmappable *_runner must fail");
+    let msg = err.to_string();
+    assert!(matches!(err, FlowError::Config(_)));
+    assert!(msg.contains("plan_runner"), "missing key in error: {msg}");
+    assert!(
+        msg.contains("native:does-not-exist"),
+        "missing spec in error: {msg}"
+    );
+    assert!(
+        msg.contains("[workflows.custom]"),
+        "missing workflow guidance in error: {msg}"
+    );
+    // File must remain untouched when migration fails.
+    assert_eq!(fs::read_to_string(&cfg_path).expect("read"), legacy);
+}
+
+#[test]
+fn cli_phase_profile_overrides_without_workflow_isolate_plan_and_step_limits() {
+    let dir = tempdir().expect("tempdir");
+    let global_path = dir.path().join("config.toml");
+    fs::write(
+        &global_path,
+        r#"
+[providers.base]
+base_url = "http://base:8000/v1"
+model = "base-model"
+timeout_sec = 50
+max_prompt_tokens = 5_000
+
+[providers.planner]
+base_url = "http://planner:8000/v1"
+model = "plan-model"
+timeout_sec = 180
+max_prompt_tokens = 12_000
+
+[providers.stepper]
+base_url = "http://stepper:8000/v1"
+model = "step-model"
+timeout_sec = 90
+max_prompt_tokens = 6_000
+
+[profiles.base]
+runner = "native:base"
+
+[profiles.plan-prof]
+runner = "native:planner"
+
+[profiles.step-prof]
+runner = "native:stepper"
+"#,
+    )
+    .expect("write global");
+    fs::write(
+        dir.path().join(".flow.toml"),
+        "project = \"no-wf\"\nprofile = \"base\"\n",
+    )
+    .expect("write project");
+
+    let mut resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load");
+    assert!(resolved.active_workflow.is_none());
+
+    // Apply both --plan-profile and --step-profile with no active workflow.
+    apply_phase_profile_overrides(
+        &mut resolved,
+        Some("plan-prof".into()),
+        Some("step-prof".into()),
+    )
+    .expect("apply phase overrides");
+
+    let wf = resolved
+        .active_workflow
+        .as_ref()
+        .expect("implicit workflow materialized");
+    assert_eq!(wf.plan, "plan-prof");
+    assert_eq!(wf.step, "step-prof");
+    assert_eq!(wf.complete, "base");
+
+    // Plan phase uses planner provider limits.
+    assert_eq!(
+        provider_for_phase(&resolved, PhaseKind::Plan)
+            .expect("plan provider")
+            .model,
+        "plan-model"
+    );
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Plan), 180);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Plan),
+        12_000
+    );
+
+    // Step phase uses stepper provider limits.
+    assert_eq!(
+        provider_for_phase(&resolved, PhaseKind::Step)
+            .expect("step provider")
+            .model,
+        "step-model"
+    );
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Step), 90);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Step),
+        6_000
+    );
+
+    // Unoverridden phases stay seeded with the base profile limits.
+    assert_eq!(
+        provider_for_phase(&resolved, PhaseKind::Complete)
+            .expect("complete provider")
+            .model,
+        "base-model"
+    );
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Complete), 50);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Complete),
+        5_000
+    );
+}
+
