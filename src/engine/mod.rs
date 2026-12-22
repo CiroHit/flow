@@ -1,7 +1,10 @@
 pub mod plan;
+pub mod plan_io;
 pub mod router;
 pub mod state;
 pub mod verify_extract;
+
+pub use plan_io::tick_task_line;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -13,7 +16,7 @@ use tokio::sync::mpsc;
 use crate::config::{effective_max_turns_per_step, HookConfig, HooksConfig, ProjectConfig};
 use crate::context::packer::{pack_context, PackRequest};
 use crate::context::skills::{scan_skills_dir, select_skills, stage_selected_skills};
-use crate::engine::plan::{validate_plan, PlanDocument, PlanTask};
+use crate::engine::plan::{validate_plan, PlanDocument};
 use crate::engine::router::PhaseRouter;
 use crate::engine::state::RunControlState;
 use crate::error::FlowError;
@@ -315,14 +318,14 @@ async fn run_plan_phase(
             "/plan did not produce PLAN.md in repository".into(),
         ));
     }
-    let doc = PlanDocument::from_file(plan_path)?;
+    let doc = plan_io::read_plan(plan_path)?;
     let remaining = doc.count_remaining();
     if remaining == 0 {
         return Err(FlowError::Runner(
             "/plan did not produce unchecked tasks in PLAN.md".into(),
         ));
     }
-    ensure_progress_initialized(&opts.repo_dir, goal, &doc);
+    plan_io::ensure_progress_initialized(&opts.repo_dir, goal, &doc);
 
     println!(
         "{}",
@@ -609,16 +612,9 @@ async fn run_loop_and_handoff(
                 };
                 if verified {
                     retry_state = None;
-                    if let Ok(raw) = std::fs::read_to_string(plan_path) {
-                        let ticked = match next {
-                            Some(t) => tick_task_line(&raw, t),
-                            None => raw.replacen("- [ ] ", "- [x] ", 1),
-                        };
-                        let _ = std::fs::write(plan_path, ticked);
-                        after = PlanDocument::from_file(plan_path)
-                            .map(|d| d.count_remaining())
-                            .unwrap_or(after);
-                        append_progress_entry(&opts.repo_dir, next, verify_cmd);
+                    if let Ok(updated_remaining) = plan_io::tick_task_in_file(plan_path, next) {
+                        after = updated_remaining;
+                        plan_io::append_progress_entry(&opts.repo_dir, next, verify_cmd);
                         let status_msg = if already_verified {
                             format!("✓ Verify already passed in step; marked task done in PLAN.md & PROGRESS.md ({verify_cmd})")
                         } else {
@@ -700,7 +696,7 @@ async fn run_loop_and_handoff(
                         stats.turns
                     ))
                 );
-                append_progress_diagnostic(
+                plan_io::append_progress_diagnostic(
                     &opts.repo_dir,
                     next,
                     &format!(
@@ -1022,110 +1018,6 @@ async fn invoke_phase(
     res.map(|_| stats)
 }
 
-fn append_progress_diagnostic(repo_dir: &Path, task: Option<&PlanTask>, note: &str) {
-    use std::io::Write;
-    let progress_path = repo_dir.join("PROGRESS.md");
-    let label = task
-        .map(|t| match &t.id {
-            Some(id) => format!("{id} — {}", t.title),
-            None => t.title.clone(),
-        })
-        .unwrap_or_else(|| "Task".to_string());
-    let entry = format!(
-        "\n## {label} [{}]\n- **Guardrail**: {note}\n",
-        now_timestamp()
-    );
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&progress_path)
-    {
-        let _ = f.write_all(entry.as_bytes());
-    }
-}
-
-/// Ticks the exact PLAN.md line of `task` (matching `- [ ] **<id>**` or the task title
-/// when no id is available), leaving every other line — including other unchecked
-/// tasks — untouched.
-pub fn tick_task_line(plan_raw: &str, task: &PlanTask) -> String {
-    let bold_marker = task.id.as_deref().map(|id| format!("**{id}**"));
-    let trailing_newline = plan_raw.ends_with('\n');
-    let mut out: Vec<String> = Vec::with_capacity(plan_raw.lines().count());
-    let mut ticked = false;
-    for line in plan_raw.lines() {
-        if !ticked {
-            let trimmed = line.trim_start();
-            if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
-                let matches = match bold_marker.as_deref() {
-                    Some(marker) => {
-                        rest.contains(marker)
-                            || rest.starts_with(&format!(
-                                "{}:",
-                                bold_marker.as_deref().unwrap_or_default().trim_matches('*')
-                            ))
-                    }
-                    None => !task.title.is_empty() && rest.contains(&task.title),
-                };
-                if matches {
-                    let indent_len = line.len() - trimmed.len();
-                    out.push(format!("{}- [x] {}", &line[..indent_len], rest));
-                    ticked = true;
-                    continue;
-                }
-            }
-        }
-        out.push(line.to_string());
-    }
-    let mut joined = out.join("\n");
-    if trailing_newline {
-        joined.push('\n');
-    }
-    joined
-}
-
-fn append_progress_entry(repo_dir: &Path, task: Option<&PlanTask>, verify_cmd: &str) {
-    use std::io::Write;
-    let progress_path = repo_dir.join("PROGRESS.md");
-    let label = task
-        .map(|t| match &t.id {
-            Some(id) => format!("{id} — {}", t.title),
-            None => t.title.clone(),
-        })
-        .unwrap_or_else(|| "Task".to_string());
-    let entry = format!(
-        "\n## {label} [{}]\n- **Verify**: `{verify_cmd}` passed (auto-verified by `flow`).\n",
-        now_timestamp()
-    );
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&progress_path)
-    {
-        let _ = f.write_all(entry.as_bytes());
-    }
-    if let Ok(plan_raw) = std::fs::read_to_string(repo_dir.join("PLAN.md")) {
-        let next_label = plan::parse_plan(&plan_raw)
-            .next_task()
-            .and_then(|t| t.id.as_deref().map(str::to_string))
-            .unwrap_or_else(|| "done".to_string());
-        if let Ok(progress_raw) = std::fs::read_to_string(&progress_path) {
-            let updated: String = progress_raw
-                .lines()
-                .map(|line| {
-                    if line.starts_with("Next task:") {
-                        format!("Next task: {next_label}")
-                    } else {
-                        line.to_string()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-                + "\n";
-            let _ = std::fs::write(&progress_path, updated);
-        }
-    }
-}
-
 fn repo_file_map(repo_dir: &Path, limit: usize, goal: &str) -> Option<String> {
     let out = std::process::Command::new("git")
         .arg("-C")
@@ -1152,24 +1044,6 @@ fn repo_file_map(repo_dir: &Path, limit: usize, goal: &str) -> Option<String> {
         text.push_str(&format!("\n... ({} more files)", files.len() - limit));
     }
     Some(text)
-}
-
-fn ensure_progress_initialized(repo_dir: &Path, goal: &str, doc: &PlanDocument) {
-    let progress_path = repo_dir.join("PROGRESS.md");
-    if progress_path.is_file() {
-        if let Ok(raw) = std::fs::read_to_string(&progress_path) {
-            if !raw.trim().is_empty() {
-                return;
-            }
-        }
-    }
-    let next_id = doc
-        .next_task()
-        .and_then(|t| t.id.as_deref())
-        .unwrap_or("T1");
-    let clean_goal = goal.split_whitespace().collect::<Vec<_>>().join(" ");
-    let body = format!("# Progress Log\n\n## Goal\n{clean_goal}\n\nNext task: {next_id}\n");
-    let _ = std::fs::write(&progress_path, body);
 }
 
 /// Maximum bytes retained from each of stdout and stderr of the verify
@@ -1208,19 +1082,6 @@ pub async fn run_step_verify(
         }
     }
 
-    use tokio::io::{AsyncRead, AsyncReadExt};
-
-    async fn drain_limited<R>(mut pipe: Option<R>, cap: usize) -> Vec<u8>
-    where
-        R: AsyncRead + Unpin,
-    {
-        let mut buf = Vec::new();
-        if let Some(ref mut p) = pipe {
-            let _ = p.take(cap as u64).read_to_end(&mut buf).await;
-        }
-        buf
-    }
-
     let mut child = match tokio::process::Command::new("sh")
         .arg("-c")
         .arg(cmd)
@@ -1234,8 +1095,8 @@ pub async fn run_step_verify(
         Err(e) => return (false, format!("failed to spawn verify command: {e}")),
     };
 
-    let stdout_fut = drain_limited(child.stdout.take(), VERIFY_OUTPUT_CAP);
-    let stderr_fut = drain_limited(child.stderr.take(), VERIFY_OUTPUT_CAP);
+    let stdout_fut = crate::runners::tools::drain_limited(child.stdout.take(), VERIFY_OUTPUT_CAP);
+    let stderr_fut = crate::runners::tools::drain_limited(child.stderr.take(), VERIFY_OUTPUT_CAP);
     let wait_fut = child.wait();
 
     let joined = async { (stdout_fut.await, stderr_fut.await, wait_fut.await) };
