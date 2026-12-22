@@ -16,6 +16,7 @@ pub struct Config {
     pub workflows: HashMap<String, WorkflowConfig>,
     pub harriet: HarrietConfig,
     pub integrations: IntegrationsConfig,
+    pub hooks: HooksConfig,
 }
 
 impl Default for Config {
@@ -73,6 +74,7 @@ impl Default for Config {
             workflows,
             harriet: HarrietConfig::default(),
             integrations: IntegrationsConfig::default(),
+            hooks: HooksConfig::default(),
         }
     }
 }
@@ -222,6 +224,65 @@ impl Default for HarrietConfig {
             mode: "enforce".to_string(),
         }
     }
+}
+
+/// Execution mode of a hook: `observe` logs only, `enforce` blocks on non-zero exit.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum HookMode {
+    Observe,
+    Enforce,
+}
+
+impl Default for HookMode {
+    fn default() -> Self {
+        Self::Observe
+    }
+}
+
+/// Configuration for a single declarative shell hook.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct HookConfig {
+    /// Shell command executed for the hook.
+    pub command: String,
+    /// Whether failures block (`enforce`) or only log (`observe`).
+    pub mode: HookMode,
+    /// Execution timeout in seconds (0 = no timeout).
+    pub timeout_sec: u64,
+    /// Maximum number of output bytes captured from the hook.
+    pub max_output_bytes: usize,
+    /// If true, hook failures do not block the workflow (fail-open).
+    pub fail_open: bool,
+}
+
+impl Default for HookConfig {
+    fn default() -> Self {
+        Self {
+            command: String::new(),
+            mode: HookMode::default(),
+            timeout_sec: 30,
+            max_output_bytes: 64 * 1024,
+            fail_open: true,
+        }
+    }
+}
+
+impl HookConfig {
+    /// A hook is considered configured when it declares a non-empty command.
+    pub fn is_configured(&self) -> bool {
+        !self.command.trim().is_empty()
+    }
+}
+
+/// The four declarative hooks. Unconfigured hooks (empty command) stay silent.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct HooksConfig {
+    pub pre_exec: HookConfig,
+    pub post_plan: HookConfig,
+    pub pre_complete: HookConfig,
+    pub memory_cmd: HookConfig,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

@@ -615,25 +615,7 @@ async fn run_loop_and_handoff(
         );
 
         let max_turns = effective_max_turns_per_step(&ctx_opts.project_config);
-        if stats.turns > max_turns {
-            eprintln!(
-                "{}",
-                color::warn(&format!(
-                    "Step {i} exceeded max_turns_per_step ({} > {max_turns}); stopping and recording handoff.",
-                    stats.turns
-                ))
-            );
-            append_progress_diagnostic(
-                &opts.repo_dir,
-                next,
-                &format!(
-                    "Stopped step: turn cap exceeded ({} > max_turns_per_step={max_turns}). Split this task before resuming.",
-                    stats.turns
-                ),
-            );
-            stalled = true;
-            break;
-        }
+        let exceeded_turn_cap = stats.turns > max_turns;
         let mut after = PlanDocument::from_file(plan_path)?.count_remaining();
         let mut retry_on_verify_failure = false;
         if after >= before {
@@ -692,7 +674,7 @@ async fn run_loop_and_handoff(
                             ))
                         );
                     }
-                    if attempts_used < MAX_TASK_RETRIES {
+                    if !exceeded_turn_cap && attempts_used < MAX_TASK_RETRIES {
                         let next_attempt = attempts_used + 1;
                         retry_state = Some((task_label.clone(), next_attempt));
                         if let (Some(run_id), Some(db_path)) = (&ctx_opts.run_id, &ctx_opts.db_path)
@@ -723,6 +705,35 @@ async fn run_loop_and_handoff(
                         );
                     }
                 }
+            }
+        }
+        if exceeded_turn_cap {
+            if after < before {
+                eprintln!(
+                    "{}",
+                    color::warn(&format!(
+                        "Step {i} exceeded max_turns_per_step ({} > {max_turns}), but Verify passed; keeping task completed.",
+                        stats.turns
+                    ))
+                );
+            } else {
+                eprintln!(
+                    "{}",
+                    color::warn(&format!(
+                        "Step {i} exceeded max_turns_per_step ({} > {max_turns}) without passing Verify; stopping and recording handoff.",
+                        stats.turns
+                    ))
+                );
+                append_progress_diagnostic(
+                    &opts.repo_dir,
+                    next,
+                    &format!(
+                        "Stopped step: turn cap exceeded ({} > max_turns_per_step={max_turns}) without passing Verify. Split this task before resuming.",
+                        stats.turns
+                    ),
+                );
+                stalled = true;
+                break;
             }
         }
         if retry_on_verify_failure {

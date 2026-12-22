@@ -4,6 +4,7 @@ Use the `Repository Files` list provided below instead of running exploratory `l
 DO NOT modify any application code or configuration files during this step.
 When a task modifies return values or error messages of existing functions/actions, include the existing test files that assert on them in `Verify:`.
 NEVER combine a public signature / concurrency / contract change (e.g. `sync` -> `async`/Promise/CompletableFuture, changing an `interface`/`trait`/`protocol`/function signature), call-site migration, and test updates in the same task. Split them using the 3-step pattern: (A) add the new API/wrapper keeping a temporary adapter/shim if needed, (B) migrate call-sites one module at a time, (C) remove the shim and update tests.
+Do NOT mark temporary shims with `#[deprecated]` / `@deprecated`, and do NOT put whole-repo strict lints (`clippy --all-targets -- -D warnings`, `make check`) in per-task `Verify:` commands — leave global lint/format/full-suite checks to `flow complete`.
 Create or update ONLY `PLAN.md` (do NOT create or edit `PROGRESS.md`; `flow` initializes it automatically) using this exact structure:
 1. `## Goal` (concise description of the expected outcome).
 2. `## Non-Negotiable Constraints` (include project constraints and surgical `edit` preference).
