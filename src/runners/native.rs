@@ -55,57 +55,81 @@ pub fn pooled_http_client(timeout_sec: u64) -> Result<reqwest::Client, FlowError
     Ok(entry.clone())
 }
 
+/// Incremental repetition-loop detector for streamed text.
+///
+/// Keeps a bounded tail window of characters (`REPETITION_GUARD_WINDOW_CHARS`)
+/// and checks candidate periods against that tail only, so per-chunk invocation
+/// never allocates a char-offset table nor rescans the full buffer from scratch.
+pub struct RepetitionGuard {
+    min_pattern_chars: usize,
+    min_repeats: usize,
+    tail: Vec<char>,
+}
+
+impl RepetitionGuard {
+    pub fn new(min_pattern_chars: usize, min_repeats: usize) -> Self {
+        Self {
+            min_pattern_chars,
+            min_repeats,
+            tail: Vec::new(),
+        }
+    }
+
+    /// Appends streamed text, trimming the buffer to the bounded tail window.
+    pub fn push_str(&mut self, text: &str) {
+        if self.min_pattern_chars == 0 || self.min_repeats < 2 {
+            return;
+        }
+        self.tail.extend(text.chars());
+        if self.tail.len() > REPETITION_GUARD_WINDOW_CHARS {
+            let excess = self.tail.len() - REPETITION_GUARD_WINDOW_CHARS;
+            self.tail.drain(..excess);
+        }
+    }
+
+    /// Returns `true` when the tail ends with a pattern of at least
+    /// `min_pattern_chars` characters repeated `min_repeats` consecutive times.
+    pub fn detected(&self) -> bool {
+        if self.min_pattern_chars == 0 || self.min_repeats < 2 {
+            return false;
+        }
+        let n = self.tail.len();
+        let max_period = n / self.min_repeats;
+        if max_period < self.min_pattern_chars {
+            return false;
+        }
+        // Cheap early exit: candidate periods must fit the observed tail.
+        // Each candidate fails fast on the first non-matching repeat slice.
+        for period in self.min_pattern_chars..=max_period {
+            let last = &self.tail[n - period..];
+            let mut all_match = true;
+            for r in 1..self.min_repeats {
+                let start = n - period * (r + 1);
+                if self.tail[start..start + period] != *last {
+                    all_match = false;
+                    break;
+                }
+            }
+            if all_match {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Clears the buffered tail window.
+    pub fn reset(&mut self) {
+        self.tail.clear();
+    }
+}
+
 /// Detects obvious consecutive repetition loops at the tail of streamed text.
 /// Returns `true` when any substring of length `>= min_pattern_chars` repeats
 /// at least `min_repeats` consecutive times at the end of `text`.
 pub fn detect_repetition_loop(text: &str, min_pattern_chars: usize, min_repeats: usize) -> bool {
-    if min_pattern_chars == 0 || min_repeats < 2 {
-        return false;
-    }
-    let min_total = min_pattern_chars.saturating_mul(min_repeats);
-    let total_chars = text.chars().count();
-    if total_chars < min_total {
-        return false;
-    }
-    // Slice to the bounded tail window on a valid UTF-8 boundary.
-    let skip_chars = total_chars.saturating_sub(REPETITION_GUARD_WINDOW_CHARS);
-    let start_byte = text
-        .char_indices()
-        .nth(skip_chars)
-        .map(|(idx, _)| idx)
-        .unwrap_or(0);
-    let bytes = &text.as_bytes()[start_byte..];
-    let window_chars = total_chars - skip_chars;
-    let max_period = window_chars / min_repeats;
-    if max_period < min_pattern_chars {
-        return false;
-    }
-    // Collect char byte offsets inside the bounded tail so comparisons respect UTF-8 boundaries.
-    let mut char_offsets: Vec<usize> = Vec::with_capacity(window_chars + 1);
-    for (idx, _) in text[start_byte..].char_indices() {
-        char_offsets.push(idx);
-    }
-    char_offsets.push(bytes.len());
-
-    let n = window_chars;
-    for period_chars in min_pattern_chars..=max_period {
-        let p_start = char_offsets[n - period_chars];
-        let p_end = char_offsets[n];
-        let pattern = &bytes[p_start..p_end];
-        let mut all_match = true;
-        for r in 1..min_repeats {
-            let r_start = char_offsets[n - period_chars * (r + 1)];
-            let r_end = char_offsets[n - period_chars * r];
-            if &bytes[r_start..r_end] != pattern {
-                all_match = false;
-                break;
-            }
-        }
-        if all_match {
-            return true;
-        }
-    }
-    false
+    let mut guard = RepetitionGuard::new(min_pattern_chars, min_repeats);
+    guard.push_str(text);
+    guard.detected()
 }
 
 #[derive(Default)]
@@ -181,6 +205,10 @@ async fn consume_sse_stream_bytes(
     let mut byte_buf: Vec<u8> = Vec::new();
     let mut content_buf = String::new();
     let mut reasoning_buf = String::new();
+    let mut reasoning_guard =
+        RepetitionGuard::new(REPETITION_GUARD_MIN_CHARS, REPETITION_GUARD_MAX_REPEATS);
+    let mut content_guard =
+        RepetitionGuard::new(REPETITION_GUARD_MIN_CHARS, REPETITION_GUARD_MAX_REPEATS);
     let mut tool_calls_by_index: BTreeMap<usize, AssembledToolCall> = BTreeMap::new();
     let mut finish_reason = String::new();
     let mut usage: Option<RunEvent> = None;
@@ -232,6 +260,8 @@ async fn consume_sse_stream_bytes(
                 start,
                 &mut content_buf,
                 &mut reasoning_buf,
+                &mut reasoning_guard,
+                &mut content_guard,
                 &mut tool_calls_by_index,
                 &mut finish_reason,
                 &mut usage,
@@ -256,6 +286,8 @@ async fn consume_sse_stream_bytes(
             start,
             &mut content_buf,
             &mut reasoning_buf,
+            &mut reasoning_guard,
+            &mut content_guard,
             &mut tool_calls_by_index,
             &mut finish_reason,
             &mut usage,
@@ -320,6 +352,8 @@ async fn process_sse_line(
     start: Instant,
     content_buf: &mut String,
     reasoning_buf: &mut String,
+    reasoning_guard: &mut RepetitionGuard,
+    content_guard: &mut RepetitionGuard,
     tool_calls_by_index: &mut BTreeMap<usize, AssembledToolCall>,
     finish_reason: &mut String,
     usage: &mut Option<RunEvent>,
@@ -381,11 +415,8 @@ async fn process_sse_line(
             let _ = events.send(RunEvent::Thinking).await;
         }
         reasoning_buf.push_str(rc);
-        if detect_repetition_loop(
-            reasoning_buf,
-            REPETITION_GUARD_MIN_CHARS,
-            REPETITION_GUARD_MAX_REPEATS,
-        ) {
+        reasoning_guard.push_str(rc);
+        if reasoning_guard.detected() {
             *early_stopped = true;
             *finish_reason = "repetition_guard".to_string();
             *done = true;
@@ -407,12 +438,9 @@ async fn process_sse_line(
             *ttft_ms = Some(start.elapsed().as_millis() as u64);
         }
         content_buf.push_str(content);
+        content_guard.push_str(content);
         let _ = events.send(RunEvent::TextDelta(content.to_string())).await;
-        if detect_repetition_loop(
-            content_buf,
-            REPETITION_GUARD_MIN_CHARS,
-            REPETITION_GUARD_MAX_REPEATS,
-        ) {
+        if content_guard.detected() {
             *early_stopped = true;
             *finish_reason = "repetition_guard".to_string();
             *done = true;
@@ -477,6 +505,10 @@ pub async fn parse_sse_payload_str(
 ) -> TurnCompletion {
     let mut content_buf = String::new();
     let mut reasoning_buf = String::new();
+    let mut reasoning_guard =
+        RepetitionGuard::new(REPETITION_GUARD_MIN_CHARS, REPETITION_GUARD_MAX_REPEATS);
+    let mut content_guard =
+        RepetitionGuard::new(REPETITION_GUARD_MIN_CHARS, REPETITION_GUARD_MAX_REPEATS);
     let mut tool_calls_by_index: BTreeMap<usize, AssembledToolCall> = BTreeMap::new();
     let mut finish_reason = String::new();
     let mut usage: Option<RunEvent> = None;
@@ -491,6 +523,8 @@ pub async fn parse_sse_payload_str(
             start,
             &mut content_buf,
             &mut reasoning_buf,
+            &mut reasoning_guard,
+            &mut content_guard,
             &mut tool_calls_by_index,
             &mut finish_reason,
             &mut usage,
