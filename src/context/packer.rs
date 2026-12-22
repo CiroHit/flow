@@ -369,21 +369,21 @@ fn file_rank(path: &str, goal_lc: &str) -> u8 {
     const GENERIC_STEMS: [&str; 10] = [
         "index", "main", "test", "tests", "readme", "config", "utils", "types", "setup", "mod",
     ];
-    const LOW_VALUE_DIRS: [&str; 14] = [
-        "docs/",
-        "doc/",
-        "experiments/",
-        "results/",
-        "lessonlearned/",
-        "examples/",
-        "fixtures/",
-        "vendor/",
-        "node_modules/",
-        "dist/",
-        "build/",
-        "target/",
-        ".github/",
-        ".gitea/",
+    const LOW_VALUE_DIRS: &'static [&'static str] = &[
+        "/docs/",
+        "/doc/",
+        "/experiments/",
+        "/results/",
+        "/lessonlearned/",
+        "/examples/",
+        "/fixtures/",
+        "/vendor/",
+        "/node_modules/",
+        "/dist/",
+        "/build/",
+        "/target/",
+        "/.github/",
+        "/.gitea/",
     ];
     const CODE_EXTS: [&str; 16] = [
         "rs", "ts", "tsx", "js", "jsx", "mjs", "py", "go", "java", "kt", "swift", "c", "cpp", "h",
@@ -400,7 +400,7 @@ fn file_rank(path: &str, goal_lc: &str) -> u8 {
     }
     if LOW_VALUE_DIRS
         .iter()
-        .any(|d| lc.starts_with(d) || lc.contains(&format!("/{d}")))
+        .any(|d| lc.starts_with(&d[1..]) || lc.contains(d))
     {
         return 4;
     }
@@ -423,17 +423,33 @@ fn file_rank(path: &str, goal_lc: &str) -> u8 {
 }
 
 fn slice_to_char_budget(content: &str, max_chars: usize) -> (String, bool) {
-    let total = content.chars().count();
-    if total <= max_chars {
+    if content.len() <= max_chars {
         return (content.to_string(), false);
     }
     let head_len = max_chars / 2;
     let tail_len = max_chars.saturating_sub(head_len + 32);
-    let head: String = content.chars().take(head_len).collect();
-    let tail: String = content
-        .chars()
-        .skip(total.saturating_sub(tail_len))
-        .collect();
+    let mut head_end = content.len();
+    let mut total = 0usize;
+    let mut tail_ring = vec![0usize; tail_len];
+    for (idx, _) in content.char_indices() {
+        if total == head_len {
+            head_end = idx;
+        }
+        if tail_len > 0 {
+            tail_ring[total % tail_len] = idx;
+        }
+        total += 1;
+    }
+    if total <= max_chars {
+        return (content.to_string(), false);
+    }
+    let head = &content[..head_end];
+    let tail = if tail_len == 0 {
+        ""
+    } else {
+        let tail_start = tail_ring[(total - tail_len) % tail_len];
+        &content[tail_start..]
+    };
     (
         format!("{head}\n[... truncated for token budget ...]\n{tail}"),
         true,
