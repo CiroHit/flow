@@ -94,17 +94,12 @@ pub async fn execute_workflow_with_bump(
         let _ = s.set_run_params(id, &run_params);
     }
 
-    let phase_id = match (store.as_ref(), run_id.as_deref()) {
-        (Some(s), Some(id)) => s
-            .record_phase_start(id, mode_label, &resolved.active_profile_name)
-            .ok(),
-        _ => None,
-    };
-
     let usage_totals = std::sync::Arc::new(std::sync::Mutex::new(TokenUsage::default()));
     ctx_opts.usage_totals = Some(std::sync::Arc::clone(&usage_totals));
     ctx_opts.run_id = run_id.clone();
     ctx_opts.db_path = Some(db_path.clone());
+    ctx_opts.store = store.clone();
+    ctx_opts.profile_name = Some(resolved.active_profile_name.clone());
 
     let res = run_workflow_with_router(opts, ctx_opts, &router).await;
 
@@ -123,20 +118,13 @@ pub async fn execute_workflow_with_bump(
             }
         };
         let _ = s.update_run_status(id, final_status);
-        if let Some(pid) = phase_id {
-            if let Ok(u) = usage_totals.lock() {
-                if !u.is_empty() {
-                    let _ = s.record_phase_usage(
-                        pid,
-                        u.prompt_tokens,
-                        u.cached_tokens,
-                        u.completion_tokens,
-                        u.reasoning_tokens,
-                    );
-                }
+        if let Ok(summary) = s.phase_summary(id) {
+            if !summary.is_empty() {
+                println!(
+                    "{}",
+                    crate::ui::color::dim(&format!("Run summary: {summary}"))
+                );
             }
-            let exit_code = if res.is_ok() { 0 } else { 1 };
-            let _ = s.record_phase_end(pid, final_status, exit_code);
         }
     }
 
@@ -181,6 +169,8 @@ pub fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
         token_budget: None,
         run_id: None,
         db_path: None,
+        store: None,
+        profile_name: None,
     }
 }
 

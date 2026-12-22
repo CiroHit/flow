@@ -99,25 +99,61 @@ pub fn ensure_workflow_branch(
     Ok(Some(target))
 }
 
-pub fn has_dirty_code_changes(repo_dir: &Path) -> Result<bool, FlowError> {
-    if !is_git_repo(repo_dir) {
-        return Ok(false);
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitStatusSnapshot {
+    pub has_code_changes: bool,
+    pub paths: Vec<String>,
+}
+
+impl GitStatusSnapshot {
+    pub fn clean() -> Self {
+        Self::default()
+    }
+
+    pub fn has_plan_or_progress(&self) -> bool {
+        self.paths
+            .iter()
+            .any(|p| p == "PLAN.md" || p == "PROGRESS.md")
+    }
+}
+
+pub fn head_sha(repo_dir: &Path) -> Option<String> {
+    run_git(repo_dir, &["rev-parse", "HEAD"])
+        .ok()
+        .filter(|(ok, out, _)| *ok && !out.is_empty())
+        .map(|(_, out, _)| out)
+}
+
+pub fn status_snapshot(repo_dir: &Path, is_repo: bool) -> Result<GitStatusSnapshot, FlowError> {
+    if !is_repo {
+        return Ok(GitStatusSnapshot::clean());
     }
     let (ok, out, err) = run_git(repo_dir, &["status", "--porcelain"])?;
     if !ok {
         return Err(FlowError::Integration("git", err));
     }
+    let mut paths = Vec::new();
+    let mut has_code_changes = false;
     for line in out.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if line.trim().is_empty() {
             continue;
         }
         let path = line.get(3..).unwrap_or("").trim();
-        if path != "PLAN.md" && path != "PROGRESS.md" {
-            return Ok(true);
+        if !path.is_empty() {
+            paths.push(path.to_string());
+            if path != "PLAN.md" && path != "PROGRESS.md" {
+                has_code_changes = true;
+            }
         }
     }
-    Ok(false)
+    Ok(GitStatusSnapshot {
+        has_code_changes,
+        paths,
+    })
+}
+
+pub fn has_dirty_code_changes(repo_dir: &Path) -> Result<bool, FlowError> {
+    Ok(status_snapshot(repo_dir, is_git_repo(repo_dir))?.has_code_changes)
 }
 
 pub fn commit_code_changes(repo_dir: &Path, message: &str) -> Result<Option<String>, FlowError> {
@@ -129,7 +165,17 @@ pub fn commit_code_changes_opts(
     message: &str,
     no_verify: bool,
 ) -> Result<Option<String>, FlowError> {
-    if !has_dirty_code_changes(repo_dir)? {
+    let snapshot = status_snapshot(repo_dir, is_git_repo(repo_dir))?;
+    commit_code_changes_with_snapshot(repo_dir, message, no_verify, &snapshot)
+}
+
+pub fn commit_code_changes_with_snapshot(
+    repo_dir: &Path,
+    message: &str,
+    no_verify: bool,
+    snapshot: &GitStatusSnapshot,
+) -> Result<Option<String>, FlowError> {
+    if !snapshot.has_code_changes {
         return Ok(None);
     }
     let (ok, _, err) = run_git(repo_dir, &["add", "-A"])?;
@@ -139,7 +185,9 @@ pub fn commit_code_changes_opts(
             format!("git add failed: {err}"),
         ));
     }
-    let _ = run_git(repo_dir, &["reset", "-q", "--", "PLAN.md", "PROGRESS.md"]);
+    if snapshot.has_plan_or_progress() {
+        let _ = run_git(repo_dir, &["reset", "-q", "--", "PLAN.md", "PROGRESS.md"]);
+    }
 
     let (nothing_staged, _, _) = run_git(repo_dir, &["diff", "--cached", "--quiet"])?;
     if nothing_staged {

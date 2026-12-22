@@ -6,7 +6,8 @@ use crate::config::{CompleteConfig, ProjectConfig};
 use crate::engine::plan::archive_plan_to_spec;
 use crate::error::FlowError;
 use crate::integrations::git::{
-    commit_code_changes, current_branch, is_git_repo, merge_workflow_branch,
+    commit_code_changes, current_branch, has_dirty_code_changes, head_sha, is_git_repo,
+    merge_workflow_branch,
 };
 use crate::integrations::version::{
     apply_version_bump, detect_current_version, propose_bump_from_commits,
@@ -126,6 +127,30 @@ pub async fn execute_complete_pipeline_with_bump(
     goal_hint: Option<&str>,
     yes: bool,
 ) -> Result<(), FlowError> {
+    execute_complete_pipeline_with_cache(
+        repo_dir,
+        project,
+        push_enabled,
+        bump_request,
+        goal_hint,
+        yes,
+        None,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_complete_pipeline_with_cache(
+    repo_dir: &Path,
+    project: &ProjectConfig,
+    push_enabled: bool,
+    bump_request: Option<BumpRequest>,
+    goal_hint: Option<&str>,
+    yes: bool,
+    last_verified_cmd: Option<&str>,
+    last_verified_head: Option<&str>,
+) -> Result<(), FlowError> {
     let mut steps = if project.complete.steps.is_empty() {
         CompleteConfig::default().steps
     } else {
@@ -150,9 +175,28 @@ pub async fn execute_complete_pipeline_with_bump(
         match step.as_str() {
             "verify" => {
                 if let Some(gate) = &project.verify.gate {
-                    println!("{}", color::tool(&format!("> [verify] {gate}")));
-                    run_verify_gate(repo_dir, gate).await?;
-                    println!("{}", color::ok("✓ verify gate OK"));
+                    let skip = if let (Some(prev_cmd), Some(prev_head)) =
+                        (last_verified_cmd, last_verified_head)
+                    {
+                        prev_cmd.trim() == gate.trim()
+                            && is_git_repo(repo_dir)
+                            && head_sha(repo_dir).as_deref() == Some(prev_head)
+                            && !has_dirty_code_changes(repo_dir).unwrap_or(true)
+                    } else {
+                        false
+                    };
+                    if skip {
+                        println!(
+                            "{}",
+                            color::dim(
+                                "✓ verify gate skipped (unchanged clean HEAD already verified)"
+                            )
+                        );
+                    } else {
+                        println!("{}", color::tool(&format!("> [verify] {gate}")));
+                        run_verify_gate(repo_dir, gate).await?;
+                        println!("{}", color::ok("✓ verify gate OK"));
+                    }
                 }
             }
             "archive" => {

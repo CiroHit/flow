@@ -3,10 +3,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-use flow::integrations::deploy::run_git_push_with_tags;
+use flow::integrations::deploy::{execute_complete_pipeline_with_cache, run_git_push_with_tags};
 use flow::integrations::git::{
     commit_code_changes, commit_code_changes_opts, current_branch, ensure_workflow_branch,
-    has_dirty_code_changes, last_commit_subjects, merge_workflow_branch,
+    has_dirty_code_changes, head_sha, last_commit_subjects, merge_workflow_branch,
+    status_snapshot,
 };
 use tempfile::tempdir;
 
@@ -189,4 +190,49 @@ fn run_git_push_pushes_current_flow_branch_without_bash_interpolation() {
         .expect("for-each-ref");
     let refs = String::from_utf8_lossy(&out.stdout);
     assert!(refs.contains(branch.as_str()));
+}
+
+#[tokio::test]
+async fn complete_skips_verify_gate_on_clean_unchanged_head() {
+    let dir = tempdir().expect("tempdir");
+    init_git(dir.path());
+    let sha = head_sha(dir.path()).expect("head sha");
+    let snap = status_snapshot(dir.path(), true).expect("snapshot");
+    assert!(!snap.has_code_changes);
+
+    let marker = dir.path().join("gate_ran.flag");
+    let gate_cmd = format!("touch {}", marker.display());
+    let mut project = flow::config::ProjectConfig::default();
+    project.verify.gate = Some(gate_cmd.clone());
+    project.complete.steps = vec!["verify".to_string()];
+
+    // Matching command + clean unchanged HEAD skips re-running the gate.
+    execute_complete_pipeline_with_cache(
+        dir.path(),
+        &project,
+        false,
+        None,
+        None,
+        true,
+        Some(gate_cmd.as_str()),
+        Some(sha.as_str()),
+    )
+    .await
+    .expect("skip verify");
+    assert!(!marker.exists(), "verify gate should have been skipped");
+
+    // Different HEAD forces the gate to run.
+    execute_complete_pipeline_with_cache(
+        dir.path(),
+        &project,
+        false,
+        None,
+        None,
+        true,
+        Some(gate_cmd.as_str()),
+        Some("0000000000000000000000000000000000000000"),
+    )
+    .await
+    .expect("run verify");
+    assert!(marker.exists(), "verify gate should have run on different HEAD");
 }

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,25 @@ pub struct SkillMeta {
     pub name: String,
     pub description: String,
     pub dir_path: PathBuf,
+}
+
+#[derive(Debug, Default)]
+pub struct SkillIndex {
+    cache: HashMap<PathBuf, Vec<SkillMeta>>,
+}
+
+impl SkillIndex {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn scan_cached(&mut self, root: &Path) -> Result<&[SkillMeta], FlowError> {
+        if !self.cache.contains_key(root) {
+            let scanned = scan_skills_dir(root)?;
+            self.cache.insert(root.to_path_buf(), scanned);
+        }
+        Ok(self.cache.get(root).map(Vec::as_slice).unwrap_or(&[]))
+    }
 }
 
 pub fn default_skills_root() -> Option<PathBuf> {

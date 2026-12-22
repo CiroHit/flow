@@ -97,7 +97,7 @@ pub struct PhaseRecord {
     pub human_wait_ms: i64,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct RunStore {
     conn: Arc<Mutex<Connection>>,
 }

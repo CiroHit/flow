@@ -15,20 +15,21 @@ use tokio::sync::mpsc;
 
 use crate::config::{effective_max_turns_per_step, HookConfig, HooksConfig, ProjectConfig};
 use crate::context::packer::{pack_context, PackRequest};
-use crate::context::skills::{scan_skills_dir, select_skills, stage_selected_skills};
-use crate::engine::plan::{validate_plan, PlanDocument};
+use crate::context::skills::{select_skills, stage_selected_skills, SkillIndex};
+use crate::engine::plan::{parse_plan, validate_plan, PlanDocument};
 use crate::engine::router::PhaseRouter;
 use crate::engine::state::RunControlState;
 use crate::error::FlowError;
 use crate::hooks::run_hook;
-use crate::integrations::deploy::execute_complete_pipeline_with_bump;
+use crate::integrations::deploy::execute_complete_pipeline_with_cache;
 use crate::integrations::git::{
-    commit_code_changes_opts, ensure_workflow_branch, has_dirty_code_changes, is_git_repo,
-    last_commit_subjects,
+    commit_code_changes_with_snapshot, ensure_workflow_branch, head_sha, is_git_repo,
+    last_commit_subjects, status_snapshot, GitStatusSnapshot,
 };
 use crate::integrations::version::BumpRequest;
 use crate::prompts;
 use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent, ToolAccess};
+use crate::store::{format_phase_timings, PhaseTimings, RunStore};
 use crate::ui::console::{bash_matches_verify, format_task_line, spawn_console_renderer};
 use crate::ui::{
     color, format_duration, format_phase_banner, format_subphase_banner, now_timestamp,
@@ -77,6 +78,10 @@ pub struct ContextOptions {
     pub run_id: Option<String>,
     /// Path to the RunStore SQLite DB (used to record repair iterations).
     pub db_path: Option<std::path::PathBuf>,
+    /// Shared open RunStore handle reused across the entire run.
+    pub store: Option<RunStore>,
+    /// Active profile name recorded on per-phase rows.
+    pub profile_name: Option<String>,
 }
 
 impl Default for ContextOptions {
@@ -98,6 +103,8 @@ impl Default for ContextOptions {
             token_budget: None,
             run_id: None,
             db_path: None,
+            store: None,
+            profile_name: None,
         }
     }
 }
@@ -122,18 +129,39 @@ pub async fn run_workflow(
     }
 
     if opts.mode == WorkflowMode::CompleteOnly {
-        run_complete_phase(&opts, &ctx_opts, runner).await?;
+        run_complete_phase(&opts, &ctx_opts, runner, None).await?;
         return Ok(WorkflowOutcome::CompletedWithDeploy { steps_run: 0 });
     }
 
+    let is_repo = is_git_repo(&opts.repo_dir);
+    let mut skill_index = SkillIndex::new();
+
     if opts.mode == WorkflowMode::PlanAndLoop {
-        let outcome = run_plan_phase(&opts, &ctx_opts, runner, &plan_path).await?;
+        let outcome = run_plan_phase(
+            &opts,
+            &ctx_opts,
+            runner,
+            &plan_path,
+            is_repo,
+            &mut skill_index,
+        )
+        .await?;
         if let Some(early) = outcome {
             return Ok(early);
         }
     }
 
-    run_loop_and_handoff(&opts, &ctx_opts, runner, runner, runner, &plan_path).await
+    run_loop_and_handoff(
+        &opts,
+        &ctx_opts,
+        runner,
+        runner,
+        runner,
+        &plan_path,
+        is_repo,
+        &mut skill_index,
+    )
+    .await
 }
 
 pub async fn run_workflow_with_router(
@@ -148,9 +176,12 @@ pub async fn run_workflow_with_router(
     }
 
     if opts.mode == WorkflowMode::CompleteOnly {
-        run_complete_phase(&opts, &ctx_opts, router.for_phase(PhaseKind::Complete)).await?;
+        run_complete_phase(&opts, &ctx_opts, router.for_phase(PhaseKind::Complete), None).await?;
         return Ok(WorkflowOutcome::CompletedWithDeploy { steps_run: 0 });
     }
+
+    let is_repo = is_git_repo(&opts.repo_dir);
+    let mut skill_index = SkillIndex::new();
 
     if opts.mode == WorkflowMode::PlanAndLoop {
         if let Some(early) = run_plan_phase(
@@ -158,6 +189,8 @@ pub async fn run_workflow_with_router(
             &ctx_opts,
             router.for_phase(PhaseKind::Plan),
             &plan_path,
+            is_repo,
+            &mut skill_index,
         )
         .await?
         {
@@ -172,6 +205,8 @@ pub async fn run_workflow_with_router(
         router.for_phase(PhaseKind::Handoff),
         router.for_phase(PhaseKind::Complete),
         &plan_path,
+        is_repo,
+        &mut skill_index,
     )
     .await
 }
@@ -209,10 +244,14 @@ async fn run_plan_phase(
     ctx_opts: &ContextOptions,
     plan_runner: &dyn PhaseRunner,
     plan_path: &Path,
+    is_repo: bool,
+    skill_index: &mut SkillIndex,
 ) -> Result<Option<WorkflowOutcome>, FlowError> {
     let goal = opts.goal.as_deref().ok_or_else(|| {
         FlowError::Usage("provide a goal or use 'loop' with an existing PLAN.md".into())
     })?;
+    let phase_id = start_phase_row(ctx_opts, "plan");
+    let mut timings = PhaseTimings::default();
     let mode_label = ctx_opts
         .project_config
         .workflow
@@ -226,7 +265,8 @@ async fn run_plan_phase(
             &ctx_opts.project_name
         ))
     );
-    if ctx_opts.project_config.git.auto_branch && is_git_repo(&opts.repo_dir) {
+    if ctx_opts.project_config.git.auto_branch && is_repo {
+        let git_started = Instant::now();
         let base_branch = ctx_opts
             .project_config
             .git
@@ -241,25 +281,31 @@ async fn run_plan_phase(
         )? {
             println!("{}", color::ok(&format!("✓ Workflow branch: {branch}")));
         }
+        timings.git_ms += git_started.elapsed().as_millis() as u64;
     }
     println!(
         "{}",
         color::banner(&format_phase_banner("[1/3] PLAN", None))
     );
     let plan_started = Instant::now();
+    let pack_started = Instant::now();
     let template = prompts::load_prompt("plan")?;
     let granularity_hint = if ctx_opts.max_files_per_step <= 3 {
         "fits within a single lean session"
     } else {
         "groups cohesive multi-file changes into fewer, larger tasks up to the file limit"
     };
-    let mut prompt = template
-        .replace("$@", goal)
+    let rendered = template
         .replace(
             "{{MAX_FILES_PER_STEP}}",
             &ctx_opts.max_files_per_step.max(1).to_string(),
         )
         .replace("{{PLAN_GRANULARITY}}", granularity_hint);
+    let (static_prefix, goal_tail) = match rendered.split_once("Requirement:") {
+        Some((prefix, tail)) => (prefix.trim_end().to_string(), Some(tail.to_string())),
+        None => (rendered, None),
+    };
+    let mut prompt = static_prefix;
     if let Some(ctx_layer) =
         crate::context::layer::load_context_index(&opts.repo_dir, &ctx_opts.project_config.context)
     {
@@ -268,9 +314,18 @@ async fn run_plan_phase(
     if let Some(file_map) = repo_file_map(&opts.repo_dir, 120, goal) {
         prompt.push_str(&format!("\n\n## Repository Files\n{file_map}"));
     }
+    if let Some(tail) = goal_tail {
+        prompt.push_str(&format!("\n\nRequirement:{tail}").replace("$@", goal));
+    } else if prompt.contains("$@") {
+        prompt = prompt.replace("$@", goal);
+    } else {
+        prompt.push_str(&format!("\n\nRequirement:\n{goal}"));
+    }
+    timings.pack_ms += pack_started.elapsed().as_millis() as u64;
 
-    let (staged_dir, disable_defaults) = stage_skills_for_query(ctx_opts, goal)?;
+    let (staged_dir, disable_defaults) = stage_skills_for_query(ctx_opts, goal, skill_index)?;
     let skills_path = staged_dir.as_ref().map(|d| d.path().to_path_buf());
+    let llm_started = Instant::now();
     let stats = invoke_phase(
         plan_runner,
         PhaseKind::Plan,
@@ -282,7 +337,9 @@ async fn run_plan_phase(
         ctx_opts.project_config.max_turns_per_step,
     )
     .await?;
+    timings.llm_total_ms += llm_started.elapsed().as_millis() as u64;
     record_usage(ctx_opts, &stats);
+    let mut total_stats = stats;
     if !plan_path.is_file() {
         eprintln!(
             "{}",
@@ -291,6 +348,7 @@ async fn run_plan_phase(
         let retry_prompt = format!(
             "{prompt}\n\nIMPORTANT: Your previous attempt did not write `PLAN.md` to disk. Use the write tool NOW to create `PLAN.md` in the repository root and stop."
         );
+        let retry_llm_started = Instant::now();
         let retry_stats = invoke_phase(
             plan_runner,
             PhaseKind::Plan,
@@ -302,7 +360,12 @@ async fn run_plan_phase(
             ctx_opts.project_config.max_turns_per_step,
         )
         .await?;
+        timings.llm_total_ms += retry_llm_started.elapsed().as_millis() as u64;
         record_usage(ctx_opts, &retry_stats);
+        total_stats.prompt_tokens += retry_stats.prompt_tokens;
+        total_stats.cached_tokens += retry_stats.cached_tokens;
+        total_stats.completion_tokens += retry_stats.completion_tokens;
+        total_stats.reasoning_tokens += retry_stats.reasoning_tokens;
     }
     drop(staged_dir);
     println!(
@@ -314,6 +377,7 @@ async fn run_plan_phase(
     );
 
     if !plan_path.is_file() {
+        finish_phase_row(ctx_opts, phase_id, &total_stats, &timings, "failed", 1);
         return Err(FlowError::Runner(
             "/plan did not produce PLAN.md in repository".into(),
         ));
@@ -321,6 +385,7 @@ async fn run_plan_phase(
     let doc = plan_io::read_plan(plan_path)?;
     let remaining = doc.count_remaining();
     if remaining == 0 {
+        finish_phase_row(ctx_opts, phase_id, &total_stats, &timings, "failed", 1);
         return Err(FlowError::Runner(
             "/plan did not produce unchecked tasks in PLAN.md".into(),
         ));
@@ -352,6 +417,7 @@ async fn run_plan_phase(
             .as_deref()
             .is_some_and(|m| m.eq_ignore_ascii_case("block"))
         {
+            finish_phase_row(ctx_opts, phase_id, &total_stats, &timings, "failed", 1);
             return Err(FlowError::PolicyDenied(format!(
                 "Plan Gate blocked plan with {} warning(s) (plan_gate_mode = \"block\")",
                 gate_warnings.len()
@@ -362,6 +428,7 @@ async fn run_plan_phase(
 
     let post_plan = run_hook(&ctx_opts.hooks.post_plan).await;
     if !post_plan.allowed {
+        finish_phase_row(ctx_opts, phase_id, &total_stats, &timings, "failed", 1);
         return Err(FlowError::PolicyDenied(format!(
             "post_plan hook blocked the workflow: {}",
             post_plan.message.unwrap_or_default()
@@ -372,11 +439,13 @@ async fn run_plan_phase(
     }
 
     if opts.plan_only {
+        finish_phase_row(ctx_opts, phase_id, &total_stats, &timings, "completed", 0);
         println!("Plan-only mode: stopping after /plan.");
         return Ok(Some(WorkflowOutcome::PlanOnly { remaining }));
     }
 
     if !opts.yes {
+        let wait_started = Instant::now();
         print!(
             "{}",
             color::warn("Press Enter to start step loop (or Ctrl+C to abort)... ")
@@ -384,18 +453,23 @@ async fn run_plan_phase(
         let _ = io::stdout().flush();
         let mut buf = String::new();
         io::stdin().read_line(&mut buf)?;
+        timings.human_wait_ms += wait_started.elapsed().as_millis() as u64;
     }
 
+    finish_phase_row(ctx_opts, phase_id, &total_stats, &timings, "completed", 0);
     Ok(None)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_loop_and_handoff(
     opts: &WorkflowOptions,
     ctx_opts: &ContextOptions,
     step_runner: &dyn PhaseRunner,
-    handoff_runner: &dyn PhaseRunner,
+    _handoff_runner: &dyn PhaseRunner,
     complete_runner: &dyn PhaseRunner,
     plan_path: &Path,
+    is_repo: bool,
+    skill_index: &mut SkillIndex,
 ) -> Result<WorkflowOutcome, FlowError> {
     if !plan_path.is_file() {
         return Err(FlowError::Usage(format!(
@@ -405,7 +479,6 @@ async fn run_loop_and_handoff(
     }
 
     let step_prompt = prompts::load_prompt("step")?;
-    let handoff_prompt = prompts::load_prompt("handoff")?;
     let mut stalled = false;
     let mut steps_run = 0;
     let mut total_turns = 0usize;
@@ -414,11 +487,21 @@ async fn run_loop_and_handoff(
     let mut total_completion_tokens = 0u64;
     let mut total_reasoning_tokens = 0u64;
     let mut total_tools = 0usize;
+    let mut loop_timings = PhaseTimings::default();
     let loop_started = Instant::now();
     let mut prev_step_elapsed: Option<Duration> = None;
     let mut last_verify_failure: Option<String> = None;
+    let mut last_verify_outcome: Option<String> = None;
+    let mut last_verified_gate: Option<(String, String)> = None;
     let mut retry_state: Option<(String, u8)> = None;
+    let mut handoff_reason: Option<String> = None;
     const MAX_TASK_RETRIES: u8 = 2;
+
+    let initial_raw = std::fs::read_to_string(plan_path)?;
+    let mut cached_plan: (String, PlanDocument) = {
+        let doc = parse_plan(&initial_raw);
+        (initial_raw, doc)
+    };
 
     println!(
         "{}",
@@ -458,43 +541,55 @@ async fn run_loop_and_handoff(
                 }
             }
         }
-        let doc = PlanDocument::from_file(plan_path)?;
-        let before = doc.count_remaining();
+        let before = cached_plan.1.count_remaining();
         if before == 0 {
             break;
         }
         let step_started = Instant::now();
-        let next = doc.next_task();
-        if ctx_opts.project_config.git.auto_commit_step
-            && is_git_repo(&opts.repo_dir)
-            && has_dirty_code_changes(&opts.repo_dir)?
-        {
-            let subjects = last_commit_subjects(&opts.repo_dir, 5);
-            if let Some(last_done) = doc.tasks.iter().rev().find(|t| t.done) {
-                let done_id = last_done.id.as_deref().unwrap_or("task");
-                let marker = format!("feat(flow): {done_id}");
-                if !subjects.iter().any(|s| s.starts_with(&marker)) {
-                    let msg = format!("feat(flow): {done_id} — {}", last_done.title);
-                    match commit_code_changes_opts(
-                        &opts.repo_dir,
-                        &msg,
-                        ctx_opts.project_config.git.step_no_verify,
-                    ) {
-                        Ok(Some(sha)) => {
-                            println!(
-                                "{}",
-                                color::ok(&format!("✓ Reconciled commit for {done_id}: {sha}"))
-                            );
+        let step_phase_id = start_phase_row(ctx_opts, "step");
+        let mut step_timings = PhaseTimings::default();
+        let next_owned = cached_plan.1.next_task().cloned();
+        let next = next_owned.as_ref();
+        if ctx_opts.project_config.git.auto_commit_step && is_repo {
+            let git_started = Instant::now();
+            let snapshot = status_snapshot(&opts.repo_dir, is_repo)?;
+            if snapshot.has_code_changes {
+                let subjects = last_commit_subjects(&opts.repo_dir, 5);
+                if let Some(last_done) = cached_plan.1.tasks.iter().rev().find(|t| t.done) {
+                    let done_id = last_done.id.as_deref().unwrap_or("task");
+                    let marker = format!("feat(flow): {done_id}");
+                    if !subjects.iter().any(|s| s.starts_with(&marker)) {
+                        let msg = format!("feat(flow): {done_id} — {}", last_done.title);
+                        match commit_code_changes_with_snapshot(
+                            &opts.repo_dir,
+                            &msg,
+                            ctx_opts.project_config.git.step_no_verify,
+                            &snapshot,
+                        ) {
+                            Ok(Some(sha)) => {
+                                println!(
+                                    "{}",
+                                    color::ok(&format!("✓ Reconciled commit for {done_id}: {sha}"))
+                                );
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                eprintln!(
+                                    "{}",
+                                    color::warn(&format!(
+                                        "Warning: reconciled auto-commit skipped for {done_id}: {e}"
+                                    ))
+                                );
+                            }
                         }
-                        Ok(None) => {}
-                        Err(e) => {
-                            eprintln!(
-                                "{}",
-                                color::warn(&format!(
-                                    "Warning: reconciled auto-commit skipped for {done_id}: {e}"
-                                ))
-                            );
-                        }
+                    } else if let Some(t) = next {
+                        let next_id = t.id.as_deref().unwrap_or("task");
+                        eprintln!(
+                            "{}",
+                            color::warn(&format!(
+                                "Recovered dirty working tree for pending task {next_id}"
+                            ))
+                        );
                     }
                 } else if let Some(t) = next {
                     let next_id = t.id.as_deref().unwrap_or("task");
@@ -505,15 +600,8 @@ async fn run_loop_and_handoff(
                         ))
                     );
                 }
-            } else if let Some(t) = next {
-                let next_id = t.id.as_deref().unwrap_or("task");
-                eprintln!(
-                    "{}",
-                    color::warn(&format!(
-                        "Recovered dirty working tree for pending task {next_id}"
-                    ))
-                );
             }
+            step_timings.git_ms += git_started.elapsed().as_millis() as u64;
         }
 
         let prev_note = prev_step_elapsed
@@ -531,6 +619,7 @@ async fn run_loop_and_handoff(
             println!("{} {}", color::step("Next:"), format_task_line(&t.raw_line));
         }
 
+        let pack_started = Instant::now();
         let verify_feedback = last_verify_failure.take();
         let step_rules = next.and_then(|t| {
             crate::context::layer::format_step_rules(
@@ -558,10 +647,12 @@ async fn run_loop_and_handoff(
         for w in &packed.warnings {
             eprintln!("Context warning: {w}");
         }
+        step_timings.pack_ms += pack_started.elapsed().as_millis() as u64;
 
         let query = next.map(|t| t.title.as_str()).unwrap_or("");
-        let (staged_dir, disable_defaults) = stage_skills_for_query(ctx_opts, query)?;
+        let (staged_dir, disable_defaults) = stage_skills_for_query(ctx_opts, query, skill_index)?;
         let skills_path = staged_dir.as_ref().map(|d| d.path().to_path_buf());
+        let llm_started = Instant::now();
         let stats = invoke_phase(
             step_runner,
             PhaseKind::Step,
@@ -573,6 +664,7 @@ async fn run_loop_and_handoff(
             ctx_opts.project_config.max_turns_per_step,
         )
         .await?;
+        step_timings.llm_total_ms += llm_started.elapsed().as_millis() as u64;
         drop(staged_dir);
         let step_elapsed = step_started.elapsed();
         prev_step_elapsed = Some(step_elapsed);
@@ -596,8 +688,13 @@ async fn run_loop_and_handoff(
 
         let max_turns = effective_max_turns_per_step(&ctx_opts.project_config);
         let exceeded_turn_cap = stats.turns > max_turns;
-        let mut after = PlanDocument::from_file(plan_path)?.count_remaining();
+        // Re-read PLAN.md only after agent execution (external mutation boundary).
+        let after_raw = std::fs::read_to_string(plan_path)?;
+        let after_doc = parse_plan(&after_raw);
+        let mut after = after_doc.count_remaining();
+        cached_plan = (after_raw, after_doc);
         let mut retry_on_verify_failure = false;
+        let mut verify_passed_cmd: Option<String> = None;
         if after >= before {
             if let Some(verify_cmd) = next.and_then(|t| t.verify.as_deref()) {
                 let already_verified = !stats.edited_after_bash
@@ -605,16 +702,33 @@ async fn run_loop_and_handoff(
                         .last_bash_ok_cmd
                         .as_deref()
                         .is_some_and(|c| bash_matches_verify(c, verify_cmd));
+                let verify_started = Instant::now();
                 let (verified, err_output) = if already_verified {
                     (true, String::new())
                 } else {
-                    run_step_verify(&opts.repo_dir, verify_cmd, None).await
+                    run_step_verify(&opts.repo_dir, verify_cmd, Some(&ctx_opts.hooks.pre_exec))
+                        .await
                 };
+                step_timings.verify_ms += verify_started.elapsed().as_millis() as u64;
                 if verified {
                     retry_state = None;
-                    if let Ok(updated_remaining) = plan_io::tick_task_in_file(plan_path, next) {
-                        after = updated_remaining;
-                        plan_io::append_progress_entry(&opts.repo_dir, next, verify_cmd);
+                    verify_passed_cmd = Some(verify_cmd.to_string());
+                    last_verify_outcome = Some(format!("passed: `{verify_cmd}`"));
+                    if let Ok((new_raw, new_doc)) =
+                        plan_io::tick_task_in_doc(plan_path, &cached_plan.0, next)
+                    {
+                        after = new_doc.count_remaining();
+                        let next_label = new_doc
+                            .next_task()
+                            .and_then(|t| t.id.as_deref().map(str::to_string))
+                            .unwrap_or_else(|| "done".to_string());
+                        cached_plan = (new_raw, new_doc);
+                        plan_io::append_progress_entry_with_next(
+                            &opts.repo_dir,
+                            next,
+                            verify_cmd,
+                            &next_label,
+                        );
                         let status_msg = if already_verified {
                             format!("✓ Verify already passed in step; marked task done in PLAN.md & PROGRESS.md ({verify_cmd})")
                         } else {
@@ -631,11 +745,20 @@ async fn run_loop_and_handoff(
                         Some((lbl, count)) if lbl == &task_label => *count,
                         _ => 0,
                     };
-                    if !err_output.is_empty() {
+                    let compact_diag = if !err_output.is_empty() {
+                        crate::engine::verify_extract::extract_verify_diagnostics(
+                            &err_output,
+                            ctx_opts.project_config.verify.error_profile.as_deref(),
+                        )
+                    } else {
+                        String::new()
+                    };
+                    last_verify_outcome = Some(format!("failed: `{verify_cmd}`"));
+                    if !compact_diag.is_empty() {
                         eprintln!(
                             "{}",
                             color::warn(&format!(
-                                "Verify failed for '{verify_cmd}':\n{err_output}"
+                                "Verify failed for '{verify_cmd}':\n{compact_diag}"
                             ))
                         );
                     } else {
@@ -649,19 +772,10 @@ async fn run_loop_and_handoff(
                     if !exceeded_turn_cap && attempts_used < MAX_TASK_RETRIES {
                         let next_attempt = attempts_used + 1;
                         retry_state = Some((task_label.clone(), next_attempt));
-                        if let (Some(run_id), Some(db_path)) = (&ctx_opts.run_id, &ctx_opts.db_path)
-                        {
-                            if let Ok(store) = crate::store::RunStore::open(db_path) {
-                                let _ = store.increment_running_phase_repair(run_id);
-                            }
-                        }
-                        last_verify_failure = Some(if !err_output.is_empty() {
-                            let compact = crate::engine::verify_extract::extract_verify_diagnostics(
-                                &err_output,
-                                ctx_opts.project_config.verify.error_profile.as_deref(),
-                            );
+                        record_phase_repair(ctx_opts, step_phase_id);
+                        last_verify_failure = Some(if !compact_diag.is_empty() {
                             format!(
-                                "Previous attempt failed Verify `{verify_cmd}`:\n```\n{compact}\n```\nFix the issue and make sure Verify passes."
+                                "Previous attempt failed Verify `{verify_cmd}`:\n```\n{compact_diag}\n```\nFix the issue and make sure Verify passes."
                             )
                         } else {
                             format!(
@@ -704,11 +818,19 @@ async fn run_loop_and_handoff(
                         stats.turns
                     ),
                 );
+                handoff_reason = Some(format!(
+                    "turn cap exceeded ({} > max_turns_per_step={max_turns})",
+                    stats.turns
+                ));
                 stalled = true;
+                add_timings(&mut loop_timings, &step_timings);
+                finish_phase_row(ctx_opts, step_phase_id, &stats, &step_timings, "failed", 1);
                 break;
             }
         }
         if retry_on_verify_failure {
+            add_timings(&mut loop_timings, &step_timings);
+            finish_phase_row(ctx_opts, step_phase_id, &stats, &step_timings, "failed", 1);
             continue;
         }
         if after >= before {
@@ -718,19 +840,28 @@ async fn run_loop_and_handoff(
                     "Warning: task count did not decrease (before={before}, after={after}). Triggering handoff."
                 ))
             );
+            handoff_reason = Some(format!(
+                "task count did not decrease (before={before}, after={after})"
+            ));
             stalled = true;
+            add_timings(&mut loop_timings, &step_timings);
+            finish_phase_row(ctx_opts, step_phase_id, &stats, &step_timings, "failed", 1);
             break;
         }
 
-        if ctx_opts.project_config.git.auto_commit_step && is_git_repo(&opts.repo_dir) {
+        if ctx_opts.project_config.git.auto_commit_step && is_repo {
+            let git_started = Instant::now();
             if let Some(t) = next {
                 let task_id = t.id.as_deref().unwrap_or("task");
                 let msg = format!("feat(flow): {task_id} — {}", t.title);
-                match commit_code_changes_opts(
-                    &opts.repo_dir,
-                    &msg,
-                    ctx_opts.project_config.git.step_no_verify,
-                ) {
+                match status_snapshot(&opts.repo_dir, is_repo).and_then(|snap| {
+                    commit_code_changes_with_snapshot(
+                        &opts.repo_dir,
+                        &msg,
+                        ctx_opts.project_config.git.step_no_verify,
+                        &snap,
+                    )
+                }) {
                     Ok(Some(sha)) => {
                         println!("{}", color::ok(&format!("✓ Committed {task_id}: {sha}")));
                     }
@@ -745,13 +876,35 @@ async fn run_loop_and_handoff(
                     }
                 }
             }
+            step_timings.git_ms += git_started.elapsed().as_millis() as u64;
         }
+
+        if let Some(cmd) = verify_passed_cmd {
+            if is_repo {
+                if let Some(sha) = head_sha(&opts.repo_dir) {
+                    last_verified_gate = Some((cmd, sha));
+                }
+            }
+        }
+
+        add_timings(&mut loop_timings, &step_timings);
+        finish_phase_row(
+            ctx_opts,
+            step_phase_id,
+            &stats,
+            &step_timings,
+            "completed",
+            0,
+        );
     }
 
+    let timing_note = format_phase_timings(&loop_timings)
+        .map(|t| format!(" [{t}]"))
+        .unwrap_or_default();
     println!(
         "{}",
         color::dim(&format!(
-            "✓ STEP LOOP summary: {steps_run} step(s), {total_turns} turn(s), {total_tools} tool(s) in {}",
+            "✓ STEP LOOP summary: {steps_run} step(s), {total_turns} turn(s), {total_tools} tool(s) in {}{timing_note}",
             format_duration(loop_started.elapsed())
         ))
     );
@@ -767,7 +920,7 @@ async fn run_loop_and_handoff(
         );
     }
 
-    let remaining_before_handoff = PlanDocument::from_file(plan_path)?.count_remaining();
+    let remaining_before_handoff = cached_plan.1.count_remaining();
     if !stalled && remaining_before_handoff == 0 {
         println!(
             "{}",
@@ -786,22 +939,39 @@ async fn run_loop_and_handoff(
             ))
         );
         let handoff_started = Instant::now();
-        let handoff_stats = invoke_phase(
-            handoff_runner,
-            PhaseKind::Handoff,
-            handoff_prompt,
-            opts,
-            None,
-            true,
-            &ctx_opts.step_thinking,
-            ctx_opts.project_config.max_turns_per_step,
-        )
-        .await?;
-        record_usage(ctx_opts, &handoff_stats);
+        let handoff_phase_id = start_phase_row(ctx_opts, "handoff");
+        let reason = handoff_reason.unwrap_or_else(|| {
+            format!(
+                "paused after max_steps={} ({remaining_before_handoff} remaining)",
+                opts.max_steps
+            )
+        });
+        let git_snap = if is_repo {
+            status_snapshot(&opts.repo_dir, true).ok()
+        } else {
+            None
+        };
+        write_deterministic_handoff(
+            &opts.repo_dir,
+            &cached_plan.1,
+            &reason,
+            git_snap.as_ref(),
+            last_verify_outcome.as_deref(),
+        );
+        let empty_stats = RunControlState::default();
+        let handoff_timings = PhaseTimings::default();
+        finish_phase_row(
+            ctx_opts,
+            handoff_phase_id,
+            &empty_stats,
+            &handoff_timings,
+            "completed",
+            0,
+        );
         println!(
             "{}",
             color::dim(&format!(
-                "✓ HANDOFF finished in {}",
+                "✓ HANDOFF snapshot written deterministically in {}",
                 format_duration(handoff_started.elapsed())
             ))
         );
@@ -811,14 +981,22 @@ async fn run_loop_and_handoff(
         return Err(FlowError::Stalled);
     }
 
-    let final_remaining = PlanDocument::from_file(plan_path)?.count_remaining();
+    let final_remaining = cached_plan.1.count_remaining();
     if final_remaining == 0 {
         println!(
             "{}",
             color::ok("Done: all tasks completed and handoff recorded in PROGRESS.md.")
         );
         if opts.run_complete {
-            run_complete_phase(opts, ctx_opts, complete_runner).await?;
+            run_complete_phase(
+                opts,
+                ctx_opts,
+                complete_runner,
+                last_verified_gate
+                    .as_ref()
+                    .map(|(c, h)| (c.as_str(), h.as_str())),
+            )
+            .await?;
             return Ok(WorkflowOutcome::CompletedWithDeploy { steps_run });
         }
     } else {
@@ -841,6 +1019,7 @@ async fn run_complete_phase(
     opts: &WorkflowOptions,
     ctx_opts: &ContextOptions,
     complete_runner: &dyn PhaseRunner,
+    last_verified_gate: Option<(&str, &str)>,
 ) -> Result<(), FlowError> {
     println!(
         "{}",
@@ -850,8 +1029,19 @@ async fn run_complete_phase(
         ))
     );
     let complete_started = Instant::now();
+    let complete_phase_id = start_phase_row(ctx_opts, "complete");
+    let mut complete_timings = PhaseTimings::default();
+    let mut total_stats = RunControlState::default();
     let pre_complete = run_hook(&ctx_opts.hooks.pre_complete).await;
     if !pre_complete.allowed {
+        finish_phase_row(
+            ctx_opts,
+            complete_phase_id,
+            &total_stats,
+            &complete_timings,
+            "failed",
+            1,
+        );
         return Err(FlowError::PolicyDenied(format!(
             "pre_complete hook blocked the workflow: {}",
             pre_complete.message.unwrap_or_default()
@@ -871,15 +1061,19 @@ async fn run_complete_phase(
         const MAX_COMPLETE_REPAIRS: usize = 2;
         let mut repair_attempt = 0usize;
         loop {
-            let res = execute_complete_pipeline_with_bump(
+            let pipeline_started = Instant::now();
+            let res = execute_complete_pipeline_with_cache(
                 &opts.repo_dir,
                 &ctx_opts.project_config,
                 push_enabled,
                 ctx_opts.bump.clone(),
                 opts.goal.as_deref(),
                 opts.yes,
+                last_verified_gate.map(|(c, _)| c),
+                last_verified_gate.map(|(_, h)| h),
             )
             .await;
+            complete_timings.verify_ms += pipeline_started.elapsed().as_millis() as u64;
             match res {
                 Ok(()) => break,
                 Err(err) => {
@@ -887,17 +1081,23 @@ async fn run_complete_phase(
                     let is_verify_fail = err_msg.contains("integration error (verify)");
                     if is_verify_fail && repair_attempt < MAX_COMPLETE_REPAIRS {
                         repair_attempt += 1;
+                        record_phase_repair(ctx_opts, complete_phase_id);
                         eprintln!(
                             "{}",
                             color::warn(&format!(
                                 "Verify gate failed; attempting targeted auto-repair step ({repair_attempt}/{MAX_COMPLETE_REPAIRS})..."
                             ))
                         );
+                        let compact = crate::engine::verify_extract::extract_verify_diagnostics(
+                            &err_msg,
+                            ctx_opts.project_config.verify.error_profile.as_deref(),
+                        );
                         let repair_prompt = format!(
                             "The repository verify gate failed during `flow complete`.\n\
                              Fix ONLY the root cause of the failure below with surgical edits, do NOT alter unrelated files, and stop once fixed.\n\n\
-                             Error output:\n```\n{err_msg}\n```\n"
+                             Error output:\n```\n{compact}\n```\n"
                         );
+                        let llm_started = Instant::now();
                         let repair_stats = invoke_phase(
                             complete_runner,
                             PhaseKind::Step,
@@ -909,8 +1109,21 @@ async fn run_complete_phase(
                             ctx_opts.project_config.max_turns_per_step,
                         )
                         .await?;
+                        complete_timings.llm_total_ms += llm_started.elapsed().as_millis() as u64;
                         record_usage(ctx_opts, &repair_stats);
+                        total_stats.prompt_tokens += repair_stats.prompt_tokens;
+                        total_stats.cached_tokens += repair_stats.cached_tokens;
+                        total_stats.completion_tokens += repair_stats.completion_tokens;
+                        total_stats.reasoning_tokens += repair_stats.reasoning_tokens;
                     } else {
+                        finish_phase_row(
+                            ctx_opts,
+                            complete_phase_id,
+                            &total_stats,
+                            &complete_timings,
+                            "failed",
+                            1,
+                        );
                         return Err(err);
                     }
                 }
@@ -918,7 +1131,8 @@ async fn run_complete_phase(
         }
     } else {
         let complete_prompt = prompts::load_prompt("complete")?;
-        invoke_phase(
+        let llm_started = Instant::now();
+        let stats = invoke_phase(
             complete_runner,
             PhaseKind::Complete,
             complete_prompt,
@@ -929,8 +1143,19 @@ async fn run_complete_phase(
             ctx_opts.project_config.max_turns_per_step,
         )
         .await?;
+        complete_timings.llm_total_ms += llm_started.elapsed().as_millis() as u64;
+        record_usage(ctx_opts, &stats);
+        total_stats = stats;
     }
 
+    finish_phase_row(
+        ctx_opts,
+        complete_phase_id,
+        &total_stats,
+        &complete_timings,
+        "completed",
+        0,
+    );
     println!(
         "{}",
         color::dim(&format!(
@@ -940,6 +1165,108 @@ async fn run_complete_phase(
     );
 
     Ok(())
+}
+
+fn start_phase_row(ctx_opts: &ContextOptions, name: &str) -> Option<i64> {
+    let run_id = ctx_opts.run_id.as_deref()?;
+    let runner = ctx_opts.profile_name.as_deref().unwrap_or("default");
+    if let Some(store) = &ctx_opts.store {
+        return store.record_phase_start(run_id, name, runner).ok();
+    }
+    None
+}
+
+fn finish_phase_row(
+    ctx_opts: &ContextOptions,
+    phase_id: Option<i64>,
+    stats: &RunControlState,
+    timings: &PhaseTimings,
+    status: &str,
+    exit_code: i32,
+) {
+    let (Some(store), Some(pid)) = (&ctx_opts.store, phase_id) else {
+        return;
+    };
+    if stats.prompt_tokens + stats.cached_tokens + stats.completion_tokens + stats.reasoning_tokens
+        > 0
+    {
+        let _ = store.record_phase_usage(
+            pid,
+            stats.prompt_tokens,
+            stats.cached_tokens,
+            stats.completion_tokens,
+            stats.reasoning_tokens,
+        );
+    }
+    let _ = store.record_phase_timings(pid, timings);
+    let _ = store.record_phase_end(pid, status, exit_code);
+}
+
+fn record_phase_repair(ctx_opts: &ContextOptions, phase_id: Option<i64>) {
+    if let (Some(store), Some(pid)) = (&ctx_opts.store, phase_id) {
+        let _ = store.increment_repair_iterations(pid);
+    } else if let (Some(run_id), Some(db_path)) = (&ctx_opts.run_id, &ctx_opts.db_path) {
+        if let Ok(store) = RunStore::open(db_path) {
+            let _ = store.increment_running_phase_repair(run_id);
+        }
+    }
+}
+
+fn add_timings(acc: &mut PhaseTimings, delta: &PhaseTimings) {
+    acc.pack_ms += delta.pack_ms;
+    acc.llm_ttft_ms += delta.llm_ttft_ms;
+    acc.llm_total_ms += delta.llm_total_ms;
+    acc.tools_ms += delta.tools_ms;
+    acc.verify_ms += delta.verify_ms;
+    acc.git_ms += delta.git_ms;
+    acc.human_wait_ms += delta.human_wait_ms;
+}
+
+fn write_deterministic_handoff(
+    repo_dir: &Path,
+    plan_doc: &PlanDocument,
+    reason: &str,
+    git_snapshot: Option<&GitStatusSnapshot>,
+    last_verify_outcome: Option<&str>,
+) {
+    let progress_path = repo_dir.join("PROGRESS.md");
+    let completed_count = plan_doc.tasks.iter().filter(|t| t.done).count();
+    let remaining: Vec<String> = plan_doc
+        .tasks
+        .iter()
+        .filter(|t| !t.done)
+        .map(|t| match &t.id {
+            Some(id) => format!("- [ ] {id}: {}", t.title),
+            None => format!("- [ ] {}", t.title),
+        })
+        .collect();
+    let mut entry = format!(
+        "\n## HANDOFF [{}]\n- **Reason**: {reason}\n- **Completed tasks**: {completed_count}\n- **Remaining tasks**: {}\n",
+        now_timestamp(),
+        remaining.len()
+    );
+    if let Some(verify) = last_verify_outcome {
+        entry.push_str(&format!("- **Last verify**: {verify}\n"));
+    }
+    if let Some(snap) = git_snapshot {
+        if !snap.paths.is_empty() {
+            entry.push_str(&format!(
+                "- **Modified files**: {}\n",
+                snap.paths.join(", ")
+            ));
+        }
+    }
+    if !remaining.is_empty() {
+        entry.push_str(&remaining.join("\n"));
+        entry.push('\n');
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&progress_path)
+    {
+        let _ = f.write_all(entry.as_bytes());
+    }
 }
 
 /// Accumulate the token usage of a phase invocation into `ctx_opts.usage_totals`.
@@ -959,13 +1286,14 @@ fn record_usage(ctx_opts: &ContextOptions, stats: &RunControlState) {
 fn stage_skills_for_query(
     ctx_opts: &ContextOptions,
     query: &str,
+    skill_index: &mut SkillIndex,
 ) -> Result<(Option<tempfile::TempDir>, bool), FlowError> {
     let Some(root) = &ctx_opts.skills_root else {
         return Ok((None, false));
     };
-    let all_skills = scan_skills_dir(root).unwrap_or_default();
+    let all_skills = skill_index.scan_cached(root).unwrap_or(&[]);
     let chosen = select_skills(
-        &all_skills,
+        all_skills,
         query,
         &ctx_opts.pinned_skills,
         ctx_opts.max_skills_per_step,
@@ -985,8 +1313,8 @@ async fn invoke_phase(
     step_thinking: &str,
     max_turns: Option<usize>,
 ) -> Result<RunControlState, FlowError> {
-    let (tx, mut rx) = mpsc::channel::<RunEvent>(64);
-    let (ui_tx, ui_rx) = mpsc::channel::<RunEvent>(64);
+    let (tx, mut rx) = mpsc::channel::<RunEvent>(512);
+    let (ui_tx, ui_rx) = mpsc::channel::<RunEvent>(512);
     let ui_task = spawn_console_renderer(ui_rx);
     let state_task = tokio::spawn(async move {
         let mut state = RunControlState::default();
@@ -996,18 +1324,18 @@ async fn invoke_phase(
         }
         state
     });
-    let (thinking, disable_extensions, disable_mcp) = match phase {
+    let (thinking, disable_extensions, disable_mcp, tool_access) = match phase {
         PhaseKind::Step => {
             let t = if step_thinking.trim().is_empty() {
                 None
             } else {
                 Some(step_thinking.to_string())
             };
-            (t, true, true)
+            (t, true, true, ToolAccess::Full)
         }
-        PhaseKind::Plan => (None, true, true),
-        PhaseKind::Handoff => (Some("off".to_string()), true, true),
-        PhaseKind::Triage | PhaseKind::Complete => (None, false, false),
+        PhaseKind::Plan => (None, true, true, ToolAccess::ReadOnly),
+        PhaseKind::Handoff => (Some("off".to_string()), true, true, ToolAccess::Full),
+        PhaseKind::Triage | PhaseKind::Complete => (None, false, false, ToolAccess::Full),
     };
     let req = PhaseRequest {
         phase,
@@ -1017,7 +1345,7 @@ async fn invoke_phase(
         disable_default_skills,
         disable_extensions,
         disable_mcp,
-        tool_access: ToolAccess::Full,
+        tool_access,
         thinking,
         timeout_sec: opts.timeout_sec,
         max_turns,
@@ -1134,18 +1462,5 @@ pub async fn run_step_verify(
     let stdout = String::from_utf8_lossy(&stdout);
     let stderr = String::from_utf8_lossy(&stderr);
     let combined = format!("{stdout}\n{stderr}");
-    let trimmed = combined.trim();
-    let tail: String = if trimmed.len() > 1500 {
-        trimmed
-            .chars()
-            .rev()
-            .take(1500)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect()
-    } else {
-        trimmed.to_string()
-    };
-    (false, tail)
+    (false, combined.trim().to_string())
 }

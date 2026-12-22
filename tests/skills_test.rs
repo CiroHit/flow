@@ -1,6 +1,6 @@
 use std::fs;
 
-use flow::context::skills::{scan_skills_dir, select_skills, stage_selected_skills};
+use flow::context::skills::{scan_skills_dir, select_skills, stage_selected_skills, SkillIndex};
 use tempfile::tempdir;
 
 #[test]
@@ -50,4 +50,34 @@ fn selects_pinned_and_top_relevant_skills_from_thirty_plus_and_stages_symlinks()
         .filter_map(Result::ok)
         .collect();
     assert_eq!(entries.len(), 3);
+}
+
+#[test]
+fn skill_index_caches_scan_per_directory() {
+    let dir = tempdir().expect("tempdir");
+    let first_dir = dir.path().join("alpha");
+    fs::create_dir_all(&first_dir).expect("mkdir");
+    fs::write(
+        first_dir.join("SKILL.md"),
+        "---\nname: alpha\ndescription: First skill\n---\n",
+    )
+    .expect("write");
+
+    let mut index = SkillIndex::new();
+    let first_scan = index.scan_cached(dir.path()).expect("first scan");
+    assert_eq!(first_scan.len(), 1);
+    assert_eq!(first_scan[0].name, "alpha");
+
+    // Adding a second skill after caching must not trigger a rescan.
+    let second_dir = dir.path().join("beta");
+    fs::create_dir_all(&second_dir).expect("mkdir");
+    fs::write(
+        second_dir.join("SKILL.md"),
+        "---\nname: beta\ndescription: Second skill\n---\n",
+    )
+    .expect("write");
+
+    let cached_scan = index.scan_cached(dir.path()).expect("cached scan");
+    assert_eq!(cached_scan.len(), 1);
+    assert_eq!(cached_scan[0].name, "alpha");
 }
