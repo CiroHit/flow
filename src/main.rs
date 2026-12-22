@@ -70,15 +70,15 @@ pub struct Cli {
     #[arg(long = "bump", value_name = "LEVEL", num_args = 0..=1, default_missing_value = "auto")]
     pub bump: Option<String>,
 
-    /// Override workflow name from config (e.g. local, hybrid, agy)
+    /// Override workflow name from config (e.g. local, hybrid)
     #[arg(short = 'w', long = "workflow", value_name = "NAME")]
     pub workflow: Option<String>,
 
-    /// Override profile name from config (e.g. local-fast, agy)
+    /// Override profile name from config (e.g. local-fast, hybrid)
     #[arg(long = "profile", value_name = "NAME")]
     pub profile: Option<String>,
 
-    /// Override only the PLAN phase profile (e.g. agy)
+    /// Override only the PLAN phase profile (e.g. local-fast)
     #[arg(long = "plan-profile", value_name = "NAME")]
     pub plan_profile: Option<String>,
 
@@ -103,10 +103,10 @@ pub enum Commands {
         complete: bool,
         #[arg(long = "dry-run")]
         dry_run: bool,
-        /// Override workflow name (e.g. local, hybrid, agy)
+        /// Override workflow name (e.g. local, hybrid)
         #[arg(short = 'w', long = "workflow", value_name = "NAME")]
         workflow: Option<String>,
-        /// Override profile name (e.g. local-fast, agy)
+        /// Override profile name (e.g. local-fast, hybrid)
         #[arg(long)]
         profile: Option<String>,
         /// Override only the STEP phase profile and its sizing limits
@@ -121,7 +121,7 @@ pub enum Commands {
         /// Accept automatic bump even when commit signals are ambiguous
         #[arg(short = 'y', long = "yes")]
         yes: bool,
-        /// Override profile name (e.g. local-fast, agy)
+        /// Override profile name (e.g. local-fast, hybrid)
         #[arg(long)]
         profile: Option<String>,
     },
@@ -149,7 +149,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: ContextAction,
     },
-    /// Check dependencies, providers, Harriet, and integrations
+    /// Check dependencies, providers, and integrations
     Doctor,
     /// Show recent runs from local SQLite store
     History,
@@ -160,7 +160,7 @@ pub enum Commands {
         /// Write the Markdown report to a local file
         #[arg(long)]
         out: Option<std::path::PathBuf>,
-        /// Override profile name (e.g. local-fast, agy)
+        /// Override profile name (e.g. local-fast, hybrid)
         #[arg(long)]
         profile: Option<String>,
     },
@@ -168,7 +168,7 @@ pub enum Commands {
     Craft {
         /// Initial rough idea or feature request
         idea: String,
-        /// Override profile name (e.g. local-fast, agy)
+        /// Override profile name (e.g. local-fast, hybrid)
         #[arg(long)]
         profile: Option<String>,
     },

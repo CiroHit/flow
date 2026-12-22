@@ -3,12 +3,13 @@
 > Keep this file short (under 100 lines). Link detailed rules from `.flow.toml` `[context.rules]`.
 
 ## Architecture
+- `src/cli/` — CLI subcommand handlers.
 - `src/config/` — TOML config resolution (`config.toml` + `.flow.toml`, `ContextConfig`, `ProfileConfig`, `WorkflowConfig`).
 - `src/context/` — `budget.rs` (dynamic sizing from `context_window`), `layer.rs` (`CONTEXT.md`, ADRs, glob rules, `check`), `packer.rs` (symbol-focused truncation, ranked file map), `skills.rs`.
 - `src/engine/` — Orchestrator (`plan`, `step loop`, `handoff`, `complete`, auto-repair on verify failure, `plan.rs` parser, `router.rs` profile/workflow routing).
 - `src/runners/` — `pidev.rs`, `cli.rs`, `native.rs`, `tools.rs`, `usage.rs` (`UsageAdapter` trait for token usage parsing).
-- `src/integrations/` — git, cato, picot, memory, deploy, version adapters.
-- `src/policy/` — harriet integration; `src/benchmark.rs` benchmark manifest/CLI; `src/doctor.rs`, `src/prompts.rs`.
+- `src/integrations/` — git, deploy, version adapters.
+- `src/hooks.rs` — Generic shell hook runner; `src/benchmark.rs` benchmark manifest/CLI; `src/doctor.rs`, `src/prompts.rs`.
 - `src/store/` — SQLite run/phase/event store with token usage columns.
 - `src/ui/` — ANSI CLI output, compact mobile-friendly banners, `format_usage_line`.
 
