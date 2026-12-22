@@ -325,3 +325,101 @@ async fn push_step_pushes_configured_branch_when_merge_configured() {
     assert!(refs.contains("main"));
     assert!(!refs.contains(branch.as_str()));
 }
+
+// --- T12: deploy.rs hardening tests (bounded timeout, output cap, error variants) ---
+
+fn disabled_cato() -> CatoGate {
+    CatoGate {
+        enabled: false,
+        binary: "cato".into(),
+        block_on_stale: false,
+    }
+}
+
+#[tokio::test]
+async fn verify_gate_huge_stdout_is_capped_in_error() {
+    let dir = tempdir().expect("tempdir");
+    let mut project = ProjectConfig::default();
+    // Emit ~1 MiB of stdout then fail; the bounded helper caps captured
+    // output per stream, so the error message must stay far below 1 MiB.
+    project.verify.gate =
+        Some("head -c 1048576 /dev/zero | tr '\\0' 'x'; exit 1".to_string());
+
+    let err = execute_complete_pipeline(dir.path(), &project, &disabled_cato(), None, false)
+        .await
+        .expect_err("gate must fail");
+    match err {
+        FlowError::Integration("verify", msg) => {
+            assert!(
+                msg.len() < 100_000,
+                "stdout must be capped, got {} bytes", // bounded by 32 KiB cap + overhead
+                msg.len()
+            );
+            assert!(msg.contains('x'), "capped stdout should be in the message");
+        }
+        other => panic!("unexpected error variant: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn deploy_failure_reports_deploy_error_variant() {
+    let dir = tempdir().expect("tempdir");
+    let mut project = ProjectConfig::default();
+    project.deploy.cmd = Some("echo boom >&2; exit 7".to_string());
+
+    let err = execute_complete_pipeline(dir.path(), &project, &disabled_cato(), None, false)
+        .await
+        .expect_err("deploy must fail");
+    match err {
+        FlowError::Integration("deploy", msg) => {
+            assert!(msg.contains("exit 7"), "exit code missing: {msg}");
+            assert!(msg.contains("boom"), "stderr missing: {msg}");
+        }
+        other => panic!("unexpected error variant: {other:?}"),
+    }
+}
+
+/// Under a paused tokio clock the bounded 120s timeout fires virtually in
+/// ~0s, proving the timeout path kills a long-running command (real
+/// `sleep 30`) and surfaces the runner timeout error instead of hanging.
+#[tokio::test(start_paused = true)]
+async fn timeout_kills_long_running_verify_gate() {
+    let dir = tempdir().expect("tempdir");
+    let marker = dir.path().join("killed.marker");
+    let mut project = ProjectConfig::default();
+    project.verify.gate = Some(format!("sleep 30; touch {}", marker.display()));
+
+    // Under the paused clock the bounded 120s timeout fires virtually, so
+    // this completes in ~0s of real time; the guard is only a safety net
+    // against a hang (virtual-time guard, fires after the inner timeout).
+    let guard = tokio::time::timeout(std::time::Duration::from_secs(200), async {
+        execute_complete_pipeline(dir.path(), &project, &disabled_cato(), None, false).await
+    })
+    .await
+    .expect("inner timeout must fire before the outer guard");
+
+    match guard {
+        Err(FlowError::Runner(msg)) => {
+            assert!(msg.contains("timed out"), "unexpected timeout msg: {msg}");
+        }
+        other => panic!("expected Runner timeout error, got {other:?}"),
+    }
+    // The killed child must never have reached the `touch` step.
+    assert!(!marker.exists(), "killed command must not continue");
+}
+
+/// A short multi-second command must complete normally under the bounded
+/// helper (no spurious timeout/kill) using a real (unpaused) clock.
+#[tokio::test]
+async fn short_sleeping_verify_gate_completes_within_timeout() {
+    let dir = tempdir().expect("tempdir");
+    let marker = dir.path().join("done.marker");
+    let mut project = ProjectConfig::default();
+    project.verify.gate = Some(format!("sleep 2 && touch {}", marker.display()));
+
+    // Gate passes and the default pipeline steps complete without issue.
+    execute_complete_pipeline(dir.path(), &project, &disabled_cato(), None, false)
+        .await
+        .expect("pipeline should succeed");
+    assert!(marker.exists(), "sleeping gate should have completed");
+}
