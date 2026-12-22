@@ -20,6 +20,8 @@ pub const MAX_TOOL_TURNS_SAFETY_CAP: usize = 100;
 pub const KEEP_RECENT_TOOL_TURNS: usize = 3;
 /// Older tool results exceeding this character threshold are replaced with a compact stub.
 pub const PRUNE_TOOL_OUTPUT_CHARS: usize = 400;
+/// Cap applied to `run_cmd` output injected into kept-recent tool messages (`PERF-V2-02`).
+pub const RUN_CMD_RECENT_OUTPUT_CHARS: usize = 4000;
 /// Repetition guard: minimum repeated substring length (in characters).
 pub const REPETITION_GUARD_MIN_CHARS: usize = 32;
 /// Repetition guard: consecutive identical tail repeats that trigger early-stop.
@@ -740,6 +742,43 @@ pub fn prune_old_tool_results(
     pruned_ids
 }
 
+/// Caps `run_cmd` output injected into recent tool messages, keeping a head slice
+/// and appending a compact truncation stub (`PERF-V2-02`).
+pub fn cap_run_cmd_output(output: &str, max_chars: usize) -> String {
+    let char_len = output.chars().count();
+    if char_len <= max_chars {
+        return output.to_string();
+    }
+    let head: String = output.chars().take(max_chars).collect();
+    format!("{head}\n[output truncated: run_cmd, {char_len} chars]")
+}
+
+/// Per-turn chat-completions request body serialized by reference (`PERF-V2-03`),
+/// avoiding deep clones of the full `messages`/`tools` vectors on every turn.
+#[derive(serde::Serialize)]
+struct TurnRequestBody<'a> {
+    model: &'a str,
+    messages: &'a [Value],
+    temperature: f64,
+    top_p: f64,
+    max_tokens: usize,
+    tools: &'a Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_prompt: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<StreamOptions>,
+}
+
+/// `stream_options` payload (`include_usage: true`).
+#[derive(serde::Serialize)]
+struct StreamOptions {
+    include_usage: bool,
+}
+
 fn normalize_cache_path(path: &str) -> String {
     let trimmed = path.trim();
     trimmed.strip_prefix("./").unwrap_or(trimmed).to_string()
@@ -828,7 +867,7 @@ impl NativeOpenAiRunner {
         &self,
         client: &reqwest::Client,
         url: &str,
-        body: &mut Value,
+        body: &mut TurnRequestBody<'_>,
         use_streaming: &mut bool,
         send_stream_options: &mut bool,
         turn_timeout: Option<Duration>,
@@ -837,17 +876,11 @@ impl NativeOpenAiRunner {
         let mut attempt = 0u32;
         loop {
             let start = Instant::now();
-            if *use_streaming {
-                body["stream"] = Value::Bool(true);
-                if *send_stream_options {
-                    body["stream_options"] = json!({ "include_usage": true });
-                } else if let Some(obj) = body.as_object_mut() {
-                    obj.remove("stream_options");
-                }
-            } else if let Some(obj) = body.as_object_mut() {
-                obj.remove("stream");
-                obj.remove("stream_options");
-            }
+            body.stream = use_streaming.then_some(true);
+            body.stream_options =
+                (*use_streaming && *send_stream_options).then_some(StreamOptions {
+                    include_usage: true,
+                });
 
             let mut req = client.post(url).json(body);
             if *use_streaming {
@@ -971,20 +1004,20 @@ impl PhaseRunner for NativeOpenAiRunner {
                 }
 
                 let _ = events.send(RunEvent::TurnStart).await;
-                let mut body = json!({
-                    "model": self.provider.model,
-                    "messages": messages,
-                    "temperature": self.provider.temperature,
-                    "top_p": self.provider.top_p,
-                    "max_tokens": self.provider.max_tokens,
-                    "tools": tools
-                });
-                if let Some(effort) = reasoning_effort {
-                    body["reasoning_effort"] = Value::String(effort.to_string());
-                }
-                if let Some(cache_prompt) = self.provider.cache_prompt {
-                    body["cache_prompt"] = Value::Bool(cache_prompt);
-                }
+                // `PERF-V2-03`: serialize messages/tools by reference instead of
+                // deep-cloning the full vectors into a fresh body every turn.
+                let mut body = TurnRequestBody {
+                    model: &self.provider.model,
+                    messages: &messages,
+                    temperature: self.provider.temperature,
+                    top_p: self.provider.top_p,
+                    max_tokens: self.provider.max_tokens,
+                    tools: &tools,
+                    reasoning_effort,
+                    cache_prompt: self.provider.cache_prompt,
+                    stream: None,
+                    stream_options: None,
+                };
 
                 let completion = self
                     .post_turn_with_fallback(
@@ -1154,7 +1187,7 @@ impl PhaseRunner for NativeOpenAiRunner {
 
                 // Execute consecutive read-only calls in parallel preserving order;
                 // mutating/shell calls run sequentially and flush preceding batches.
-                let mut results: Vec<(String, String)> = Vec::with_capacity(planned.len());
+                let mut results: Vec<(String, String, bool)> = Vec::with_capacity(planned.len());
                 let mut i = 0;
                 while i < planned.len() {
                     match &planned[i] {
@@ -1177,7 +1210,7 @@ impl PhaseRunner for NativeOpenAiRunner {
                                     is_error: *is_err,
                                 })
                                 .await;
-                            results.push((id.clone(), output.clone()));
+                            results.push((id.clone(), output.clone(), false));
                             i += 1;
                         }
                         PlannedCall::Execute {
@@ -1302,7 +1335,7 @@ impl PhaseRunner for NativeOpenAiRunner {
                                         );
                                     }
                                 }
-                                results.push((call_id, out));
+                                results.push((call_id, out, false));
                             }
                         }
                         PlannedCall::Execute {
@@ -1350,17 +1383,23 @@ impl PhaseRunner for NativeOpenAiRunner {
                                 })
                                 .await;
 
-                            results.push((id.clone(), tool_out));
+                            results.push((id.clone(), tool_out, name == "run_cmd"));
                             i += 1;
                         }
                     }
                 }
 
-                for (call_id, tool_out) in results {
+                for (call_id, tool_out, is_run_cmd) in results {
+                    // `PERF-V2-02`: cap run_cmd output even for kept-recent messages.
+                    let content = if is_run_cmd {
+                        cap_run_cmd_output(&tool_out, RUN_CMD_RECENT_OUTPUT_CHARS)
+                    } else {
+                        tool_out
+                    };
                     messages.push(json!({
                         "role": "tool",
                         "tool_call_id": call_id,
-                        "content": tool_out
+                        "content": content
                     }));
                 }
             }
