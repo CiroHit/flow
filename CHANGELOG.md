@@ -2,6 +2,15 @@
 
 All notable changes to `pi-flow` are documented in this file using [Semantic Versioning](https://semver.org/).
 
+## [1.0.0] - 2026-12-22
+
+First stable release of `flow` (`pi-flow`).
+
+* **Out-of-the-box configuration** (ADR 010): simplified `[providers.*]`, single-runner `[profiles.*]` (`runner`, `allow_skip_permissions`), `[workflows.*]` per-phase routing, and generic `[hooks]` (ADR 009) replacing hardcoded personal integrations.
+* **Safe execution & contracts** (ADR 011, 012): typed `ToolAccess` (`Full | ReadOnly`) contract across runners, engine-owned `RunControlState`, bounded async `run_cmd_bounded` for verify/deploy gates, symlink-escape protection, and exact `PLAN.md` task ticking.
+* **Language-agnostic guardrails**: `max_turns_per_step`, `plan_gate_mode` (`warn`/`block`), compact multi-language `verify_extract` (`auto`, `generic`, `cargo`, `ts`, `python`, `java`), and static prompt prefix caching.
+* **CLI & docs**: refactored `src/main.rs` and `src/engine/mod.rs` (`plan_io` extracted), removed legacy positional routing, added full regression tests, rewrote `README.md` and `docs/manual.md`, and synchronized `CONTEXT.md` + ADRs 001–012.
+
 ## [0.21.0] - 2026-12-22
 
 - Release v0.21.0
