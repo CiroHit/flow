@@ -1,7 +1,12 @@
 # ADR 004: Multi-phase profile and workflow routing (local, hybrid, agy, native)
 
-- **Status**: accepted
+- **Status**: superseded by [ADR 010](010-simplified-config-and-phase-routing.md)
 - **Date**: 2026-12-20
+
+> **Note**: Superseded by [ADR 010](010-simplified-config-and-phase-routing.md),
+> which replaces per-phase `*_runner` keys on `ProfileConfig` with single-runner
+> profiles, per-phase `[workflows.*]` routing, isolated per-phase provider
+> resolution, and the `native:local` default. Retained for historical context.
 
 ## Context
 Different LLM agents excel at different phases of the flow workflow: CLI coding
