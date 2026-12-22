@@ -4,8 +4,6 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-pub use crate::engine::state::RunControlState as RenderStats;
-
 use crate::runners::RunEvent;
 use crate::ui::{color, format_turn_banner};
 
@@ -152,9 +150,8 @@ pub fn format_markdown_line(line: &str, in_code_block: &mut bool) -> String {
     format_inline_md(clean)
 }
 
-pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<RenderStats> {
+pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut stats = RenderStats::default();
         let mut in_thinking = false;
         let mut think_count: usize = 0;
         let mut in_text = false;
@@ -187,7 +184,6 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<Re
         while let Some(ev) = rx.recv().await {
             match ev {
                 RunEvent::TurnStart => {
-                    stats.on_turn_start();
                     end_thinking(&mut in_thinking, &mut think_count);
                     if in_text {
                         flush_text(&mut in_text, &mut line_buf, &mut in_code_block);
@@ -231,7 +227,6 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<Re
                     let _ = io::stdout().flush();
                 }
                 RunEvent::ToolStart { tool, hint } => {
-                    stats.on_tool_start(&tool, hint.as_deref());
                     saw_activity = true;
                     end_thinking(&mut in_thinking, &mut think_count);
                     if in_text {
@@ -243,7 +238,6 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<Re
                     }
                 }
                 RunEvent::ToolEnd { tool, is_error } => {
-                    stats.on_tool_end(&tool, is_error);
                     if is_error {
                         end_thinking(&mut in_thinking, &mut think_count);
                         eprintln!("{}", color::err(&format!("  ! [{tool}] error")));
@@ -263,12 +257,6 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<Re
                     completion_tokens,
                     reasoning_tokens,
                 } => {
-                    stats.on_usage(
-                        prompt_tokens,
-                        cached_tokens,
-                        completion_tokens,
-                        reasoning_tokens,
-                    );
                     end_thinking(&mut in_thinking, &mut think_count);
                     println!(
                         "{}",
@@ -287,7 +275,6 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<Re
         if in_text || !line_buf.is_empty() {
             flush_text(&mut in_text, &mut line_buf, &mut in_code_block);
         }
-        stats
     })
 }
 

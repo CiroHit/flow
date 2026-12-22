@@ -985,8 +985,17 @@ async fn invoke_phase(
     step_thinking: &str,
     max_turns: Option<usize>,
 ) -> Result<RunControlState, FlowError> {
-    let (tx, rx) = mpsc::channel::<RunEvent>(64);
-    let ui_task = spawn_console_renderer(rx);
+    let (tx, mut rx) = mpsc::channel::<RunEvent>(64);
+    let (ui_tx, ui_rx) = mpsc::channel::<RunEvent>(64);
+    let ui_task = spawn_console_renderer(ui_rx);
+    let state_task = tokio::spawn(async move {
+        let mut state = RunControlState::default();
+        while let Some(ev) = rx.recv().await {
+            state.on_event(&ev);
+            let _ = ui_tx.send(ev).await;
+        }
+        state
+    });
     let (thinking, disable_extensions, disable_mcp) = match phase {
         PhaseKind::Step => {
             let t = if step_thinking.trim().is_empty() {
@@ -1014,7 +1023,8 @@ async fn invoke_phase(
         max_turns,
     };
     let res = runner.run(req, tx).await;
-    let stats = ui_task.await.unwrap_or_default();
+    let stats = state_task.await.unwrap_or_default();
+    let _ = ui_task.await;
     res.map(|_| stats)
 }
 
