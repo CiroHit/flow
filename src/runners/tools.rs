@@ -308,19 +308,36 @@ pub(crate) const RUN_CMD_TIMEOUT: Duration = Duration::from_secs(120);
 /// keeps the same `exit=`/`stdout:`/`stderr:` shape, with stdout/stderr now
 /// truncated to the cap.
 pub(crate) async fn run_cmd_bounded(repo_dir: &Path, cmd: &str) -> Result<String, FlowError> {
-    use tokio::io::{AsyncRead, AsyncReadExt};
+    let (status, stdout, stderr) = run_cmd_bounded_raw(repo_dir, cmd).await?;
+    let exit = status.code().unwrap_or(1);
+    Ok(format!(
+        "exit={}\nstdout:\n{}\nstderr:\n{}",
+        exit,
+        String::from_utf8_lossy(&stdout),
+        String::from_utf8_lossy(&stderr)
+    ))
+}
 
-    async fn drain_limited<R>(mut pipe: Option<R>, cap: usize) -> Vec<u8>
-    where
-        R: AsyncRead + Unpin,
-    {
-        let mut buf = Vec::new();
-        if let Some(ref mut p) = pipe {
-            let _ = p.take(cap as u64).read_to_end(&mut buf).await;
-        }
-        buf
+async fn drain_limited<R>(mut pipe: Option<R>, cap: usize) -> Vec<u8>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::new();
+    if let Some(ref mut p) = pipe {
+        let _ = p.take(cap as u64).read_to_end(&mut buf).await;
     }
+    buf
+}
 
+/// Low-level bounded async process helper: same guarantees as
+/// [`run_cmd_bounded`] (timeout, output cap, `kill_on_drop`) but returns the
+/// raw exit status plus capped stdout/stderr bytes, so callers can build
+/// their own error shapes.
+pub(crate) async fn run_cmd_bounded_raw(
+    repo_dir: &Path,
+    cmd: &str,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), FlowError> {
     let mut child = tokio::process::Command::new("bash")
         .arg("-c")
         .arg(cmd)
@@ -345,13 +362,7 @@ pub(crate) async fn run_cmd_bounded(repo_dir: &Path, cmd: &str) -> Result<String
         })?;
     let status = status?;
 
-    let exit = status.code().unwrap_or(1);
-    Ok(format!(
-        "exit={}\nstdout:\n{}\nstderr:\n{}",
-        exit,
-        String::from_utf8_lossy(&stdout),
-        String::from_utf8_lossy(&stderr)
-    ))
+    Ok((status, stdout, stderr))
 }
 
 fn run_git(repo_dir: &Path, args: &[&str]) -> Result<String, FlowError> {
