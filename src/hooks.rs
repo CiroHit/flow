@@ -50,6 +50,15 @@ impl HookOutcome {
 ///   - `enforce` mode with `fail_open = false`: block.
 ///   - `enforce` mode with `fail_open = true`: allow.
 pub async fn run_hook(hook: &HookConfig) -> HookOutcome {
+    let timeout = if hook.timeout_sec == 0 {
+        None
+    } else {
+        Some(Duration::from_secs(hook.timeout_sec))
+    };
+    run_hook_with_timeout(hook, timeout).await
+}
+
+async fn run_hook_with_timeout(hook: &HookConfig, timeout: Option<Duration>) -> HookOutcome {
     if !hook.is_configured() {
         return HookOutcome::silent_allow();
     }
@@ -84,10 +93,9 @@ pub async fn run_hook(hook: &HookConfig) -> HookOutcome {
         (stdout, stderr, status)
     };
 
-    let (stdout, stderr, status) = if hook.timeout_sec == 0 {
-        wait_fut.await
-    } else {
-        match tokio::time::timeout(Duration::from_secs(hook.timeout_sec), wait_fut).await {
+    let (stdout, stderr, status) = match timeout {
+        None => wait_fut.await,
+        Some(duration) => match tokio::time::timeout(duration, wait_fut).await {
             Ok(res) => res,
             Err(_) => {
                 let _ = child.start_kill();
@@ -100,7 +108,7 @@ pub async fn run_hook(hook: &HookConfig) -> HookOutcome {
                     String::new(),
                 );
             }
-        }
+        },
     };
 
     let status = match status {
@@ -289,8 +297,12 @@ mod tests {
     #[tokio::test]
     async fn timeout_kills_hook_and_blocks_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
-        let script = write_script(&dir, "sleep 5");
-        let out = run_hook(&hook(&script, HookMode::Enforce, 1, 1024, false)).await;
+        let script = write_script(&dir, "sleep 1");
+        let out = run_hook_with_timeout(
+            &hook(&script, HookMode::Enforce, 1, 1024, false),
+            Some(Duration::from_millis(200)),
+        )
+        .await;
         assert!(!out.allowed);
         assert!(out.timed_out);
     }
@@ -298,8 +310,12 @@ mod tests {
     #[tokio::test]
     async fn timeout_allows_fail_open() {
         let dir = tempfile::tempdir().unwrap();
-        let script = write_script(&dir, "sleep 5");
-        let out = run_hook(&hook(&script, HookMode::Enforce, 1, 1024, true)).await;
+        let script = write_script(&dir, "sleep 1");
+        let out = run_hook_with_timeout(
+            &hook(&script, HookMode::Enforce, 1, 1024, true),
+            Some(Duration::from_millis(200)),
+        )
+        .await;
         assert!(out.allowed);
         assert!(out.timed_out);
     }
