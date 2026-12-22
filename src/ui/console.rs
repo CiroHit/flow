@@ -240,11 +240,18 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()
                     }
                     line_buf.push_str(&delta);
                     let mut flushed_line = false;
-                    while let Some(nl) = line_buf.find('\n') {
-                        let line = line_buf[..nl].to_string();
-                        line_buf.drain(..=nl);
-                        println!("{}", format_markdown_line(&line, &mut in_code_block));
+                    let mut start = 0;
+                    while let Some(nl) = line_buf[start..].find('\n') {
+                        let nl = start + nl;
+                        println!(
+                            "{}",
+                            format_markdown_line(&line_buf[start..nl], &mut in_code_block)
+                        );
                         flushed_line = true;
+                        start = nl + 1;
+                    }
+                    if start > 0 {
+                        line_buf.drain(..start);
                     }
                     if flushed_line {
                         let _ = io::stdout().flush();
