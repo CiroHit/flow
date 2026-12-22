@@ -630,6 +630,56 @@ async fn system_user_split_cache_prompt_and_thinking_mapping() {
 }
 
 #[tokio::test]
+async fn system_user_split_on_requirement_user_request_and_user_idea_markers() {
+    let dir = tempdir().expect("tempdir");
+    let cases = [
+        "Static rules.\nRequirement: implement T1.",
+        "Static rules.\nUser request: add a flag.",
+        "Static rules.\nUser idea: a small CLI.",
+    ];
+    for prompt in cases {
+        let (url, cap) = spawn_mock_openai(MockMode::Direct).await;
+        let mut cfg = ProviderConfig::default_local();
+        cfg.base_url = url;
+        let runner = NativeOpenAiRunner::new("native:mock", cfg);
+        let (tx, _rx) = mpsc::channel(16);
+        runner
+            .run(
+                PhaseRequest {
+                    phase: PhaseKind::Step,
+                    prompt: prompt.into(),
+                    repo_dir: dir.path().to_path_buf(),
+                    skills_dir: None,
+                    disable_default_skills: false,
+                    disable_extensions: false,
+                    disable_mcp: false,
+                    tool_access: ToolAccess::Full,
+                    thinking: None,
+                    timeout_sec: 5,
+                    max_turns: None,
+                },
+                tx,
+            )
+            .await
+            .expect("should succeed");
+        let body = cap.lock().await.clone().expect("captured body");
+        let msgs = body["messages"].as_array().expect("messages array");
+        assert_eq!(
+            msgs.len(),
+            2,
+            "prompt should split into system+user: {prompt}"
+        );
+        assert_eq!(msgs[0]["role"], "system");
+        assert_eq!(msgs[0]["content"].as_str().unwrap(), "Static rules.");
+        assert_eq!(msgs[1]["role"], "user");
+        assert_eq!(
+            msgs[1]["content"].as_str().unwrap(),
+            prompt.split_once('\n').unwrap().1
+        );
+    }
+}
+
+#[tokio::test]
 async fn malformed_and_truncated_tool_args_return_explicit_error() {
     #[derive(Clone)]
     struct ScriptedState {
@@ -1300,4 +1350,121 @@ fn pooled_http_client_succeeds_and_reuses_same_timeout() {
     let c1 = pooled_http_client(42).expect("client 1");
     let c2 = pooled_http_client(42).expect("client 2");
     let _ = (c1, c2);
+}
+
+#[tokio::test]
+async fn sse_streaming_state_cached_across_steps() {
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+
+    let dir = tempdir().expect("tempdir");
+    async fn handler() -> impl IntoResponse {
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"cached\"}}]}\n\ndata: [DONE]\n\n"
+                .to_string(),
+        )
+    }
+    let app = Router::new().route("/chat/completions", post(handler));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut cfg = ProviderConfig::default_local();
+    cfg.base_url = format!("http://{addr}");
+    let runner = NativeOpenAiRunner::new("native:cached", cfg);
+
+    // Two sequential steps must both stream, without re-probing state.
+    for _ in 0..2 {
+        let (tx, _rx) = mpsc::channel(16);
+        let res = runner
+            .run(
+                PhaseRequest {
+                    phase: PhaseKind::Step,
+                    prompt: "hi".into(),
+                    repo_dir: dir.path().to_path_buf(),
+                    skills_dir: None,
+                    disable_default_skills: false,
+                    disable_extensions: false,
+                    disable_mcp: false,
+                    tool_access: ToolAccess::Full,
+                    thinking: None,
+                    timeout_sec: 5,
+                    max_turns: None,
+                },
+                tx,
+            )
+            .await
+            .expect("step should succeed");
+        assert_eq!(res.output_text, "cached");
+    }
+
+    // The runner-level flags stay enabled after successful streaming steps.
+    let flags = runner
+        .streaming_flags
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    assert!(flags.use_streaming);
+    assert!(flags.send_stream_options);
+}
+
+#[tokio::test]
+async fn sse_read_idle_timeout_tolerates_short_silent_gap() {
+    // Stream emits its first chunk, stays idle past a hard per-turn budget
+    // (the read-idle floor is SSE_READ_IDLE_FLOOR = 5s), then completes:
+    // the runner must not kill an active-but-idle stream.
+    let dir = tempdir().expect("tempdir");
+    async fn handler() -> axum::response::Response {
+        let body = axum::body::Body::from_stream(idle_gap_sse_stream());
+        axum::response::Response::builder()
+            .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
+            .body(body)
+            .expect("build response")
+    }
+    let app = Router::new().route("/chat/completions", post(handler));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut cfg = ProviderConfig::default_local();
+    cfg.base_url = format!("http://{addr}");
+    let runner = NativeOpenAiRunner::new("native:idle", cfg);
+    let (tx, _rx) = mpsc::channel(16);
+    let res = runner
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "hi".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tool_access: ToolAccess::Full,
+                thinking: None,
+                timeout_sec: 5,
+                max_turns: None,
+            },
+            tx,
+        )
+        .await
+        .expect("read-idle timeout must not kill active stream");
+    assert_eq!(res.output_text, "slow but alive");
+}
+
+/// SSE stream emitting its chunks; the idle gap below keeps the stream alive
+/// past a hard per-turn budget (read-idle floor is 5s) before it ends.
+fn idle_gap_sse_stream(
+) -> impl tokio_stream::Stream<Item = Result<axum::body::Bytes, std::io::Error>> + Unpin {
+    tokio_stream::iter(vec![
+        Ok(axum::body::Bytes::from(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"slow but alive\"}}]}\n\n",
+        )),
+        Ok(axum::body::Bytes::from("data: [DONE]\n\n")),
+    ])
 }

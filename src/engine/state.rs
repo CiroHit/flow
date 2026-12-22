@@ -1,6 +1,9 @@
 //! Engine-owned run control state: collects turn/token counters and bash/edit
 //! tracking from the runner event stream.
 
+use std::collections::HashMap;
+use std::time::Instant;
+
 use crate::runners::RunEvent;
 
 fn is_shell_tool(tool: &str) -> bool {
@@ -23,15 +26,34 @@ pub struct RunControlState {
     pub completion_tokens: u64,
     pub reasoning_tokens: u64,
     pub llm_ttft_ms: u64,
+    /// Total ToolStart→ToolEnd wall time in milliseconds.
+    pub tools_ms: u64,
     pub last_bash_ok_cmd: Option<String>,
     pub edited_after_bash: bool,
     /// Bash command hint seen at ToolStart, not yet confirmed by ToolEnd.
     pending_bash_cmd: Option<String>,
+    /// Set at TurnStart; consumed by the first Thinking/TextDelta/ToolStart.
+    turn_started_at: Option<Instant>,
+    /// True when the current turn's ttft was already measured from the stream.
+    turn_ttft_measured: bool,
+    /// ToolStart timestamps per tool name, awaiting ToolEnd.
+    tool_started_at: HashMap<String, Instant>,
 }
 
 impl RunControlState {
     pub fn on_turn_start(&mut self) {
         self.turns += 1;
+        self.turn_started_at = Some(Instant::now());
+        self.turn_ttft_measured = false;
+    }
+
+    /// Record time-to-first-token for the current turn (TurnStart → first
+    /// Thinking/TextDelta/ToolStart), at most once per turn.
+    fn record_ttft(&mut self) {
+        if let Some(started) = self.turn_started_at.take() {
+            self.llm_ttft_ms += started.elapsed().as_millis() as u64;
+            self.turn_ttft_measured = true;
+        }
     }
 
     pub fn on_event(&mut self, ev: &RunEvent) {
@@ -53,16 +75,24 @@ impl RunControlState {
             RunEvent::Info(msg) => {
                 if let Some(raw) = msg.strip_prefix("llm_ttft_ms=") {
                     if let Ok(ms) = raw.trim().parse::<u64>() {
-                        self.llm_ttft_ms += ms;
+                        // Prefer stream-measured ttft when available.
+                        if !self.turn_ttft_measured {
+                            self.llm_ttft_ms += ms;
+                        }
                     }
                 }
             }
-            RunEvent::Thinking | RunEvent::TextDelta(_) | RunEvent::Error(_) => {}
+            RunEvent::Thinking => self.record_ttft(),
+            RunEvent::TextDelta(_) => self.record_ttft(),
+            RunEvent::Error(_) => {}
         }
     }
 
     pub fn on_tool_start(&mut self, tool: &str, hint: Option<&str>) {
         self.tool_calls += 1;
+        self.record_ttft();
+        self.tool_started_at
+            .insert(tool.to_string(), Instant::now());
         if is_shell_tool(tool) {
             self.pending_bash_cmd = hint.map(String::from);
         } else if is_edit_tool(tool) && self.last_bash_ok_cmd.is_some() {
@@ -71,6 +101,9 @@ impl RunControlState {
     }
 
     pub fn on_tool_end(&mut self, tool: &str, is_error: bool) {
+        if let Some(started) = self.tool_started_at.remove(tool) {
+            self.tools_ms += started.elapsed().as_millis() as u64;
+        }
         if !is_shell_tool(tool) {
             return;
         }
@@ -205,6 +238,48 @@ mod tests {
             assert!(!s.edited_after_bash);
             assert!(is_already_verified(&s, "cargo test"));
         }
+    }
+
+    #[test]
+    fn measures_tools_ms_and_stream_ttft() {
+        let mut s = RunControlState::default();
+        s.on_event(&RunEvent::TurnStart);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        // First Thinking consumes the TurnStart timestamp as ttft.
+        s.on_event(&RunEvent::Thinking);
+        assert!(
+            s.llm_ttft_ms >= 5,
+            "ttft should be measured: {}",
+            s.llm_ttft_ms
+        );
+        assert!(s.turn_ttft_measured);
+        // A runner-reported ttft is ignored once measured from the stream.
+        s.on_event(&RunEvent::Info("llm_ttft_ms=9999".into()));
+        assert!(s.llm_ttft_ms < 9000);
+
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        s.on_event(&RunEvent::ToolStart {
+            tool: "bash".into(),
+            hint: Some("sleep 0.01".into()),
+        });
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        s.on_event(&RunEvent::ToolEnd {
+            tool: "bash".into(),
+            is_error: false,
+        });
+        assert!(
+            s.tools_ms >= 5,
+            "tools_ms should be measured: {}",
+            s.tools_ms
+        );
+
+        // Next TurnStart re-enables ttft measurement; ToolStart alone counts.
+        s.on_event(&RunEvent::TurnStart);
+        s.on_event(&RunEvent::ToolStart {
+            tool: "edit".into(),
+            hint: Some("src/lib.rs".into()),
+        });
+        assert!(s.turn_ttft_measured);
     }
 
     #[test]

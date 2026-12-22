@@ -147,15 +147,32 @@ pub async fn collect_checks(cfg: &ResolvedConfig) -> Vec<CheckItem> {
         fix: (!git_ok).then(|| fix_hint_for_binary("git")),
     });
 
-    // Check only CLI binaries used by active workflow/profile phases.
-    for bin in required_binaries(cfg) {
-        let (ok, det) = check_binary(bin).await;
-        items.push(CheckItem {
-            name: format!("bin:{bin}"),
-            ok,
-            detail: det,
-            fix: (!ok).then(|| fix_hint_for_binary(bin)),
-        });
+    // Check only CLI binaries used by active workflow/profile phases,
+    // running checks concurrently while preserving deterministic sorted order.
+    let binaries: Vec<&'static str> = required_binaries(cfg).into_iter().collect();
+    if !binaries.is_empty() {
+        let mut results: Vec<Option<CheckItem>> = vec![None; binaries.len()];
+        let mut join_set = JoinSet::new();
+
+        for (idx, bin) in binaries.into_iter().enumerate() {
+            join_set.spawn(async move {
+                let (ok, det) = check_binary(bin).await;
+                let item = CheckItem {
+                    name: format!("bin:{bin}"),
+                    ok,
+                    detail: det,
+                    fix: (!ok).then(|| fix_hint_for_binary(bin)),
+                };
+                (idx, item)
+            });
+        }
+
+        while let Some(joined) = join_set.join_next().await {
+            if let Ok((idx, item)) = joined {
+                results[idx] = Some(item);
+            }
+        }
+        items.extend(results.into_iter().flatten());
     }
 
     // Check only native:<name> providers used by active workflow/profile phases,

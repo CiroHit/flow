@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -20,10 +20,14 @@ pub const MAX_TOOL_TURNS_SAFETY_CAP: usize = 100;
 pub const KEEP_RECENT_TOOL_TURNS: usize = 3;
 /// Older tool results exceeding this character threshold are replaced with a compact stub.
 pub const PRUNE_TOOL_OUTPUT_CHARS: usize = 400;
+/// Cap applied to `run_cmd` output injected into kept-recent tool messages (`PERF-V2-02`).
+pub const RUN_CMD_RECENT_OUTPUT_CHARS: usize = 4000;
 /// Repetition guard: minimum repeated substring length (in characters).
 pub const REPETITION_GUARD_MIN_CHARS: usize = 32;
 /// Repetition guard: consecutive identical tail repeats that trigger early-stop.
 pub const REPETITION_GUARD_MAX_REPEATS: usize = 5;
+/// Floor for the SSE read-idle timeout so short bursts between tokens are never fatal.
+const SSE_READ_IDLE_FLOOR: Duration = Duration::from_secs(5);
 /// Maximum tail window scanned by the repetition guard (in characters).
 const REPETITION_GUARD_WINDOW_CHARS: usize = 4096;
 
@@ -55,57 +59,81 @@ pub fn pooled_http_client(timeout_sec: u64) -> Result<reqwest::Client, FlowError
     Ok(entry.clone())
 }
 
+/// Incremental repetition-loop detector for streamed text.
+///
+/// Keeps a bounded tail window of characters (`REPETITION_GUARD_WINDOW_CHARS`)
+/// and checks candidate periods against that tail only, so per-chunk invocation
+/// never allocates a char-offset table nor rescans the full buffer from scratch.
+pub struct RepetitionGuard {
+    min_pattern_chars: usize,
+    min_repeats: usize,
+    tail: Vec<char>,
+}
+
+impl RepetitionGuard {
+    pub fn new(min_pattern_chars: usize, min_repeats: usize) -> Self {
+        Self {
+            min_pattern_chars,
+            min_repeats,
+            tail: Vec::new(),
+        }
+    }
+
+    /// Appends streamed text, trimming the buffer to the bounded tail window.
+    pub fn push_str(&mut self, text: &str) {
+        if self.min_pattern_chars == 0 || self.min_repeats < 2 {
+            return;
+        }
+        self.tail.extend(text.chars());
+        if self.tail.len() > REPETITION_GUARD_WINDOW_CHARS {
+            let excess = self.tail.len() - REPETITION_GUARD_WINDOW_CHARS;
+            self.tail.drain(..excess);
+        }
+    }
+
+    /// Returns `true` when the tail ends with a pattern of at least
+    /// `min_pattern_chars` characters repeated `min_repeats` consecutive times.
+    pub fn detected(&self) -> bool {
+        if self.min_pattern_chars == 0 || self.min_repeats < 2 {
+            return false;
+        }
+        let n = self.tail.len();
+        let max_period = n / self.min_repeats;
+        if max_period < self.min_pattern_chars {
+            return false;
+        }
+        // Cheap early exit: candidate periods must fit the observed tail.
+        // Each candidate fails fast on the first non-matching repeat slice.
+        for period in self.min_pattern_chars..=max_period {
+            let last = &self.tail[n - period..];
+            let mut all_match = true;
+            for r in 1..self.min_repeats {
+                let start = n - period * (r + 1);
+                if self.tail[start..start + period] != *last {
+                    all_match = false;
+                    break;
+                }
+            }
+            if all_match {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Clears the buffered tail window.
+    pub fn reset(&mut self) {
+        self.tail.clear();
+    }
+}
+
 /// Detects obvious consecutive repetition loops at the tail of streamed text.
 /// Returns `true` when any substring of length `>= min_pattern_chars` repeats
 /// at least `min_repeats` consecutive times at the end of `text`.
 pub fn detect_repetition_loop(text: &str, min_pattern_chars: usize, min_repeats: usize) -> bool {
-    if min_pattern_chars == 0 || min_repeats < 2 {
-        return false;
-    }
-    let min_total = min_pattern_chars.saturating_mul(min_repeats);
-    let total_chars = text.chars().count();
-    if total_chars < min_total {
-        return false;
-    }
-    // Slice to the bounded tail window on a valid UTF-8 boundary.
-    let skip_chars = total_chars.saturating_sub(REPETITION_GUARD_WINDOW_CHARS);
-    let start_byte = text
-        .char_indices()
-        .nth(skip_chars)
-        .map(|(idx, _)| idx)
-        .unwrap_or(0);
-    let bytes = &text.as_bytes()[start_byte..];
-    let window_chars = total_chars - skip_chars;
-    let max_period = window_chars / min_repeats;
-    if max_period < min_pattern_chars {
-        return false;
-    }
-    // Collect char byte offsets inside the bounded tail so comparisons respect UTF-8 boundaries.
-    let mut char_offsets: Vec<usize> = Vec::with_capacity(window_chars + 1);
-    for (idx, _) in text[start_byte..].char_indices() {
-        char_offsets.push(idx);
-    }
-    char_offsets.push(bytes.len());
-
-    let n = window_chars;
-    for period_chars in min_pattern_chars..=max_period {
-        let p_start = char_offsets[n - period_chars];
-        let p_end = char_offsets[n];
-        let pattern = &bytes[p_start..p_end];
-        let mut all_match = true;
-        for r in 1..min_repeats {
-            let r_start = char_offsets[n - period_chars * (r + 1)];
-            let r_end = char_offsets[n - period_chars * r];
-            if &bytes[r_start..r_end] != pattern {
-                all_match = false;
-                break;
-            }
-        }
-        if all_match {
-            return true;
-        }
-    }
-    false
+    let mut guard = RepetitionGuard::new(min_pattern_chars, min_repeats);
+    guard.push_str(text);
+    guard.detected()
 }
 
 #[derive(Default)]
@@ -133,6 +161,11 @@ fn error_mentions_stream_options(status: reqwest::StatusCode, body: &str) -> boo
     }
     let lower = body.to_ascii_lowercase();
     lower.contains("stream_options") || lower.contains("include_usage")
+}
+
+/// Strips a single trailing CR from an SSE line (newline already excluded by slicing).
+fn strip_cr(line: &[u8]) -> &[u8] {
+    line.strip_suffix(b"\r").unwrap_or(line)
 }
 
 fn error_rejects_streaming(status: reqwest::StatusCode, body: &str) -> bool {
@@ -175,12 +208,16 @@ fn parse_non_stream_json_turn(
 async fn consume_sse_stream_bytes(
     mut resp: reqwest::Response,
     start: Instant,
-    turn_timeout: Option<Duration>,
+    read_idle_timeout: Option<Duration>,
     events: &mpsc::Sender<RunEvent>,
 ) -> Result<TurnCompletion, FlowError> {
-    let mut byte_buf: Vec<u8> = Vec::new();
+    let mut byte_buf: Vec<u8> = Vec::with_capacity(8 * 1024);
     let mut content_buf = String::new();
     let mut reasoning_buf = String::new();
+    let mut reasoning_guard =
+        RepetitionGuard::new(REPETITION_GUARD_MIN_CHARS, REPETITION_GUARD_MAX_REPEATS);
+    let mut content_guard =
+        RepetitionGuard::new(REPETITION_GUARD_MIN_CHARS, REPETITION_GUARD_MAX_REPEATS);
     let mut tool_calls_by_index: BTreeMap<usize, AssembledToolCall> = BTreeMap::new();
     let mut finish_reason = String::new();
     let mut usage: Option<RunEvent> = None;
@@ -190,20 +227,14 @@ async fn consume_sse_stream_bytes(
     let mut done = false;
 
     while !done {
-        let next_chunk = if let Some(limit) = turn_timeout {
-            let elapsed = start.elapsed();
-            if elapsed >= limit {
-                return Err(FlowError::Runner(format!(
-                    "provider stream timed out after {}s",
-                    limit.as_secs()
-                )));
-            }
-            let remaining = limit - elapsed;
-            match tokio::time::timeout(remaining, resp.chunk()).await {
+        // `PERF-V2-10`: read-idle timeout — a slow-but-active stream (chunks
+        // keep arriving) is never killed; only a silent socket times out.
+        let next_chunk = if let Some(limit) = read_idle_timeout {
+            match tokio::time::timeout(limit, resp.chunk()).await {
                 Ok(res) => res,
                 Err(_) => {
                     return Err(FlowError::Runner(format!(
-                        "provider stream timed out after {}s",
+                        "provider stream idle for over {}s",
                         limit.as_secs()
                     )));
                 }
@@ -224,27 +255,41 @@ async fn consume_sse_stream_bytes(
 
         byte_buf.extend_from_slice(&chunk);
 
-        while let Some(nl_pos) = byte_buf.iter().position(|&b| b == b'\n') {
-            let line_bytes: Vec<u8> = byte_buf.drain(..=nl_pos).collect();
-            let line = String::from_utf8_lossy(&line_bytes);
-            if process_sse_line(
-                line.trim_end_matches(&['\r', '\n'][..]),
-                start,
-                &mut content_buf,
-                &mut reasoning_buf,
-                &mut tool_calls_by_index,
-                &mut finish_reason,
-                &mut usage,
-                &mut ttft_ms,
-                &mut emitted_thinking,
-                &mut early_stopped,
-                &mut done,
-                events,
-            )
-            .await
-            {
-                break;
+        // `PERF-V2-11`: slice-based line scanning — no per-line Vec drain;
+        // the unprocessed remainder is copied once when the buffer is compacted.
+        let mut line_start = 0usize;
+        for (i, &b) in byte_buf.iter().enumerate() {
+            if b == b'\n' {
+                let line = &byte_buf[line_start..i];
+                let line = String::from_utf8_lossy(strip_cr(line));
+                if process_sse_line(
+                    &line,
+                    start,
+                    &mut content_buf,
+                    &mut reasoning_buf,
+                    &mut reasoning_guard,
+                    &mut content_guard,
+                    &mut tool_calls_by_index,
+                    &mut finish_reason,
+                    &mut usage,
+                    &mut ttft_ms,
+                    &mut emitted_thinking,
+                    &mut early_stopped,
+                    &mut done,
+                    events,
+                )
+                .await
+                {
+                    break;
+                }
+                line_start = i + 1;
             }
+        }
+        if done || early_stopped {
+            break;
+        }
+        if line_start > 0 {
+            byte_buf.drain(..line_start);
         }
     }
 
@@ -256,6 +301,8 @@ async fn consume_sse_stream_bytes(
             start,
             &mut content_buf,
             &mut reasoning_buf,
+            &mut reasoning_guard,
+            &mut content_guard,
             &mut tool_calls_by_index,
             &mut finish_reason,
             &mut usage,
@@ -320,6 +367,8 @@ async fn process_sse_line(
     start: Instant,
     content_buf: &mut String,
     reasoning_buf: &mut String,
+    reasoning_guard: &mut RepetitionGuard,
+    content_guard: &mut RepetitionGuard,
     tool_calls_by_index: &mut BTreeMap<usize, AssembledToolCall>,
     finish_reason: &mut String,
     usage: &mut Option<RunEvent>,
@@ -381,11 +430,8 @@ async fn process_sse_line(
             let _ = events.send(RunEvent::Thinking).await;
         }
         reasoning_buf.push_str(rc);
-        if detect_repetition_loop(
-            reasoning_buf,
-            REPETITION_GUARD_MIN_CHARS,
-            REPETITION_GUARD_MAX_REPEATS,
-        ) {
+        reasoning_guard.push_str(rc);
+        if reasoning_guard.detected() {
             *early_stopped = true;
             *finish_reason = "repetition_guard".to_string();
             *done = true;
@@ -407,12 +453,9 @@ async fn process_sse_line(
             *ttft_ms = Some(start.elapsed().as_millis() as u64);
         }
         content_buf.push_str(content);
+        content_guard.push_str(content);
         let _ = events.send(RunEvent::TextDelta(content.to_string())).await;
-        if detect_repetition_loop(
-            content_buf,
-            REPETITION_GUARD_MIN_CHARS,
-            REPETITION_GUARD_MAX_REPEATS,
-        ) {
+        if content_guard.detected() {
             *early_stopped = true;
             *finish_reason = "repetition_guard".to_string();
             *done = true;
@@ -477,6 +520,10 @@ pub async fn parse_sse_payload_str(
 ) -> TurnCompletion {
     let mut content_buf = String::new();
     let mut reasoning_buf = String::new();
+    let mut reasoning_guard =
+        RepetitionGuard::new(REPETITION_GUARD_MIN_CHARS, REPETITION_GUARD_MAX_REPEATS);
+    let mut content_guard =
+        RepetitionGuard::new(REPETITION_GUARD_MIN_CHARS, REPETITION_GUARD_MAX_REPEATS);
     let mut tool_calls_by_index: BTreeMap<usize, AssembledToolCall> = BTreeMap::new();
     let mut finish_reason = String::new();
     let mut usage: Option<RunEvent> = None;
@@ -491,6 +538,8 @@ pub async fn parse_sse_payload_str(
             start,
             &mut content_buf,
             &mut reasoning_buf,
+            &mut reasoning_guard,
+            &mut content_guard,
             &mut tool_calls_by_index,
             &mut finish_reason,
             &mut usage,
@@ -569,6 +618,9 @@ const DYNAMIC_SECTION_MARKERS: &[&str] = &[
     "\n## Last Verify Failure",
     "\n## Goal",
     "\n## Task",
+    "\nRequirement:",
+    "\nUser request:",
+    "\nUser idea:",
 ];
 
 /// Splits a prompt into an optional static `system` prefix and a dynamic `user` suffix.
@@ -703,6 +755,43 @@ pub fn prune_old_tool_results(
     pruned_ids
 }
 
+/// Caps `run_cmd` output injected into recent tool messages, keeping a head slice
+/// and appending a compact truncation stub (`PERF-V2-02`).
+pub fn cap_run_cmd_output(output: &str, max_chars: usize) -> String {
+    let char_len = output.chars().count();
+    if char_len <= max_chars {
+        return output.to_string();
+    }
+    let head: String = output.chars().take(max_chars).collect();
+    format!("{head}\n[output truncated: run_cmd, {char_len} chars]")
+}
+
+/// Per-turn chat-completions request body serialized by reference (`PERF-V2-03`),
+/// avoiding deep clones of the full `messages`/`tools` vectors on every turn.
+#[derive(serde::Serialize)]
+struct TurnRequestBody<'a> {
+    model: &'a str,
+    messages: &'a [Value],
+    temperature: f64,
+    top_p: f64,
+    max_tokens: usize,
+    tools: &'a Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_prompt: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<StreamOptions>,
+}
+
+/// `stream_options` payload (`include_usage: true`).
+#[derive(serde::Serialize)]
+struct StreamOptions {
+    include_usage: bool,
+}
+
 fn normalize_cache_path(path: &str) -> String {
     let trimmed = path.trim();
     trimmed.strip_prefix("./").unwrap_or(trimmed).to_string()
@@ -748,6 +837,24 @@ pub fn resolve_max_tool_turns(cap: Option<usize>) -> usize {
         .min(MAX_TOOL_TURNS_SAFETY_CAP)
 }
 
+/// Runner-level streaming negotiation state, cached across steps and turns
+/// (`PERF-V2-06`) so a provider that rejects streaming/stream_options does not
+/// have to re-probe on every subsequent step.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StreamingFlags {
+    pub use_streaming: bool,
+    pub send_stream_options: bool,
+}
+
+impl StreamingFlags {
+    fn enabled() -> Self {
+        Self {
+            use_streaming: true,
+            send_stream_options: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NativeOpenAiRunner {
     pub name_label: String,
@@ -756,6 +863,8 @@ pub struct NativeOpenAiRunner {
     pub api_key: Option<String>,
     /// Generic `pre_exec` hook gating command execution (`run_cmd` tool).
     pub pre_exec: HookConfig,
+    /// Cached streaming negotiation flags, shared across steps (`PERF-V2-06`).
+    pub streaming_flags: Arc<Mutex<StreamingFlags>>,
 }
 
 impl NativeOpenAiRunner {
@@ -771,6 +880,7 @@ impl NativeOpenAiRunner {
             max_tool_turns: DEFAULT_MAX_TOOL_TURNS,
             api_key,
             pre_exec: HookConfig::default(),
+            streaming_flags: Arc::new(Mutex::new(StreamingFlags::enabled())),
         }
     }
 
@@ -786,34 +896,44 @@ impl NativeOpenAiRunner {
         self
     }
 
+    /// Persists streaming negotiation results into the runner-level cache.
+    fn set_streaming_flags(&self, use_streaming: bool, send_stream_options: bool) {
+        let mut flags = self
+            .streaming_flags
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        flags.use_streaming = use_streaming;
+        flags.send_stream_options = send_stream_options;
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn post_turn_with_fallback(
         &self,
         client: &reqwest::Client,
         url: &str,
-        body: &mut Value,
-        use_streaming: &mut bool,
-        send_stream_options: &mut bool,
+        body: &mut TurnRequestBody<'_>,
         turn_timeout: Option<Duration>,
         events: &mpsc::Sender<RunEvent>,
     ) -> Result<TurnCompletion, FlowError> {
         let mut attempt = 0u32;
         loop {
+            // Snapshot the runner-level streaming negotiation state; fallback
+            // decisions taken below are written back before retrying.
+            let (use_streaming, send_stream_options) = {
+                let flags = self
+                    .streaming_flags
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                (flags.use_streaming, flags.send_stream_options)
+            };
             let start = Instant::now();
-            if *use_streaming {
-                body["stream"] = Value::Bool(true);
-                if *send_stream_options {
-                    body["stream_options"] = json!({ "include_usage": true });
-                } else if let Some(obj) = body.as_object_mut() {
-                    obj.remove("stream_options");
-                }
-            } else if let Some(obj) = body.as_object_mut() {
-                obj.remove("stream");
-                obj.remove("stream_options");
-            }
+            body.stream = use_streaming.then_some(true);
+            body.stream_options = (use_streaming && send_stream_options).then_some(StreamOptions {
+                include_usage: true,
+            });
 
             let mut req = client.post(url).json(body);
-            if *use_streaming {
+            if use_streaming {
                 req = req.header(reqwest::header::ACCEPT, "text/event-stream");
             }
             if let Some(key) = &self.api_key {
@@ -848,16 +968,17 @@ impl NativeOpenAiRunner {
                         return parse_non_stream_json_turn(&val, ttft);
                     }
                     let txt = resp.text().await.unwrap_or_default();
-                    if *use_streaming
-                        && *send_stream_options
+                    if use_streaming
+                        && send_stream_options
                         && error_mentions_stream_options(status, &txt)
                     {
-                        *send_stream_options = false;
+                        // Keep streaming enabled; only drop the stream_options
+                        // extension on retry (PERF-V2-06 cache semantics).
+                        self.set_streaming_flags(use_streaming, false);
                         continue;
                     }
-                    if *use_streaming && error_rejects_streaming(status, &txt) {
-                        *use_streaming = false;
-                        *send_stream_options = false;
+                    if use_streaming && error_rejects_streaming(status, &txt) {
+                        self.set_streaming_flags(false, false);
                         continue;
                     }
                     let retryable = status.as_u16() == 429 || status.is_server_error();
@@ -897,8 +1018,17 @@ impl PhaseRunner for NativeOpenAiRunner {
     ) -> BoxFuture<'a, Result<PhaseResult, FlowError>> {
         Box::pin(async move {
             let raw_timeout = self.provider.timeout_sec.max(req.timeout_sec);
-            let turn_timeout = (raw_timeout > 0).then(|| Duration::from_secs(raw_timeout));
             let client = pooled_http_client(raw_timeout)?;
+            // `PERF-V2-07`: canonicalize the repo directory once per run so the
+            // tool dispatch paths never repeat `fs::canonicalize` syscalls.
+            let canonical_repo_dir = std::path::Path::new(&req.repo_dir)
+                .canonicalize()
+                .unwrap_or_else(|_| req.repo_dir.clone());
+            // `PERF-V2-10`: treat the configured timeout as a read-idle bound
+            // for streaming (floored so short inter-token gaps are safe), not
+            // as a hard wall-clock budget for the whole SSE stream.
+            let turn_timeout = (raw_timeout > 0)
+                .then(|| Duration::from_secs(raw_timeout).max(SSE_READ_IDLE_FLOOR));
 
             let url = format!(
                 "{}/chat/completions",
@@ -915,8 +1045,6 @@ impl PhaseRunner for NativeOpenAiRunner {
             let tools = filter_tool_definitions(tool_definitions_json(), req.tool_access);
             let mut final_text = String::new();
             let mut read_cache: HashMap<ReadFileCacheKey, ReadCacheEntry> = HashMap::new();
-            let mut use_streaming = true;
-            let mut send_stream_options = true;
             let reasoning_effort =
                 resolve_reasoning_effort(req.thinking.as_deref(), &self.provider.reasoning_effort);
 
@@ -934,31 +1062,23 @@ impl PhaseRunner for NativeOpenAiRunner {
                 }
 
                 let _ = events.send(RunEvent::TurnStart).await;
-                let mut body = json!({
-                    "model": self.provider.model,
-                    "messages": messages,
-                    "temperature": self.provider.temperature,
-                    "top_p": self.provider.top_p,
-                    "max_tokens": self.provider.max_tokens,
-                    "tools": tools
-                });
-                if let Some(effort) = reasoning_effort {
-                    body["reasoning_effort"] = Value::String(effort.to_string());
-                }
-                if let Some(cache_prompt) = self.provider.cache_prompt {
-                    body["cache_prompt"] = Value::Bool(cache_prompt);
-                }
+                // `PERF-V2-03`: serialize messages/tools by reference instead of
+                // deep-cloning the full vectors into a fresh body every turn.
+                let mut body = TurnRequestBody {
+                    model: &self.provider.model,
+                    messages: &messages,
+                    temperature: self.provider.temperature,
+                    top_p: self.provider.top_p,
+                    max_tokens: self.provider.max_tokens,
+                    tools: &tools,
+                    reasoning_effort,
+                    cache_prompt: self.provider.cache_prompt,
+                    stream: None,
+                    stream_options: None,
+                };
 
                 let completion = self
-                    .post_turn_with_fallback(
-                        &client,
-                        &url,
-                        &mut body,
-                        &mut use_streaming,
-                        &mut send_stream_options,
-                        turn_timeout,
-                        &events,
-                    )
+                    .post_turn_with_fallback(&client, &url, &mut body, turn_timeout, &events)
                     .await?;
                 if let Some(ttft_ms) = completion.ttft_ms {
                     let _ = events
@@ -1117,7 +1237,7 @@ impl PhaseRunner for NativeOpenAiRunner {
 
                 // Execute consecutive read-only calls in parallel preserving order;
                 // mutating/shell calls run sequentially and flush preceding batches.
-                let mut results: Vec<(String, String)> = Vec::with_capacity(planned.len());
+                let mut results: Vec<(String, String, bool)> = Vec::with_capacity(planned.len());
                 let mut i = 0;
                 while i < planned.len() {
                     match &planned[i] {
@@ -1140,7 +1260,7 @@ impl PhaseRunner for NativeOpenAiRunner {
                                     is_error: *is_err,
                                 })
                                 .await;
-                            results.push((id.clone(), output.clone()));
+                            results.push((id.clone(), output.clone(), false));
                             i += 1;
                         }
                         PlannedCall::Execute {
@@ -1160,13 +1280,17 @@ impl PhaseRunner for NativeOpenAiRunner {
                                     break;
                                 }
                             }
-                            let batch = &planned[batch_start..i];
+                            let batch = &mut planned[batch_start..i];
                             type BatchOutput =
                                 Option<(String, String, bool, Option<ReadFileCacheKey>)>;
                             let mut batch_outputs: Vec<BatchOutput> = vec![None; batch.len()];
                             let mut join_set = JoinSet::new();
+                            // `PERF-V2-09`: hoist shared dispatch data out of the
+                            // per-call loop; spawned tasks clone cheap `Arc` refs.
+                            let repo_dir = Arc::new(canonical_repo_dir.clone());
+                            let pre_exec = Arc::new(self.pre_exec.clone());
 
-                            for (offset, call) in batch.iter().enumerate() {
+                            for (offset, call) in batch.iter_mut().enumerate() {
                                 let PlannedCall::Execute {
                                     id,
                                     name,
@@ -1186,7 +1310,7 @@ impl PhaseRunner for NativeOpenAiRunner {
                                     .await;
 
                                 // Deduplicate identical read_file calls within a step when unmodified.
-                                if let Some(key) = read_key {
+                                if let Some(key) = &*read_key {
                                     if let Some(prev) = read_cache.get(key) {
                                         let range_desc = match (key.1, key.2) {
                                             (Some(off), Some(lim)) => {
@@ -1207,18 +1331,20 @@ impl PhaseRunner for NativeOpenAiRunner {
                                     }
                                 }
 
-                                let repo_dir = req.repo_dir.clone();
                                 let tool_name = name.clone();
-                                let args = parsed_args.clone();
-                                let pre_exec = self.pre_exec.clone();
+                                // `PERF-V2-09`: move the parsed args out instead of
+                                // cloning them for the spawned task.
+                                let args = std::mem::take(parsed_args);
                                 let call_id = id.clone();
                                 let rk = read_key.clone();
+                                let task_repo = Arc::clone(&repo_dir);
+                                let task_pre_exec = Arc::clone(&pre_exec);
                                 join_set.spawn(async move {
                                     let (out, is_err) = match execute_tool_with_pre_exec(
-                                        &repo_dir,
+                                        &task_repo,
                                         &tool_name,
                                         &args,
-                                        Some(&pre_exec),
+                                        Some(&task_pre_exec),
                                     )
                                     .await
                                     {
@@ -1265,7 +1391,7 @@ impl PhaseRunner for NativeOpenAiRunner {
                                         );
                                     }
                                 }
-                                results.push((call_id, out));
+                                results.push((call_id, out, false));
                             }
                         }
                         PlannedCall::Execute {
@@ -1284,7 +1410,7 @@ impl PhaseRunner for NativeOpenAiRunner {
                                 .await;
 
                             let (tool_out, is_err) = match execute_tool_with_pre_exec(
-                                &req.repo_dir,
+                                &canonical_repo_dir,
                                 name,
                                 parsed_args,
                                 Some(&self.pre_exec),
@@ -1313,17 +1439,23 @@ impl PhaseRunner for NativeOpenAiRunner {
                                 })
                                 .await;
 
-                            results.push((id.clone(), tool_out));
+                            results.push((id.clone(), tool_out, name == "run_cmd"));
                             i += 1;
                         }
                     }
                 }
 
-                for (call_id, tool_out) in results {
+                for (call_id, tool_out, is_run_cmd) in results {
+                    // `PERF-V2-02`: cap run_cmd output even for kept-recent messages.
+                    let content = if is_run_cmd {
+                        cap_run_cmd_output(&tool_out, RUN_CMD_RECENT_OUTPUT_CHARS)
+                    } else {
+                        tool_out
+                    };
                     messages.push(json!({
                         "role": "tool",
                         "tool_call_id": call_id,
-                        "content": tool_out
+                        "content": content
                     }));
                 }
             }
@@ -1489,6 +1621,69 @@ mod native_runner_test {
         assert!(expected.contains(&"find"));
         assert!(expected.contains(&"git_status"));
         assert!(expected.contains(&"git_diff"));
+    }
+
+    #[test]
+    fn streaming_flags_default_enabled_and_updated() {
+        let flags = StreamingFlags::enabled();
+        assert!(flags.use_streaming && flags.send_stream_options);
+
+        // Runner-level cache persists negotiation results across steps.
+        let r = NativeOpenAiRunner::new("test", ProviderConfig::default());
+        r.set_streaming_flags(true, false);
+        {
+            let cached = r.streaming_flags.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(cached.use_streaming);
+            assert!(!cached.send_stream_options);
+        }
+
+        // Cloned runners share the same cache (Arc-shared state).
+        let clone = r.clone();
+        clone.set_streaming_flags(false, false);
+        let cached = r.streaming_flags.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!cached.use_streaming);
+    }
+
+    #[test]
+    fn split_prompt_on_active_task_marker() {
+        let prompt = "Static rules here.\n\n## Active Task\nFix bug X.";
+        let (sys, user) = split_system_user_prompt(prompt);
+        assert_eq!(sys, Some("Static rules here."));
+        assert_eq!(user, "## Active Task\nFix bug X.");
+    }
+
+    #[test]
+    fn split_prompt_on_new_dynamic_markers() {
+        let prompt = "Static rules here.\nRequirement: implement T1.";
+        let (sys, user) = split_system_user_prompt(prompt);
+        assert_eq!(sys, Some("Static rules here."));
+        assert_eq!(user, "Requirement: implement T1.");
+
+        let prompt = "Static rules here.\nUser request: add a flag.";
+        let (sys, user) = split_system_user_prompt(prompt);
+        assert_eq!(sys, Some("Static rules here."));
+        assert_eq!(user, "User request: add a flag.");
+
+        let prompt = "Static rules here.\nUser idea: a small CLI.";
+        let (sys, user) = split_system_user_prompt(prompt);
+        assert_eq!(sys, Some("Static rules here."));
+        assert_eq!(user, "User idea: a small CLI.");
+    }
+
+    #[test]
+    fn split_prompt_earliest_marker_wins() {
+        let prompt = "Static.\nRequirement: r.\n\n## Active Task\nt.";
+        let (sys, user) = split_system_user_prompt(prompt);
+        assert_eq!(sys, Some("Static."));
+        assert_eq!(user, "Requirement: r.\n\n## Active Task\nt.");
+    }
+
+    #[test]
+    fn split_prompt_without_markers_returns_whole_prompt() {
+        let prompt = "Just a plain prompt with no dynamic sections.";
+        let (sys, user) = split_system_user_prompt(prompt);
+        assert_eq!(sys, None);
+        assert_eq!(user, prompt);
     }
 }
 

@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 use crate::config::{effective_max_turns_per_step, HookConfig, HooksConfig, ProjectConfig};
 use crate::context::packer::{pack_context, PackRequest};
 use crate::context::skills::{select_skills, stage_selected_skills, SkillIndex};
-use crate::engine::plan::{parse_plan, validate_plan, PlanDocument};
+use crate::engine::plan::{parse_plan, validate_plan, PlanDocument, PlanTask};
 use crate::engine::router::PhaseRouter;
 use crate::engine::state::RunControlState;
 use crate::error::FlowError;
@@ -317,7 +317,7 @@ async fn run_plan_phase(
     {
         prompt.push_str(&format!("\n\n## Context Layer\n{ctx_layer}"));
     }
-    if let Some(file_map) = repo_file_map(&opts.repo_dir, 120, goal).await {
+    if let Some(file_map) = repo_file_map(&opts.repo_dir, 120).await {
         prompt.push_str(&format!("\n\n## Repository Files\n{file_map}"));
     }
     if let Some(tail) = goal_tail {
@@ -345,6 +345,7 @@ async fn run_plan_phase(
     .await?;
     timings.llm_total_ms += llm_started.elapsed().as_millis() as u64;
     timings.llm_ttft_ms += stats.llm_ttft_ms;
+    timings.tools_ms += stats.tools_ms;
     record_usage(ctx_opts, &stats);
     let mut total_stats = stats;
     if !plan_path.is_file() {
@@ -369,6 +370,7 @@ async fn run_plan_phase(
         .await?;
         timings.llm_total_ms += retry_llm_started.elapsed().as_millis() as u64;
         timings.llm_ttft_ms += retry_stats.llm_ttft_ms;
+        timings.tools_ms += retry_stats.tools_ms;
         record_usage(ctx_opts, &retry_stats);
         total_stats.prompt_tokens += retry_stats.prompt_tokens;
         total_stats.cached_tokens += retry_stats.cached_tokens;
@@ -682,6 +684,7 @@ async fn run_loop_and_handoff(
         .await?;
         step_timings.llm_total_ms += llm_started.elapsed().as_millis() as u64;
         step_timings.llm_ttft_ms += stats.llm_ttft_ms;
+        step_timings.tools_ms += stats.tools_ms;
         drop(staged_dir);
         let step_elapsed = step_started.elapsed();
         prev_step_elapsed = Some(step_elapsed);
@@ -1120,11 +1123,7 @@ async fn run_complete_phase(
                             &err_msg,
                             ctx_opts.project_config.verify.error_profile.as_deref(),
                         );
-                        let repair_prompt = format!(
-                            "The repository verify gate failed during `flow complete`.\n\
-                             Fix ONLY the root cause of the failure below with surgical edits, do NOT alter unrelated files, and stop once fixed.\n\n\
-                             Error output:\n```\n{compact}\n```\n"
-                        );
+                        let repair_prompt = build_repair_prompt(&compact, &opts.repo_dir);
                         let llm_started = Instant::now();
                         let repair_stats = invoke_phase(
                             complete_runner,
@@ -1139,6 +1138,7 @@ async fn run_complete_phase(
                         .await?;
                         complete_timings.llm_total_ms += llm_started.elapsed().as_millis() as u64;
                         complete_timings.llm_ttft_ms += repair_stats.llm_ttft_ms;
+                        complete_timings.tools_ms += repair_stats.tools_ms;
                         record_usage(ctx_opts, &repair_stats);
                         total_stats.prompt_tokens += repair_stats.prompt_tokens;
                         total_stats.cached_tokens += repair_stats.cached_tokens;
@@ -1174,6 +1174,7 @@ async fn run_complete_phase(
         .await?;
         complete_timings.llm_total_ms += llm_started.elapsed().as_millis() as u64;
         complete_timings.llm_ttft_ms += stats.llm_ttft_ms;
+        complete_timings.tools_ms += stats.tools_ms;
         record_usage(ctx_opts, &stats);
         total_stats = stats;
     }
@@ -1230,6 +1231,70 @@ fn finish_phase_row(
     }
     let _ = store.record_phase_timings(pid, timings);
     let _ = store.record_phase_end(pid, status, exit_code);
+}
+
+/// Extracts repository file paths referenced in verify diagnostic output so the
+/// auto-repair step can be given compact snippets instead of rediscovering files.
+fn extract_repair_file_refs(diagnostic: &str) -> Vec<String> {
+    const EXTS: [&str; 14] = [
+        "rs", "ts", "tsx", "js", "mjs", "py", "go", "java", "kt", "swift", "c", "cpp", "h", "toml",
+    ];
+    let mut refs: Vec<String> = Vec::new();
+    for token in diagnostic.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '`' | '"' | '\'' | ',' | '(' | ')' | '[' | ']' | ':' | '{' | '}'
+            )
+    }) {
+        let token = token.trim_start_matches("./");
+        let has_ext = token
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| EXTS.contains(&ext));
+        if token.contains('/')
+            && has_ext
+            && token.chars().count() > 4
+            && !refs.iter().any(|r| r == token)
+        {
+            refs.push(token.to_string());
+        }
+    }
+    refs
+}
+
+/// Builds the auto-repair prompt for a failed verify gate, pre-loading compact
+/// snippets of the files referenced in the diagnostics via the shared packer so
+/// the model does not waste turns rediscovering them.
+fn build_repair_prompt(diagnostic: &str, repo_dir: &Path) -> String {
+    let base = format!(
+        "The repository verify gate failed during `flow complete`.\n\
+         Fix ONLY the root cause of the failure below with surgical edits, do NOT alter unrelated files, and stop once fixed.\n\n\
+         Error output:\n```\n{diagnostic}\n```\n"
+    );
+    let refs = extract_repair_file_refs(diagnostic);
+    if refs.is_empty() {
+        return base;
+    }
+    let task = PlanTask {
+        done: false,
+        id: None,
+        title: "repair".to_string(),
+        files: refs,
+        verify: None,
+        raw_line: "Repair the failing verify gate using the referenced file snippets below."
+            .to_string(),
+    };
+    let req = PackRequest {
+        base_prompt: &base,
+        repo_dir,
+        task: Some(&task),
+        progress_tail_lines: 0,
+        max_prompt_tokens: 32_000,
+        max_files_per_step: 6,
+        max_chars_per_file: Some(2_000),
+        extra_context: None,
+    };
+    pack_context(&req).prompt
 }
 
 fn record_phase_repair(ctx_opts: &ContextOptions, phase_id: Option<i64>) {
@@ -1386,7 +1451,7 @@ async fn invoke_phase(
     res.map(|_| stats)
 }
 
-async fn repo_file_map(repo_dir: &Path, limit: usize, goal: &str) -> Option<String> {
+async fn repo_file_map(repo_dir: &Path, limit: usize) -> Option<String> {
     let mut child = tokio::process::Command::new("git")
         .arg("-C")
         .arg(repo_dir)
@@ -1415,11 +1480,15 @@ async fn repo_file_map(repo_dir: &Path, limit: usize, goal: &str) -> Option<Stri
     if files.is_empty() {
         return None;
     }
-    let ranked = crate::context::packer::rank_repo_files(&files, goal);
-    let shown: Vec<&str> = ranked.iter().copied().take(limit).collect();
+    // Deterministic alphabetical order (no goal-based ranking) so the PLAN
+    // prompt keeps a stable prefix for KV cache reuse across runs.
+    let total = files.len();
+    let mut sorted: Vec<&str> = files;
+    sorted.sort_unstable();
+    let shown: Vec<&str> = sorted.iter().copied().take(limit).collect();
     let mut text = shown.join("\n");
-    if files.len() > limit {
-        text.push_str(&format!("\n... ({} more files)", files.len() - limit));
+    if total > limit {
+        text.push_str(&format!("\n... ({} more files)", total - limit));
     }
     Some(text)
 }
