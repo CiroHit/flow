@@ -34,7 +34,7 @@ fn rejects_unknown_provider_in_profile() {
         active_profile: Config::default().profiles["local-fast"].clone(),
         project_name: "my-app".into(),
     };
-    cfg.active_profile.handoff_runner = "native:missing".into();
+    cfg.active_profile.runner = Some("native:missing".into());
 
     let err = PhaseRouter::from_config(&cfg)
         .err()
@@ -64,8 +64,7 @@ fn routes_agy_profile_to_agy_cli_adapter() {
 fn routes_opencode_and_inline_model_specs() {
     let global = Config::default();
     let mut profile = global.profiles["local-fast"].clone();
-    profile.plan_runner = "opencode@ollama/qwen3:32b".into();
-    profile.step_runner = "agy@claude-opus-4-6".into();
+    profile.runner = Some("opencode@ollama/qwen3:32b".into());
     profile.model = Some("fallback-model".into());
 
     let cfg = ResolvedConfig {

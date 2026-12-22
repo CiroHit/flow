@@ -6,7 +6,7 @@ use pi_flow::benchmark::BenchmarkManifest;
 use pi_flow::config::{
     apply_profile_override, default_global_config_path, expand_tilde, init_project_config,
     load_resolved_config, max_prompt_tokens_for_phase, setup_global_config, timeout_sec_for_phase,
-    upgrade_global_config, ResolvedConfig,
+    upgrade_global_config, ResolvedConfig, DEFAULT_RUNNER,
 };
 use pi_flow::context::skills::default_skills_root;
 use pi_flow::doctor::run_doctor;
@@ -970,8 +970,10 @@ fn apply_phase_profile_overrides(
         let prof = resolved.global.profiles.get(&plan_name).ok_or_else(|| {
             FlowError::Config(format!("unknown plan profile '{plan_name}' in config"))
         })?;
-        resolved.active_profile.plan_runner =
-            runner_with_profile_model(&prof.plan_runner, prof.model.as_deref());
+        resolved.active_profile.runner = Some(runner_with_profile_model(
+            prof.runner.as_deref().unwrap_or(DEFAULT_RUNNER),
+            prof.model.as_deref(),
+        ));
         if let Some(wf) = resolved.active_workflow.as_mut() {
             wf.plan = plan_name.clone();
         }
@@ -985,8 +987,10 @@ fn apply_phase_profile_overrides(
             .ok_or_else(|| {
                 FlowError::Config(format!("unknown step profile '{step_name}' in config"))
             })?;
-        resolved.active_profile.step_runner =
-            runner_with_profile_model(&prof.step_runner, prof.model.as_deref());
+        resolved.active_profile.runner = Some(runner_with_profile_model(
+            prof.runner.as_deref().unwrap_or(DEFAULT_RUNNER),
+            prof.model.as_deref(),
+        ));
         resolved.active_profile.max_files_per_step = prof.max_files_per_step;
         resolved.active_profile.max_skills_per_step = prof.max_skills_per_step;
         resolved.active_profile.max_steps = prof.max_steps;

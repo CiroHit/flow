@@ -29,11 +29,6 @@ impl Default for Config {
             "agy".to_string(),
             ProfileConfig {
                 runner: Some("agy".to_string()),
-                plan_runner: "agy".to_string(),
-                step_runner: "agy".to_string(),
-                triage_runner: "agy".to_string(),
-                handoff_runner: "agy".to_string(),
-                complete_runner: "native:local".to_string(),
                 max_skills_per_step: 6,
                 max_files_per_step: 10,
                 max_prompt_tokens: Some(100_000),
@@ -157,11 +152,6 @@ impl Default for WorkflowConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct ProfileConfig {
     pub runner: Option<String>,
-    pub plan_runner: String,
-    pub step_runner: String,
-    pub triage_runner: String,
-    pub handoff_runner: String,
-    pub complete_runner: String,
     pub max_skills_per_step: usize,
     pub max_files_per_step: usize,
     pub max_steps: usize,
@@ -178,37 +168,14 @@ pub struct ProfileConfig {
 /// Default `max_files_per_step`; a profile left at this value adopts the derived budget.
 pub const DEFAULT_MAX_FILES_PER_STEP: usize = 3;
 
+/// Default runner spec used when a profile does not set `runner`.
+pub const DEFAULT_RUNNER: &str = "pi-dev";
+
 impl ProfileConfig {
-    pub fn runner_for_phase<'a>(&'a self, legacy_phase_runner: &'a str) -> &'a str {
-        self.runner.as_deref().unwrap_or(legacy_phase_runner)
-    }
-
-    /// Unified per-phase runner spec resolution: the single `runner` field wins
-    /// when set, otherwise the legacy per-phase field applies (temporary shim).
-    pub fn phase_runner_spec(&self, phase: PhaseKind) -> &str {
-        let legacy = match phase {
-            PhaseKind::Plan => &self.plan_runner,
-            PhaseKind::Step => &self.step_runner,
-            PhaseKind::Triage => &self.triage_runner,
-            PhaseKind::Handoff => &self.handoff_runner,
-            PhaseKind::Complete => &self.complete_runner,
-        };
-        self.runner.as_deref().unwrap_or(legacy)
-    }
-
-    /// True when the profile relies on the legacy per-phase `*_runner` fields,
-    /// i.e. no unified `runner` is set and at least one phase runner differs
-    /// from its default. Used to detect configs that need migration.
-    pub fn has_legacy_phase_runners(&self) -> bool {
-        if self.runner.is_some() {
-            return false;
-        }
-        let defaults = ProfileConfig::default();
-        self.plan_runner != defaults.plan_runner
-            || self.step_runner != defaults.step_runner
-            || self.triage_runner != defaults.triage_runner
-            || self.handoff_runner != defaults.handoff_runner
-            || self.complete_runner != defaults.complete_runner
+    /// Effective runner spec of the profile: the single `runner` field, or
+    /// [`DEFAULT_RUNNER`] when unset.
+    pub fn runner_spec(&self) -> &str {
+        self.runner.as_deref().unwrap_or(DEFAULT_RUNNER)
     }
 }
 
@@ -216,11 +183,6 @@ impl Default for ProfileConfig {
     fn default() -> Self {
         Self {
             runner: None,
-            plan_runner: "pi-dev".to_string(),
-            step_runner: "pi-dev".to_string(),
-            triage_runner: "native:local".to_string(),
-            handoff_runner: "native:local".to_string(),
-            complete_runner: "native:local".to_string(),
             max_skills_per_step: 3,
             max_files_per_step: DEFAULT_MAX_FILES_PER_STEP,
             max_steps: 10,
@@ -578,11 +540,10 @@ pub fn profile_for_phase(resolved: &ResolvedConfig, phase: PhaseKind) -> &Profil
     &resolved.active_profile
 }
 
-/// Unified per-phase runner spec resolution: resolves the profile driving the
-/// given phase and returns its runner spec (`runner` when set, legacy
-/// per-phase field otherwise). Temporary shim for per-phase call-sites.
+/// Runner spec of the profile driving the given phase under the active
+/// workflow/profile (single-runner model: the profile's `runner` field).
 pub fn phase_runner_spec(resolved: &ResolvedConfig, phase: PhaseKind) -> &str {
-    profile_for_phase(resolved, phase).phase_runner_spec(phase)
+    profile_for_phase(resolved, phase).runner_spec()
 }
 
 /// The provider serving the given phase: the `native:<name>` provider of the
@@ -606,57 +567,6 @@ pub fn timeout_sec_for_phase(resolved: &ResolvedConfig, phase: PhaseKind) -> u64
 /// historical fallback when the phase has no native provider.
 pub fn max_prompt_tokens_for_phase(resolved: &ResolvedConfig, phase: PhaseKind) -> usize {
     provider_for_phase(resolved, phase)
-        .map(|p| p.max_prompt_tokens)
-        .unwrap_or(28_000)
-}
-
-/// Runner specs of the phases actually driven by the active profile/workflow.
-/// Temporary shim: delegates to [`phase_runner_spec`] per phase.
-pub fn active_runner_specs(resolved: &ResolvedConfig) -> Vec<String> {
-    let mut specs = Vec::new();
-    if let Some(wf) = &resolved.active_workflow {
-        for (name, phase) in [
-            (&wf.plan, PhaseKind::Plan),
-            (&wf.step, PhaseKind::Step),
-            (&wf.triage, PhaseKind::Triage),
-            (&wf.handoff, PhaseKind::Handoff),
-            (&wf.complete, PhaseKind::Complete),
-        ] {
-            if let Some(p) = resolved.global.profiles.get(name) {
-                specs.push(p.phase_runner_spec(phase).to_string());
-            }
-        }
-    } else {
-        let p = &resolved.active_profile;
-        specs.push(p.phase_runner_spec(PhaseKind::Plan).to_string());
-        specs.push(p.phase_runner_spec(PhaseKind::Step).to_string());
-        specs.push(p.phase_runner_spec(PhaseKind::Triage).to_string());
-        specs.push(p.phase_runner_spec(PhaseKind::Handoff).to_string());
-        specs.push(p.phase_runner_spec(PhaseKind::Complete).to_string());
-    }
-    specs
-}
-
-/// The provider actually used by the runner specs of the active profile/workflow
-/// (first `native:<provider>` spec wins). Providers unused by the active
-/// configuration are never considered. Temporary shim keeping the legacy
-/// global-first semantics; prefer [`provider_for_phase`] per phase.
-pub fn used_provider(resolved: &ResolvedConfig) -> Option<&ProviderConfig> {
-    active_runner_specs(resolved)
-        .iter()
-        .filter_map(|s| s.strip_prefix("native:"))
-        .filter_map(|name| resolved.global.providers.get(name))
-        .next()
-}
-
-/// Timeout in seconds of the provider actually used (0 means "no timeout").
-pub fn provider_timeout_sec(resolved: &ResolvedConfig) -> u64 {
-    used_provider(resolved).map(|p| p.timeout_sec).unwrap_or(0)
-}
-
-/// `max_prompt_tokens` of the provider actually used, with the historical fallback.
-pub fn provider_prompt_tokens(resolved: &ResolvedConfig) -> usize {
-    used_provider(resolved)
         .map(|p| p.max_prompt_tokens)
         .unwrap_or(28_000)
 }

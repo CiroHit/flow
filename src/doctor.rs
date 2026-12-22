@@ -128,14 +128,14 @@ mod tests {
 
     #[test]
     fn pi_required_when_default_profile_uses_pi_dev() {
-        // Default profile has plan_runner/step_runner = "pi-dev".
+        // Default profile runner resolves to "pi-dev" (DEFAULT_RUNNER).
         assert!(pi_binary_required(&resolved(ProfileConfig::default())));
     }
 
     #[test]
     fn pi_required_with_inline_model_suffix() {
         let p = ProfileConfig {
-            plan_runner: "pi-dev@some-model".to_string(),
+            runner: Some("pi-dev@some-model".to_string()),
             ..Default::default()
         };
         assert!(pi_binary_required(&resolved(p)));
@@ -144,11 +144,7 @@ mod tests {
     #[test]
     fn pi_not_required_for_other_runners() {
         let p = ProfileConfig {
-            plan_runner: "agy".to_string(),
-            step_runner: "agy".to_string(),
-            triage_runner: "agy".to_string(),
-            handoff_runner: "agy".to_string(),
-            complete_runner: "agy".to_string(),
+            runner: Some("agy".to_string()),
             ..Default::default()
         };
         assert!(!pi_binary_required(&resolved(p)));

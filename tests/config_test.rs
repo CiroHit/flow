@@ -2,9 +2,10 @@ use std::fs;
 
 use pi_flow::config::{
     apply_profile_override, effective_max_turns_per_step, init_project_config,
-    load_resolved_config, provider_prompt_tokens, provider_timeout_sec, setup_global_config,
+    load_resolved_config, max_prompt_tokens_for_phase, setup_global_config, timeout_sec_for_phase,
     upgrade_global_config, ContextConfig, HookMode,
 };
+use pi_flow::runners::PhaseKind;
 
 #[test]
 fn hooks_config_defaults_parsing_and_unknown_field_rejection() {
@@ -317,8 +318,11 @@ complete = "pi-step"
 
     // Workflow active: the first native provider in use is `slow` (plan runner),
     // even though `fast` exists in the same config.
-    assert_eq!(provider_timeout_sec(&resolved), 600);
-    assert_eq!(provider_prompt_tokens(&resolved), 16_000);
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Plan), 600);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Plan),
+        16_000
+    );
 
     // CLI profile override under an active workflow clears the workflow and
     // updates project fields so the banner reflects the real profile.
@@ -330,8 +334,11 @@ complete = "pi-step"
     assert_eq!(resolved.project.profile.as_deref(), Some("pi-step"));
 
     // Provider limits now come only from the provider used by the new profile.
-    assert_eq!(provider_timeout_sec(&resolved), 60);
-    assert_eq!(provider_prompt_tokens(&resolved), 4_000);
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Step), 60);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Step),
+        4_000
+    );
 
     // Unknown profile still fails.
     let err =
