@@ -164,7 +164,7 @@ pub async fn collect_checks(cfg: &ResolvedConfig) -> Vec<CheckItem> {
                     ok: false,
                     detail: format!("provider '{name}' is not configured"),
                     fix: Some(format!(
-                        "add `[providers.{name}]` with `base_url` to `~/.config/flow/config.toml` (or run `flow config init`)"
+                        "add `[providers.{name}]` with `base_url` to `~/.config/flow/config.toml` (or run `flow setup`)"
                     )),
                 });
             }

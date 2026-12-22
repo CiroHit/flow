@@ -7,7 +7,6 @@ pub mod engine;
 pub mod error;
 pub mod hooks;
 pub mod integrations;
-pub mod policy;
 pub mod prompts;
 pub mod runners;
 pub mod store;
