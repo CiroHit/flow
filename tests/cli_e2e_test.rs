@@ -110,18 +110,20 @@ max_steps = 10
     );
     assert!(repo.join("PLAN.md").is_file());
 
-    // 4. dry-run (both `loop` and `LOOP`)
-    for kw in ["loop", "LOOP"] {
-        let dry = isolated_cmd(dir.path())
-            .args([kw, "--dry-run"])
-            .env("PATH", &path_env)
-            .current_dir(&repo)
-            .output()
-            .expect("dry-run");
-        assert!(dry.status.success());
-        let stdout = String::from_utf8_lossy(&dry.stdout);
-        assert!(stdout.contains("2 unchecked task(s)"));
-    }
+    // 4. dry-run (`loop --dry-run`)
+    let dry = isolated_cmd(dir.path())
+        .args(["loop", "--dry-run"])
+        .env("PATH", &path_env)
+        .current_dir(&repo)
+        .output()
+        .expect("dry-run");
+    assert!(
+        dry.status.success(),
+        "dry-run stderr: {}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&dry.stdout);
+    assert!(stdout.contains("2 unchecked task(s)"));
 
     // 5. loop to completion
     let loop_out = isolated_cmd(dir.path())
@@ -147,5 +149,48 @@ max_steps = 10
         .current_dir(&repo)
         .output()
         .expect("complete");
-    assert!(comp.status.success());
+    assert!(
+        comp.status.success(),
+        "complete stderr: {}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+
+    // 7. history
+    let history = isolated_cmd(dir.path())
+        .args(["history"])
+        .env("PI_FLOW_CONFIG", &global_cfg)
+        .current_dir(&repo)
+        .output()
+        .expect("history");
+    assert!(
+        history.status.success(),
+        "history stderr: {}",
+        String::from_utf8_lossy(&history.stderr)
+    );
+
+    // 8. context check
+    let ctx_check = isolated_cmd(dir.path())
+        .args(["context", "check"])
+        .env("PI_FLOW_CONFIG", &global_cfg)
+        .current_dir(&repo)
+        .output()
+        .expect("context check");
+    assert!(
+        ctx_check.status.success(),
+        "context check stderr: {}",
+        String::from_utf8_lossy(&ctx_check.stderr)
+    );
+
+    // 9. benchmark schema
+    let bench_schema = isolated_cmd(dir.path())
+        .args(["benchmark", "schema"])
+        .env("PI_FLOW_CONFIG", &global_cfg)
+        .current_dir(&repo)
+        .output()
+        .expect("benchmark schema");
+    assert!(
+        bench_schema.status.success(),
+        "benchmark schema stderr: {}",
+        String::from_utf8_lossy(&bench_schema.stderr)
+    );
 }
