@@ -630,6 +630,56 @@ async fn system_user_split_cache_prompt_and_thinking_mapping() {
 }
 
 #[tokio::test]
+async fn system_user_split_on_requirement_user_request_and_user_idea_markers() {
+    let dir = tempdir().expect("tempdir");
+    let cases = [
+        "Static rules.\nRequirement: implement T1.",
+        "Static rules.\nUser request: add a flag.",
+        "Static rules.\nUser idea: a small CLI.",
+    ];
+    for prompt in cases {
+        let (url, cap) = spawn_mock_openai(MockMode::Direct).await;
+        let mut cfg = ProviderConfig::default_local();
+        cfg.base_url = url;
+        let runner = NativeOpenAiRunner::new("native:mock", cfg);
+        let (tx, _rx) = mpsc::channel(16);
+        runner
+            .run(
+                PhaseRequest {
+                    phase: PhaseKind::Step,
+                    prompt: prompt.into(),
+                    repo_dir: dir.path().to_path_buf(),
+                    skills_dir: None,
+                    disable_default_skills: false,
+                    disable_extensions: false,
+                    disable_mcp: false,
+                    tool_access: ToolAccess::Full,
+                    thinking: None,
+                    timeout_sec: 5,
+                    max_turns: None,
+                },
+                tx,
+            )
+            .await
+            .expect("should succeed");
+        let body = cap.lock().await.clone().expect("captured body");
+        let msgs = body["messages"].as_array().expect("messages array");
+        assert_eq!(
+            msgs.len(),
+            2,
+            "prompt should split into system+user: {prompt}"
+        );
+        assert_eq!(msgs[0]["role"], "system");
+        assert_eq!(msgs[0]["content"].as_str().unwrap(), "Static rules.");
+        assert_eq!(msgs[1]["role"], "user");
+        assert_eq!(
+            msgs[1]["content"].as_str().unwrap(),
+            prompt.split_once('\n').unwrap().1
+        );
+    }
+}
+
+#[tokio::test]
 async fn malformed_and_truncated_tool_args_return_explicit_error() {
     #[derive(Clone)]
     struct ScriptedState {

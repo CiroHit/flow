@@ -569,6 +569,9 @@ const DYNAMIC_SECTION_MARKERS: &[&str] = &[
     "\n## Last Verify Failure",
     "\n## Goal",
     "\n## Task",
+    "\nRequirement:",
+    "\nUser request:",
+    "\nUser idea:",
 ];
 
 /// Splits a prompt into an optional static `system` prefix and a dynamic `user` suffix.
@@ -1489,6 +1492,48 @@ mod native_runner_test {
         assert!(expected.contains(&"find"));
         assert!(expected.contains(&"git_status"));
         assert!(expected.contains(&"git_diff"));
+    }
+
+    #[test]
+    fn split_prompt_on_active_task_marker() {
+        let prompt = "Static rules here.\n\n## Active Task\nFix bug X.";
+        let (sys, user) = split_system_user_prompt(prompt);
+        assert_eq!(sys, Some("Static rules here."));
+        assert_eq!(user, "## Active Task\nFix bug X.");
+    }
+
+    #[test]
+    fn split_prompt_on_new_dynamic_markers() {
+        let prompt = "Static rules here.\nRequirement: implement T1.";
+        let (sys, user) = split_system_user_prompt(prompt);
+        assert_eq!(sys, Some("Static rules here."));
+        assert_eq!(user, "Requirement: implement T1.");
+
+        let prompt = "Static rules here.\nUser request: add a flag.";
+        let (sys, user) = split_system_user_prompt(prompt);
+        assert_eq!(sys, Some("Static rules here."));
+        assert_eq!(user, "User request: add a flag.");
+
+        let prompt = "Static rules here.\nUser idea: a small CLI.";
+        let (sys, user) = split_system_user_prompt(prompt);
+        assert_eq!(sys, Some("Static rules here."));
+        assert_eq!(user, "User idea: a small CLI.");
+    }
+
+    #[test]
+    fn split_prompt_earliest_marker_wins() {
+        let prompt = "Static.\nRequirement: r.\n\n## Active Task\nt.";
+        let (sys, user) = split_system_user_prompt(prompt);
+        assert_eq!(sys, Some("Static."));
+        assert_eq!(user, "Requirement: r.\n\n## Active Task\nt.");
+    }
+
+    #[test]
+    fn split_prompt_without_markers_returns_whole_prompt() {
+        let prompt = "Just a plain prompt with no dynamic sections.";
+        let (sys, user) = split_system_user_prompt(prompt);
+        assert_eq!(sys, None);
+        assert_eq!(user, prompt);
     }
 }
 
