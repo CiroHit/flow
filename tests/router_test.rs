@@ -15,12 +15,17 @@ fn routes_phases_to_configured_runners() {
         project_name: "my-app".into(),
     };
 
+    // Single-runner model: every phase resolves the profile's one runner.
     let router = PhaseRouter::from_config(&cfg).expect("router");
-    assert_eq!(router.for_phase(PhaseKind::Plan).name(), "pi-dev");
-    assert_eq!(router.for_phase(PhaseKind::Step).name(), "pi-dev");
-    assert_eq!(router.for_phase(PhaseKind::Triage).name(), "native:local");
-    assert_eq!(router.for_phase(PhaseKind::Handoff).name(), "native:local");
-    assert_eq!(router.for_phase(PhaseKind::Complete).name(), "native:local");
+    for phase in [
+        PhaseKind::Plan,
+        PhaseKind::Step,
+        PhaseKind::Triage,
+        PhaseKind::Handoff,
+        PhaseKind::Complete,
+    ] {
+        assert_eq!(router.for_phase(phase).name(), "pi-dev", "{phase:?}");
+    }
 }
 
 #[test]
@@ -79,7 +84,7 @@ fn routes_opencode_and_inline_model_specs() {
 
     let router = PhaseRouter::from_config(&cfg).expect("custom router");
     assert_eq!(router.for_phase(PhaseKind::Plan).name(), "opencode");
-    assert_eq!(router.for_phase(PhaseKind::Step).name(), "agy");
+    assert_eq!(router.for_phase(PhaseKind::Step).name(), "opencode");
 }
 
 #[test]
@@ -98,10 +103,11 @@ fn routes_hybrid_workflow_across_distinct_profiles() {
 
     let router = PhaseRouter::from_config(&cfg).expect("hybrid router");
     assert_eq!(router.for_phase(PhaseKind::Plan).name(), "agy");
+    // All other phases map to `local-fast`, whose single runner is `pi-dev`.
     assert_eq!(router.for_phase(PhaseKind::Step).name(), "pi-dev");
-    assert_eq!(router.for_phase(PhaseKind::Triage).name(), "native:local");
-    assert_eq!(router.for_phase(PhaseKind::Handoff).name(), "native:local");
-    assert_eq!(router.for_phase(PhaseKind::Complete).name(), "native:local");
+    assert_eq!(router.for_phase(PhaseKind::Triage).name(), "pi-dev");
+    assert_eq!(router.for_phase(PhaseKind::Handoff).name(), "pi-dev");
+    assert_eq!(router.for_phase(PhaseKind::Complete).name(), "pi-dev");
 }
 
 #[test]

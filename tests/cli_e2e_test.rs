@@ -63,11 +63,7 @@ fn cli_e2e_v1_parity() {
         &global_cfg,
         r#"
 [profiles.local-fast]
-plan_runner = "pi-dev"
-step_runner = "pi-dev"
-triage_runner = "pi-dev"
-handoff_runner = "pi-dev"
-complete_runner = "pi-dev"
+runner = "pi-dev"
 max_skills_per_step = 3
 max_files_per_step = 3
 max_steps = 10

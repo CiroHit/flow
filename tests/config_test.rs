@@ -99,11 +99,7 @@ fn project_config_overrides_global_profile_and_settings() {
         &global_path,
         r#"
 [profiles.custom]
-plan_runner = "pi-dev"
-step_runner = "pi-dev"
-triage_runner = "native:local"
-handoff_runner = "native:local"
-complete_runner = "native:local"
+runner = "pi-dev"
 max_skills_per_step = 2
 max_files_per_step = 2
 max_steps = 5
@@ -219,8 +215,7 @@ context_window = 131072
 max_prompt_tokens = 28000
 
 [profiles.local-fast]
-plan_runner = "pi-dev"
-step_runner = "pi-dev"
+runner = "pi-dev"
 max_files_per_step = 3
 "#,
     )
@@ -285,18 +280,10 @@ timeout_sec = 60
 max_prompt_tokens = 4000
 
 [profiles.pi-plan]
-plan_runner = "native:slow"
-step_runner = "pi-dev"
-triage_runner = "native:fast"
-handoff_runner = "native:fast"
-complete_runner = "native:fast"
+runner = "native:slow"
 
 [profiles.pi-step]
-plan_runner = "pi-dev"
-step_runner = "native:fast"
-triage_runner = "native:fast"
-handoff_runner = "native:fast"
-complete_runner = "native:fast"
+runner = "native:fast"
 
 [workflows.hybrid]
 plan = "pi-plan"
@@ -316,8 +303,8 @@ complete = "pi-step"
     let mut resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load");
     assert!(resolved.active_workflow.is_some());
 
-    // Workflow active: the first native provider in use is `slow` (plan runner),
-    // even though `fast` exists in the same config.
+    // Workflow active: the plan phase is served by `native:slow` (pi-plan
+    // profile), even though `fast` exists in the same config.
     assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Plan), 600);
     assert_eq!(
         max_prompt_tokens_for_phase(&resolved, PhaseKind::Plan),
@@ -333,7 +320,7 @@ complete = "pi-step"
     assert_eq!(resolved.project.workflow, None);
     assert_eq!(resolved.project.profile.as_deref(), Some("pi-step"));
 
-    // Provider limits now come only from the provider used by the new profile.
+    // Provider limits now come only from the single runner of the new profile.
     assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Step), 60);
     assert_eq!(
         max_prompt_tokens_for_phase(&resolved, PhaseKind::Step),
