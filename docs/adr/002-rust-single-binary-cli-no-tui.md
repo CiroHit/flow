@@ -12,7 +12,7 @@ writes `PLAN.md`, `PROGRESS.md`, git branches, and version bumps — behaviour t
 stay deterministic and observable via plain stdout/stderr and exit codes.
 
 ## Decision
-Ship `flow` as a single compiled Rust binary (`pi-flow` crate, `[[bin]] name = "flow"`)
+Ship `flow` as a single compiled Rust binary (`flow` crate, `[[bin]] name = "flow"`)
 built around:
 
 - **clap (derive)** for a flat subcommand CLI (`run`, `plan`, `loop`, `complete`,

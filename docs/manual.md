@@ -1,6 +1,6 @@
 # `flow` User Manual
 
-`flow` is a **single-binary Rust orchestrator (`CLI`)** built from the `pi-flow` crate. It runs local or remote OpenAI-compatible LLMs (`native:<provider>`) or optional external coding CLIs (`codex`, `opencode`, and others) asynchronously on isolated Git branches, with deterministic verification and completion pipelines.
+`flow` is a **single-binary Rust orchestrator (`CLI`)** built from the `flow` crate. It runs local or remote OpenAI-compatible LLMs (`native:<provider>`) or optional external coding CLIs (`codex`, `opencode`, and others) asynchronously on isolated Git branches, with deterministic verification and completion pipelines.
 
 ---
 

@@ -2,8 +2,6 @@
 
 Deterministic Rust orchestrator (`CLI`) for asynchronous AI coding workflows (`PLAN -> STEP LOOP -> COMPLETE`).
 
-> **Binary vs. crate name:** The compiled CLI binary is **`flow`** (`[[bin]] name = "flow"`). The Rust package/crate in `Cargo.toml` is named **`pi-flow`**.
-
 `flow` wraps local OpenAI-compatible models (Ollama, llama.cpp, vLLM, LM Studio, OpenRouter, etc.) and external coding agent CLIs (`codex`, `opencode`, `pi-dev`, `agy`, `lens`) behind a single git-backed, test-gated execution loop.
 
 ## How It Works: `PLAN -> STEP LOOP -> COMPLETE`
@@ -38,7 +36,7 @@ GitHub Releases (`.github/workflows/release.yml`) publish `.tar.gz` archives and
 Asset names follow `flow-<tag>-<target>.tar.gz` and `flow-<tag>-<target>.tar.gz.sha256`:
 
 ```bash
-VERSION="v0.20.0" # replace with the latest release tag
+VERSION="<latest-tag>" # replace with the latest release tag from GitHub Releases
 TARGET="x86_64-unknown-linux-gnu" # or aarch64-apple-darwin / x86_64-apple-darwin
 BASE="https://github.com/gi4nks/flow/releases/download/${VERSION}"
 
