@@ -1,0 +1,216 @@
+pub mod analyze;
+pub mod benchmark;
+pub mod complete;
+pub mod config;
+pub mod context;
+pub mod craft;
+pub mod history;
+pub mod loop_cmd;
+
+use std::path::Path;
+
+use crate::config::{
+    expand_tilde, max_prompt_tokens_for_phase, provider_for_phase, ResolvedConfig,
+    DEFAULT_MAX_FILES_PER_STEP,
+};
+use crate::context::budget::ContextBudget;
+use crate::context::skills::default_skills_root;
+use crate::engine::router::PhaseRouter;
+use crate::engine::{run_workflow_with_router, ContextOptions, WorkflowMode, WorkflowOptions};
+use crate::error::FlowError;
+use crate::integrations::version::BumpRequest;
+use crate::runners::usage::TokenUsage;
+use crate::runners::{PhaseKind, PhaseRequest, ToolAccess};
+use crate::store::{RunParams, RunStore};
+use crate::ui::console::spawn_console_renderer;
+
+/// Write a line to stdout, tolerating a closed pipe (e.g. `flow history | head`)
+/// instead of panicking on BrokenPipe.
+pub fn write_stdout_line(line: &str) -> Result<(), FlowError> {
+    use std::io::Write;
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    match writeln!(handle, "{line}") {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(FlowError::Io(e)),
+    }
+}
+
+pub async fn execute_workflow(
+    opts: WorkflowOptions,
+    resolved: &ResolvedConfig,
+) -> Result<(), FlowError> {
+    execute_workflow_with_bump(opts, resolved, None).await
+}
+
+pub async fn execute_workflow_with_bump(
+    opts: WorkflowOptions,
+    resolved: &ResolvedConfig,
+    bump: Option<BumpRequest>,
+) -> Result<(), FlowError> {
+    let proj_name = resolved.project_name.clone();
+    let router = PhaseRouter::from_config(resolved)?;
+    let mut ctx_opts = context_options_from(resolved);
+    ctx_opts.bump = bump;
+    ctx_opts.time_budget_sec = opts.time_budget_sec;
+    ctx_opts.token_budget = opts.token_budget;
+
+    let mode_label = match opts.mode {
+        WorkflowMode::PlanAndLoop => "plan_and_loop",
+        WorkflowMode::LoopOnly => "loop",
+        WorkflowMode::CompleteOnly => "complete",
+        WorkflowMode::DryRun => "dry_run",
+    };
+    let db_path = expand_tilde(&resolved.global.state.db_path);
+    let store = RunStore::open(&db_path).ok();
+    let run_id = store
+        .as_ref()
+        .and_then(|s| {
+            s.create_run(
+                &proj_name,
+                &opts.repo_dir.display().to_string(),
+                opts.goal.as_deref(),
+                mode_label,
+                "running",
+            )
+            .ok()
+        })
+        .map(|r| r.id);
+
+    if let (Some(s), Some(id)) = (store.as_ref(), run_id.as_deref()) {
+        let provider = provider_for_phase(resolved, PhaseKind::Step);
+        let run_params = RunParams {
+            temperature: provider.map(|p| p.temperature as f64),
+            top_p: provider.map(|p| p.top_p as f64),
+            max_tokens: provider.map(|p| p.max_tokens as i64),
+            thinking_token_budget: None,
+            stream: None,
+            max_turns: Some(resolved.active_profile.max_steps as i64),
+            time_budget_seconds: opts.time_budget_sec.map(|v| v as i64),
+            token_budget: opts.token_budget.map(|v| v as i64),
+            token_budget_seconds: None,
+        };
+        let _ = s.set_run_params(id, &run_params);
+    }
+
+    let phase_id = match (store.as_ref(), run_id.as_deref()) {
+        (Some(s), Some(id)) => s
+            .record_phase_start(id, mode_label, &resolved.active_profile_name)
+            .ok(),
+        _ => None,
+    };
+
+    let usage_totals = std::sync::Arc::new(std::sync::Mutex::new(TokenUsage::default()));
+    ctx_opts.usage_totals = Some(std::sync::Arc::clone(&usage_totals));
+    ctx_opts.run_id = run_id.clone();
+    ctx_opts.db_path = Some(db_path.clone());
+
+    let res = run_workflow_with_router(opts, ctx_opts, &router).await;
+
+    if let (Some(s), Some(id)) = (store.as_ref(), run_id.as_deref()) {
+        let final_status = match &res {
+            Ok(_) => "completed",
+            Err(FlowError::Stalled) => "stalled",
+            Err(err) => {
+                let seq = s
+                    .list_events_since(id, 0)
+                    .map(|v| v.last().map(|e| e.seq + 1).unwrap_or(1))
+                    .unwrap_or(1);
+                let payload = serde_json::json!({ "error": err.to_string() }).to_string();
+                let _ = s.append_event(id, seq, "run_failed", &payload);
+                "failed"
+            }
+        };
+        let _ = s.update_run_status(id, final_status);
+        if let Some(pid) = phase_id {
+            if let Ok(u) = usage_totals.lock() {
+                if !u.is_empty() {
+                    let _ = s.record_phase_usage(
+                        pid,
+                        u.prompt_tokens,
+                        u.cached_tokens,
+                        u.completion_tokens,
+                        u.reasoning_tokens,
+                    );
+                }
+            }
+            let exit_code = if res.is_ok() { 0 } else { 1 };
+            let _ = s.record_phase_end(pid, final_status, exit_code);
+        }
+    }
+
+    res.map(|_| ())
+}
+
+pub fn context_options_from(cfg: &ResolvedConfig) -> ContextOptions {
+    let provider_prompt_tokens = max_prompt_tokens_for_phase(cfg, PhaseKind::Step);
+    let budget = cfg
+        .active_profile
+        .context_window
+        .map(ContextBudget::for_window);
+    let max_prompt_tokens = cfg
+        .active_profile
+        .max_prompt_tokens
+        .or(budget.map(|b| b.max_prompt_tokens))
+        .unwrap_or(provider_prompt_tokens);
+    let max_files_per_step = match budget {
+        Some(b) if cfg.active_profile.max_files_per_step == DEFAULT_MAX_FILES_PER_STEP => {
+            b.max_files_per_step
+        }
+        _ => cfg.active_profile.max_files_per_step,
+    };
+    let max_chars_per_file = cfg
+        .active_profile
+        .max_chars_per_file
+        .or(budget.map(|b| b.max_chars_per_file));
+    ContextOptions {
+        max_prompt_tokens,
+        max_files_per_step,
+        max_chars_per_file,
+        max_skills_per_step: cfg.active_profile.max_skills_per_step,
+        pinned_skills: cfg.project.pinned_skills.clone(),
+        skills_root: default_skills_root(),
+        hooks: cfg.global.hooks.clone(),
+        project_config: cfg.project.clone(),
+        project_name: cfg.project_name.clone(),
+        step_thinking: cfg.active_profile.step_thinking.clone(),
+        bump: None,
+        usage_totals: None,
+        time_budget_sec: None,
+        token_budget: None,
+        run_id: None,
+        db_path: None,
+    }
+}
+
+pub async fn run_readonly_prompt(
+    router: &PhaseRouter,
+    repo_dir: &Path,
+    prompt: String,
+    timeout_sec: u64,
+) -> Result<String, FlowError> {
+    let (tx, rx) = tokio::sync::mpsc::channel(256);
+    let render_handle = spawn_console_renderer(rx);
+    let result = router
+        .for_phase(PhaseKind::Plan)
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Plan,
+                prompt,
+                repo_dir: repo_dir.to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: true,
+                disable_extensions: true,
+                disable_mcp: true,
+                tool_access: ToolAccess::ReadOnly,
+                thinking: Some("low".to_string()),
+                timeout_sec,
+                max_turns: None,
+            },
+            tx,
+        )
+        .await?;
+    let _ = render_handle.await;
+    Ok(result.output_text)
+}
