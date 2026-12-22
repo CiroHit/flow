@@ -109,6 +109,7 @@ impl PhaseRunner for PiDevAdapter {
             let mut output_text = String::new();
             let mut lines = BufReader::new(stdout).lines();
 
+            let repo_prefixes = RepoPrefixes::new(&req.repo_dir);
             let usage_adapter =
                 std::sync::Arc::new(crate::runners::usage::PiDevUsageAdapter::default());
             let read_loop = async {
@@ -117,9 +118,11 @@ impl PhaseRunner for PiDevAdapter {
                     if trimmed.is_empty() {
                         continue;
                     }
-                    if let Some(ev) =
-                        parse_ndjson_line_with_adapter(trimmed, Some(&req.repo_dir), &usage_adapter)
-                    {
+                    if let Some(ev) = parse_ndjson_line_with_prefixes(
+                        trimmed,
+                        Some(&repo_prefixes),
+                        &usage_adapter,
+                    ) {
                         if let RunEvent::TextDelta(ref delta) = ev {
                             output_text.push_str(delta);
                         }
@@ -182,12 +185,37 @@ pub fn parse_ndjson_line_with_repo(
     )
 }
 
+struct RepoPrefixes {
+    repo_prefix: String,
+    cd_prefix: String,
+}
+
+impl RepoPrefixes {
+    fn new(repo_dir: &std::path::Path) -> Self {
+        let s = repo_dir.display().to_string();
+        let trimmed = s.trim_end_matches('/');
+        Self {
+            repo_prefix: format!("{trimmed}/"),
+            cd_prefix: format!("cd {trimmed} && "),
+        }
+    }
+}
+
 /// Parse one NDJSON line using a per-run [`PiDevUsageAdapter`] so cumulative
 /// usage snapshots (`message_end`) can be de-duplicated across lines without
 /// double counting against the final `agent_end` snapshot.
 pub fn parse_ndjson_line_with_adapter(
     line: &str,
     repo_dir: Option<&std::path::Path>,
+    usage_adapter: &crate::runners::usage::PiDevUsageAdapter,
+) -> Option<RunEvent> {
+    let prefixes = repo_dir.map(RepoPrefixes::new);
+    parse_ndjson_line_with_prefixes(line, prefixes.as_ref(), usage_adapter)
+}
+
+fn parse_ndjson_line_with_prefixes(
+    line: &str,
+    repo_prefixes: Option<&RepoPrefixes>,
     usage_adapter: &crate::runners::usage::PiDevUsageAdapter,
 ) -> Option<RunEvent> {
     let val: Value = match serde_json::from_str(line) {
@@ -229,7 +257,7 @@ pub fn parse_ndjson_line_with_adapter(
                 .and_then(Value::as_str)
                 .unwrap_or("tool")
                 .to_string();
-            let hint = extract_tool_hint(val.get("args"), repo_dir);
+            let hint = extract_tool_hint(val.get("args"), repo_prefixes);
             Some(RunEvent::ToolStart { tool, hint })
         }
         "tool_execution_end" => {
@@ -257,15 +285,8 @@ pub fn parse_ndjson_line_with_adapter(
     }
 }
 
-fn extract_tool_hint(args: Option<&Value>, repo_dir: Option<&std::path::Path>) -> Option<String> {
+fn extract_tool_hint(args: Option<&Value>, repo_prefixes: Option<&RepoPrefixes>) -> Option<String> {
     let obj = args?.as_object()?;
-    let repo_str = repo_dir.map(|p| p.display().to_string());
-    let repo_prefix = repo_str
-        .as_deref()
-        .map(|s| format!("{}/", s.trim_end_matches('/')));
-    let cd_prefix = repo_str
-        .as_deref()
-        .map(|s| format!("cd {} && ", s.trim_end_matches('/')));
 
     for key in [
         "path",
@@ -280,21 +301,16 @@ fn extract_tool_hint(args: Option<&Value>, repo_dir: Option<&std::path::Path>) -
         if let Some(v) = obj.get(key) {
             if let Some(s) = v.as_str() {
                 let mut cleaned = s.split_whitespace().collect::<Vec<_>>().join(" ");
-                if let Some(cd) = &cd_prefix {
-                    if let Some(rest) = cleaned.strip_prefix(cd.as_str()) {
+                if let Some(prefixes) = repo_prefixes {
+                    if let Some(rest) = cleaned.strip_prefix(prefixes.cd_prefix.as_str()) {
                         cleaned = rest.to_string();
                     }
+                    if cleaned.contains(prefixes.repo_prefix.as_str()) {
+                        cleaned = cleaned.replace(prefixes.repo_prefix.as_str(), "");
+                    }
                 }
-                if let Some(prefix) = &repo_prefix {
-                    cleaned = cleaned.replace(prefix.as_str(), "");
-                }
-                let chars: Vec<char> = cleaned.chars().collect();
-                if chars.is_empty() {
+                if cleaned.is_empty() {
                     continue;
-                }
-                if chars.len() > 120 {
-                    let truncated: String = chars[..117].iter().collect();
-                    return Some(format!("{truncated}..."));
                 }
                 return Some(cleaned);
             }
