@@ -878,8 +878,6 @@ async fn run_complete_phase(
             let res = execute_complete_pipeline_with_bump(
                 &opts.repo_dir,
                 &ctx_opts.project_config,
-                None,
-                None,
                 push_enabled,
                 ctx_opts.bump.clone(),
                 opts.goal.as_deref(),
