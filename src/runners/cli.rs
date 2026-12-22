@@ -15,11 +15,20 @@ pub struct GenericCliAdapter {
     pub binary: PathBuf,
     pub args_template: Vec<String>,
     pub model: Option<String>,
+    /// Opt-in permission bypass: when `false` (default) the adapter never
+    /// passes `--dangerously-skip-permissions` to the child process.
+    pub allow_skip_permissions: bool,
 }
 
 impl GenericCliAdapter {
     pub fn with_model(mut self, model: Option<String>) -> Self {
         self.model = model.filter(|m| !m.trim().is_empty());
+        self
+    }
+
+    /// Explicit opt-in for `--dangerously-skip-permissions` (agy only).
+    pub fn with_allow_skip_permissions(mut self, allow: bool) -> Self {
+        self.allow_skip_permissions = allow;
         self
     }
 
@@ -29,6 +38,7 @@ impl GenericCliAdapter {
             binary: PathBuf::from("opencode"),
             args_template: vec!["run".to_string(), "{prompt}".to_string()],
             model: None,
+            allow_skip_permissions: false,
         }
     }
 
@@ -38,6 +48,7 @@ impl GenericCliAdapter {
             binary: PathBuf::from("codex"),
             args_template: vec!["exec".to_string(), "{prompt}".to_string()],
             model: None,
+            allow_skip_permissions: false,
         }
     }
 
@@ -47,6 +58,7 @@ impl GenericCliAdapter {
             binary: PathBuf::from("lens"),
             args_template: vec!["ask".to_string(), "{prompt}".to_string()],
             model: None,
+            allow_skip_permissions: false,
         }
     }
 
@@ -54,13 +66,33 @@ impl GenericCliAdapter {
         Self {
             label: "agy".to_string(),
             binary: PathBuf::from("agy"),
-            args_template: vec![
-                "-p".to_string(),
-                "{prompt}".to_string(),
-                "--dangerously-skip-permissions".to_string(),
-            ],
+            args_template: vec!["-p".to_string(), "{prompt}".to_string()],
             model: None,
+            allow_skip_permissions: false,
         }
+    }
+
+    /// Emit transparent notices for request parameters this adapter cannot
+    /// honor, instead of silently ignoring them.
+    fn report_unsupported_params(&self, req: &PhaseRequest, events: &mpsc::Sender<RunEvent>) {
+        let mut ignored: Vec<String> = Vec::new();
+        if req.max_turns.is_some() {
+            ignored.push("max_turns".to_string());
+        }
+        if req.skills_dir.is_some() {
+            ignored.push("skills_dir".to_string());
+        }
+        if req.thinking.is_some() {
+            ignored.push("thinking".to_string());
+        }
+        if ignored.is_empty() {
+            return;
+        }
+        let _ = events.try_send(RunEvent::Info(format!(
+            "{} adapter does not support parameter(s) [{}]; they are ignored",
+            self.label,
+            ignored.join(", ")
+        )));
     }
 }
 
@@ -75,15 +107,17 @@ impl PhaseRunner for GenericCliAdapter {
         events: mpsc::Sender<RunEvent>,
     ) -> BoxFuture<'a, Result<PhaseResult, FlowError>> {
         Box::pin(async move {
+            self.report_unsupported_params(&req, &events);
+
             let mut cmd = Command::new(&self.binary);
             // In read-only mode (analyze/craft) never grant the child process
-            // blanket permission bypass.
+            // blanket permission bypass, even when opted in.
             let read_only = req.tool_access.is_read_only();
             for arg in &self.args_template {
-                if read_only && arg == "--dangerously-skip-permissions" {
-                    continue;
-                }
                 cmd.arg(arg.replace("{prompt}", &req.prompt));
+            }
+            if self.allow_skip_permissions && !read_only {
+                cmd.arg("--dangerously-skip-permissions");
             }
             if let Some(model) = &self.model {
                 if matches!(self.label.as_str(), "opencode" | "agy" | "codex") {

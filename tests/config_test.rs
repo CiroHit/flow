@@ -317,7 +317,10 @@ complete = "complete-slow"
         PhaseKind::Handoff,
     ] {
         let provider = provider_for_phase(&resolved, phase).expect("phase provider");
-        assert_eq!(provider.model, "fast-model", "phase {phase:?} must use fast");
+        assert_eq!(
+            provider.model, "fast-model",
+            "phase {phase:?} must use fast"
+        );
         assert_eq!(timeout_sec_for_phase(&resolved, phase), 42);
         assert_eq!(max_prompt_tokens_for_phase(&resolved, phase), 3_000);
     }

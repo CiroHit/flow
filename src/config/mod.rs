@@ -163,6 +163,10 @@ pub struct ProfileConfig {
     pub context_window: Option<usize>,
     pub model: Option<String>,
     pub step_thinking: String,
+    /// Opt-in permission bypass for CLI adapters that support it (e.g. agy
+    /// passes `--dangerously-skip-permissions`). Defaults to `false`.
+    #[serde(default)]
+    pub allow_skip_permissions: bool,
 }
 
 /// Default `max_files_per_step`; a profile left at this value adopts the derived budget.
@@ -191,6 +195,7 @@ impl Default for ProfileConfig {
             context_window: None,
             model: None,
             step_thinking: "minimal".to_string(),
+            allow_skip_permissions: false,
         }
     }
 }

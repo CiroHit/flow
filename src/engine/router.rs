@@ -32,26 +32,31 @@ impl PhaseRouter {
                 plan: resolve_runner_with_model(
                     p_plan.runner_spec(),
                     p_plan.model.as_deref(),
+                    p_plan.allow_skip_permissions,
                     cfg,
                 )?,
                 step: resolve_runner_with_model(
                     p_step.runner_spec(),
                     p_step.model.as_deref(),
+                    p_step.allow_skip_permissions,
                     cfg,
                 )?,
                 triage: resolve_runner_with_model(
                     p_triage.runner_spec(),
                     p_triage.model.as_deref(),
+                    p_triage.allow_skip_permissions,
                     cfg,
                 )?,
                 handoff: resolve_runner_with_model(
                     p_handoff.runner_spec(),
                     p_handoff.model.as_deref(),
+                    p_handoff.allow_skip_permissions,
                     cfg,
                 )?,
                 complete: resolve_runner_with_model(
                     p_complete.runner_spec(),
                     p_complete.model.as_deref(),
+                    p_complete.allow_skip_permissions,
                     cfg,
                 )?,
             });
@@ -59,11 +64,11 @@ impl PhaseRouter {
 
         let p = &cfg.active_profile;
         Ok(Self {
-            plan: resolve_runner(p.runner_spec(), cfg)?,
-            step: resolve_runner(p.runner_spec(), cfg)?,
-            triage: resolve_runner(p.runner_spec(), cfg)?,
-            handoff: resolve_runner(p.runner_spec(), cfg)?,
-            complete: resolve_runner(p.runner_spec(), cfg)?,
+            plan: resolve_runner(p.runner_spec(), p.allow_skip_permissions, cfg)?,
+            step: resolve_runner(p.runner_spec(), p.allow_skip_permissions, cfg)?,
+            triage: resolve_runner(p.runner_spec(), p.allow_skip_permissions, cfg)?,
+            handoff: resolve_runner(p.runner_spec(), p.allow_skip_permissions, cfg)?,
+            complete: resolve_runner(p.runner_spec(), p.allow_skip_permissions, cfg)?,
         })
     }
 
@@ -88,13 +93,23 @@ impl PhaseRouter {
     }
 }
 
-pub fn resolve_runner(spec: &str, cfg: &ResolvedConfig) -> Result<Arc<dyn PhaseRunner>, FlowError> {
-    resolve_runner_with_model(spec, cfg.active_profile.model.as_deref(), cfg)
+pub fn resolve_runner(
+    spec: &str,
+    allow_skip_permissions: bool,
+    cfg: &ResolvedConfig,
+) -> Result<Arc<dyn PhaseRunner>, FlowError> {
+    resolve_runner_with_model(
+        spec,
+        cfg.active_profile.model.as_deref(),
+        allow_skip_permissions,
+        cfg,
+    )
 }
 
 pub fn resolve_runner_with_model(
     spec: &str,
     default_model: Option<&str>,
+    allow_skip_permissions: bool,
     cfg: &ResolvedConfig,
 ) -> Result<Arc<dyn PhaseRunner>, FlowError> {
     let (base_spec, inline_model) = match spec.split_once('@') {
@@ -105,7 +120,13 @@ pub fn resolve_runner_with_model(
 
     match base_spec {
         "pi-dev" => return Ok(Arc::new(PiDevAdapter::default().with_model(model))),
-        "agy" => return Ok(Arc::new(GenericCliAdapter::agy().with_model(model))),
+        "agy" => {
+            return Ok(Arc::new(
+                GenericCliAdapter::agy()
+                    .with_model(model)
+                    .with_allow_skip_permissions(allow_skip_permissions),
+            ))
+        }
         "opencode" => return Ok(Arc::new(GenericCliAdapter::opencode().with_model(model))),
         "codex" => return Ok(Arc::new(GenericCliAdapter::codex().with_model(model))),
         "lens" => return Ok(Arc::new(GenericCliAdapter::lens())),
