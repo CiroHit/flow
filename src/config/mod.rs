@@ -14,8 +14,6 @@ pub struct Config {
     pub providers: HashMap<String, ProviderConfig>,
     pub profiles: HashMap<String, ProfileConfig>,
     pub workflows: HashMap<String, WorkflowConfig>,
-    pub harriet: HarrietConfig,
-    pub integrations: IntegrationsConfig,
     pub hooks: HooksConfig,
 }
 
@@ -72,8 +70,6 @@ impl Default for Config {
             providers,
             profiles,
             workflows,
-            harriet: HarrietConfig::default(),
-            integrations: IntegrationsConfig::default(),
             hooks: HooksConfig::default(),
         }
     }
@@ -208,24 +204,6 @@ impl Default for ProfileConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct HarrietConfig {
-    pub enabled: bool,
-    pub binary: String,
-    pub mode: String,
-}
-
-impl Default for HarrietConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            binary: "harriet".to_string(),
-            mode: "enforce".to_string(),
-        }
-    }
-}
-
 /// Execution mode of a hook: `observe` logs only, `enforce` blocks on non-zero exit.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -278,43 +256,6 @@ pub struct HooksConfig {
     pub post_plan: HookConfig,
     pub pre_complete: HookConfig,
     pub memory_cmd: HookConfig,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct IntegrationsConfig {
-    pub picot: PicotConfig,
-    pub memory: MemoryConfig,
-    pub cato: CatoConfig,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct PicotConfig {
-    pub url: String,
-    pub auto_publish_plan: bool,
-}
-
-impl Default for PicotConfig {
-    fn default() -> Self {
-        Self {
-            url: "http://localhost:3030".to_string(),
-            auto_publish_plan: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct MemoryConfig {
-    pub ph_enabled: bool,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct CatoConfig {
-    pub enabled: bool,
-    pub block_on_stale: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -717,6 +658,23 @@ pub fn upgrade_global_config(config_path: &Path) -> Result<(PathBuf, Vec<String>
         return Ok((created, vec!["created new global config.toml".to_string()]));
     }
     let raw = fs::read_to_string(config_path)?;
+    // Legacy shim sections ([harriet], [integrations.*]) were removed in favor of
+    // the declarative [hooks] section: fail with a clear, actionable error before
+    // touching the file, so no user settings are lost.
+    if let Ok(value) = toml::from_str::<toml::Value>(&raw) {
+        for legacy in ["harriet", "integrations"] {
+            if value.get(legacy).is_some() {
+                return Err(FlowError::Config(format!(
+                    "{} contains the legacy [{}] section, which is no longer supported. \
+                     Remove it and migrate to the [hooks] section (declarative shell hooks: \
+                     pre_exec, post_plan, pre_complete, memory_cmd). \
+                     Your other settings are preserved.",
+                    config_path.display(),
+                    legacy
+                )));
+            }
+        }
+    }
     let mut cfg: Config = toml::from_str(&raw).map_err(|e| {
         FlowError::Config(format!("failed to parse {}: {e}", config_path.display()))
     })?;

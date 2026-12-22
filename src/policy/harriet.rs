@@ -3,7 +3,6 @@ use std::process::Command;
 
 use serde_json::Value;
 
-use crate::config::HarrietConfig;
 use crate::error::FlowError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,19 +26,6 @@ pub struct HarrietPolicyGate {
 }
 
 impl HarrietPolicyGate {
-    pub fn from_config(cfg: &HarrietConfig) -> Self {
-        let mode = if cfg.mode.eq_ignore_ascii_case("observe") {
-            PolicyMode::Observe
-        } else {
-            PolicyMode::Enforce
-        };
-        Self {
-            enabled: cfg.enabled,
-            binary: PathBuf::from(&cfg.binary),
-            mode,
-        }
-    }
-
     pub fn evaluate_bash(
         &self,
         repo_dir: &Path,

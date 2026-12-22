@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::config::CatoConfig;
 use crate::error::FlowError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,14 +19,6 @@ pub struct CatoGate {
 }
 
 impl CatoGate {
-    pub fn from_config(cfg: &CatoConfig) -> Self {
-        Self {
-            enabled: cfg.enabled,
-            binary: PathBuf::from("cato"),
-            block_on_stale: cfg.block_on_stale,
-        }
-    }
-
     pub fn check_freshness(&self, repo_dir: &Path) -> Result<CatoStatus, FlowError> {
         if !self.enabled || !repo_dir.join(".agent-config.json").exists() {
             return Ok(CatoStatus::Disabled);

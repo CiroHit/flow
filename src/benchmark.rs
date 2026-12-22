@@ -41,8 +41,6 @@ pub struct ExecutionConfig {
     pub max_steps: Option<u32>,
     pub auto_branch: bool,
     pub auto_commit_step: bool,
-    pub harriet_enabled: bool,
-    pub ph_enabled: bool,
     pub skills: Vec<String>,
 }
 
@@ -183,8 +181,6 @@ impl BenchmarkManifest {
                 max_steps: Some(cfg.active_profile.max_steps as u32),
                 auto_branch: cfg.project.git.auto_branch,
                 auto_commit_step: cfg.project.git.auto_commit_step,
-                harriet_enabled: cfg.global.harriet.enabled,
-                ph_enabled: cfg.global.integrations.memory.ph_enabled,
                 skills: Vec::new(),
             },
             generation: GenerationParams {
@@ -246,8 +242,6 @@ impl BenchmarkManifest {
                 max_steps: Some(1),
                 auto_branch: false,
                 auto_commit_step: false,
-                harriet_enabled: false,
-                ph_enabled: false,
                 skills: Vec::new(),
             },
             generation: GenerationParams {

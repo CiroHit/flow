@@ -19,7 +19,7 @@ fn rejects_unknown_fields_in_global_and_project_toml() {
     assert!(err.to_string().contains("unknown_key"));
 
     let valid_global = dir.path().join("valid.toml");
-    fs::write(&valid_global, "[harriet]\nenabled = true\n").expect("write valid");
+    fs::write(&valid_global, "").expect("write valid");
     fs::write(dir.path().join(".flow.toml"), "bogus = true\n").expect("write project");
 
     let err2 = load_resolved_config(Some(&valid_global), dir.path()).expect_err("should fail");
@@ -130,8 +130,6 @@ fn setup_global_config_creates_valid_default_and_respects_force() {
 
     let resolved = load_resolved_config(Some(&cfg_path), dir.path()).expect("should parse");
     assert_eq!(resolved.active_profile_name, "local-fast");
-    assert!(!resolved.global.integrations.cato.enabled);
-    assert!(!resolved.global.integrations.memory.ph_enabled);
     assert_eq!(resolved.active_profile.step_thinking, "minimal");
     assert!(resolved.global.profiles.contains_key("agy"));
     assert_eq!(resolved.project.git.merge_strategy, "no-ff");
@@ -178,6 +176,29 @@ max_files_per_step = 3
     assert!(resolved.global.workflows.contains_key("hybrid"));
     assert!(resolved.global.workflows.contains_key("agy"));
     assert_eq!(resolved.active_profile_name, "local-fast");
+}
+
+#[test]
+fn upgrade_global_config_rejects_legacy_sections_with_actionable_error() {
+    let dir = tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("flow").join("config.toml");
+    fs::create_dir_all(cfg_path.parent().unwrap()).expect("mkdir");
+
+    for legacy in [
+        "[harriet]\nenabled = true\n",
+        "[integrations.picot]\nurl = \"http://x\"\n",
+    ] {
+        fs::write(&cfg_path, legacy).expect("write legacy config");
+        let err = upgrade_global_config(&cfg_path).expect_err("legacy section must fail");
+        let msg = err.to_string();
+        assert!(matches!(err, FlowError::Config(_)));
+        assert!(
+            msg.contains("[hooks]"),
+            "error should point to [hooks]: {msg}"
+        );
+        // File must be left untouched so no user settings are lost.
+        assert_eq!(fs::read_to_string(&cfg_path).expect("read"), legacy);
+    }
 }
 
 #[test]
