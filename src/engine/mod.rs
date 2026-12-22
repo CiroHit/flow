@@ -311,7 +311,7 @@ async fn run_plan_phase(
     {
         prompt.push_str(&format!("\n\n## Context Layer\n{ctx_layer}"));
     }
-    if let Some(file_map) = repo_file_map(&opts.repo_dir, 120, goal) {
+    if let Some(file_map) = repo_file_map(&opts.repo_dir, 120, goal).await {
         prompt.push_str(&format!("\n\n## Repository Files\n{file_map}"));
     }
     if let Some(tail) = goal_tail {
@@ -451,8 +451,12 @@ async fn run_plan_phase(
             color::warn("Press Enter to start step loop (or Ctrl+C to abort)... ")
         );
         let _ = io::stdout().flush();
-        let mut buf = String::new();
-        io::stdin().read_line(&mut buf)?;
+        tokio::task::spawn_blocking(|| {
+            let mut buf = String::new();
+            io::stdin().read_line(&mut buf)
+        })
+        .await
+        .map_err(|e| FlowError::Runner(format!("stdin task join error: {e}")))??;
         timings.human_wait_ms += wait_started.elapsed().as_millis() as u64;
     }
 
@@ -497,7 +501,11 @@ async fn run_loop_and_handoff(
     let mut handoff_reason: Option<String> = None;
     const MAX_TASK_RETRIES: u8 = 2;
 
-    let initial_raw = std::fs::read_to_string(plan_path)?;
+    let plan_path_owned = plan_path.to_path_buf();
+    let initial_raw =
+        tokio::task::spawn_blocking(move || std::fs::read_to_string(&plan_path_owned))
+            .await
+            .map_err(|e| FlowError::Runner(format!("plan read task join error: {e}")))??;
     let mut cached_plan: (String, PlanDocument) = {
         let doc = parse_plan(&initial_raw);
         (initial_raw, doc)
@@ -689,7 +697,11 @@ async fn run_loop_and_handoff(
         let max_turns = effective_max_turns_per_step(&ctx_opts.project_config);
         let exceeded_turn_cap = stats.turns > max_turns;
         // Re-read PLAN.md only after agent execution (external mutation boundary).
-        let after_raw = std::fs::read_to_string(plan_path)?;
+        let plan_path_owned = plan_path.to_path_buf();
+        let after_raw =
+            tokio::task::spawn_blocking(move || std::fs::read_to_string(&plan_path_owned))
+                .await
+                .map_err(|e| FlowError::Runner(format!("plan read task join error: {e}")))??;
         let after_doc = parse_plan(&after_raw);
         let mut after = after_doc.count_remaining();
         cached_plan = (after_raw, after_doc);
@@ -951,13 +963,20 @@ async fn run_loop_and_handoff(
         } else {
             None
         };
-        write_deterministic_handoff(
-            &opts.repo_dir,
-            &cached_plan.1,
-            &reason,
-            git_snap.as_ref(),
-            last_verify_outcome.as_deref(),
-        );
+        let repo_owned = opts.repo_dir.clone();
+        let plan_clone = cached_plan.1.clone();
+        let reason_clone = reason.clone();
+        let verify_clone = last_verify_outcome.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            write_deterministic_handoff(
+                &repo_owned,
+                &plan_clone,
+                &reason_clone,
+                git_snap.as_ref(),
+                verify_clone.as_deref(),
+            );
+        })
+        .await;
         let empty_stats = RunControlState::default();
         let handoff_timings = PhaseTimings::default();
         finish_phase_row(
@@ -1356,17 +1375,28 @@ async fn invoke_phase(
     res.map(|_| stats)
 }
 
-fn repo_file_map(repo_dir: &Path, limit: usize, goal: &str) -> Option<String> {
-    let out = std::process::Command::new("git")
+async fn repo_file_map(repo_dir: &Path, limit: usize, goal: &str) -> Option<String> {
+    let mut child = tokio::process::Command::new("git")
         .arg("-C")
         .arg(repo_dir)
         .args(["ls-files"])
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
         .ok()?;
-    if !out.status.success() {
+    let stdout_fut = crate::runners::tools::drain_limited(child.stdout.take(), 256 * 1024);
+    let wait_fut = child.wait();
+    let (stdout, status) = tokio::time::timeout(
+        Duration::from_secs(15),
+        async { (stdout_fut.await, wait_fut.await) },
+    )
+    .await
+    .ok()?;
+    if !status.ok()?.success() {
         return None;
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = String::from_utf8_lossy(&stdout);
     let files: Vec<&str> = stdout
         .lines()
         .map(str::trim)

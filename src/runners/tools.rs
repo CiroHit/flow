@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -271,9 +270,8 @@ pub async fn execute_tool_with_pre_exec(
             let rel = args
                 .get("path")
                 .and_then(Value::as_str)
-                .ok_or_else(|| FlowError::Usage("read_file requires 'path'".into()))?;
-            let path = safe_resolve_path(repo_dir, rel)?;
-            let content = fs::read_to_string(&path)?;
+                .ok_or_else(|| FlowError::Usage("read_file requires 'path'".into()))?
+                .to_string();
             let max_chars = args
                 .get("max_chars")
                 .and_then(Value::as_u64)
@@ -284,139 +282,183 @@ pub async fn execute_tool_with_pre_exec(
                 .map(|v| (v as usize).max(1))
                 .unwrap_or(1);
             let limit = args.get("limit").and_then(Value::as_u64).map(|v| v as usize);
-            let all_lines: Vec<&str> = content.lines().collect();
-            let total_lines = all_lines.len();
-            let start_idx = offset.saturating_sub(1);
-            let slice: &[&str] = if start_idx >= total_lines {
-                &[]
-            } else {
-                let end_idx = match limit {
-                    Some(lim) => start_idx.saturating_add(lim).min(total_lines),
-                    None => total_lines,
+            let repo = repo_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let path = safe_resolve_path(&repo, &rel)?;
+                let content = fs::read_to_string(&path)?;
+                let all_lines: Vec<&str> = content.lines().collect();
+                let total_lines = all_lines.len();
+                let start_idx = offset.saturating_sub(1);
+                let slice: &[&str] = if start_idx >= total_lines {
+                    &[]
+                } else {
+                    let end_idx = match limit {
+                        Some(lim) => start_idx.saturating_add(lim).min(total_lines),
+                        None => total_lines,
+                    };
+                    &all_lines[start_idx..end_idx]
                 };
-                &all_lines[start_idx..end_idx]
-            };
-            let header = if slice.is_empty() {
-                format!("[lines 0-0 of {total_lines}]\n")
-            } else {
-                let end_line = start_idx + slice.len();
-                format!("[lines {offset}-{end_line} of {total_lines}]\n")
-            };
-            let body = slice.join("\n");
-            let mut truncated = false;
-            let mut char_count = 0usize;
-            let mut cutoff = body.len();
-            for (idx, _) in body.char_indices() {
-                if char_count == max_chars {
-                    cutoff = idx;
-                    truncated = true;
-                    break;
+                let header = if slice.is_empty() {
+                    format!("[lines 0-0 of {total_lines}]\n")
+                } else {
+                    let end_line = start_idx + slice.len();
+                    format!("[lines {offset}-{end_line} of {total_lines}]\n")
+                };
+                let body = slice.join("\n");
+                let mut truncated = false;
+                let mut char_count = 0usize;
+                let mut cutoff = body.len();
+                for (idx, _) in body.char_indices() {
+                    if char_count == max_chars {
+                        cutoff = idx;
+                        truncated = true;
+                        break;
+                    }
+                    char_count += 1;
                 }
-                char_count += 1;
-            }
-            let out = if truncated {
-                format!("{header}{}\n...[truncated]", &body[..cutoff])
-            } else {
-                format!("{header}{body}")
-            };
-            Ok(out)
+                let out = if truncated {
+                    format!("{header}{}\n...[truncated]", &body[..cutoff])
+                } else {
+                    format!("{header}{body}")
+                };
+                Ok(out)
+            })
+            .await
+            .map_err(|e| FlowError::Runner(format!("read_file task join error: {e}")))?
         }
         "write_file" => {
             let rel = args
                 .get("path")
                 .and_then(Value::as_str)
-                .ok_or_else(|| FlowError::Usage("write_file requires 'path'".into()))?;
+                .ok_or_else(|| FlowError::Usage("write_file requires 'path'".into()))?
+                .to_string();
             let content = args
                 .get("content")
                 .and_then(Value::as_str)
-                .ok_or_else(|| FlowError::Usage("write_file requires 'content'".into()))?;
-            let path = safe_resolve_path(repo_dir, rel)?;
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&path, content)?;
-            Ok(format!("wrote {} bytes to {rel}", content.len()))
+                .ok_or_else(|| FlowError::Usage("write_file requires 'content'".into()))?
+                .to_string();
+            let repo = repo_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let path = safe_resolve_path(&repo, &rel)?;
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let len = content.len();
+                fs::write(&path, content)?;
+                Ok(format!("wrote {len} bytes to {rel}"))
+            })
+            .await
+            .map_err(|e| FlowError::Runner(format!("write_file task join error: {e}")))?
         }
         "edit_file" => {
             let rel = args
                 .get("path")
                 .and_then(Value::as_str)
-                .ok_or_else(|| FlowError::Usage("edit_file requires 'path'".into()))?;
+                .ok_or_else(|| FlowError::Usage("edit_file requires 'path'".into()))?
+                .to_string();
             let old_text = args
                 .get("old_text")
                 .and_then(Value::as_str)
-                .ok_or_else(|| FlowError::Usage("edit_file requires 'old_text'".into()))?;
+                .ok_or_else(|| FlowError::Usage("edit_file requires 'old_text'".into()))?
+                .to_string();
             let new_text = args
                 .get("new_text")
                 .and_then(Value::as_str)
-                .ok_or_else(|| FlowError::Usage("edit_file requires 'new_text'".into()))?;
+                .ok_or_else(|| FlowError::Usage("edit_file requires 'new_text'".into()))?
+                .to_string();
             if old_text.is_empty() {
                 return Err(FlowError::Usage(
                     "edit_file requires non-empty 'old_text'".into(),
                 ));
             }
-            let path = safe_resolve_path(repo_dir, rel)?;
-            let content = fs::read_to_string(&path)?;
-            let count = content.matches(old_text).count();
-            if count == 0 {
-                return Err(FlowError::Usage(format!(
-                    "edit_file: old_text not found in {rel}"
-                )));
-            }
-            if count > 1 {
-                return Err(FlowError::Usage(format!(
-                    "edit_file: old_text matched {count} times in {rel}; provide more context so the match is unique"
-                )));
-            }
-            let updated = content.replacen(old_text, new_text, 1);
-            fs::write(&path, updated)?;
-            Ok(format!("edited {rel} (replaced 1 occurrence)"))
+            let repo = repo_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let path = safe_resolve_path(&repo, &rel)?;
+                let content = fs::read_to_string(&path)?;
+                let count = content.matches(&old_text).count();
+                if count == 0 {
+                    return Err(FlowError::Usage(format!(
+                        "edit_file: old_text not found in {rel}"
+                    )));
+                }
+                if count > 1 {
+                    return Err(FlowError::Usage(format!(
+                        "edit_file: old_text matched {count} times in {rel}; provide more context so the match is unique"
+                    )));
+                }
+                let updated = content.replacen(&old_text, &new_text, 1);
+                fs::write(&path, updated)?;
+                Ok(format!("edited {rel} (replaced 1 occurrence)"))
+            })
+            .await
+            .map_err(|e| FlowError::Runner(format!("edit_file task join error: {e}")))?
         }
         "append_file" => {
-            use std::io::Write;
             let rel = args
                 .get("path")
                 .and_then(Value::as_str)
-                .ok_or_else(|| FlowError::Usage("append_file requires 'path'".into()))?;
+                .ok_or_else(|| FlowError::Usage("append_file requires 'path'".into()))?
+                .to_string();
             let content = args
                 .get("content")
                 .and_then(Value::as_str)
-                .ok_or_else(|| FlowError::Usage("append_file requires 'content'".into()))?;
-            let path = safe_resolve_path(repo_dir, rel)?;
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let mut file = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)?;
-            file.write_all(content.as_bytes())?;
-            Ok(format!("appended {} bytes to {rel}", content.len()))
+                .ok_or_else(|| FlowError::Usage("append_file requires 'content'".into()))?
+                .to_string();
+            let repo = repo_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                use std::io::Write;
+                let path = safe_resolve_path(&repo, &rel)?;
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut file = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)?;
+                file.write_all(content.as_bytes())?;
+                Ok(format!("appended {} bytes to {rel}", content.len()))
+            })
+            .await
+            .map_err(|e| FlowError::Runner(format!("append_file task join error: {e}")))?
         }
         "list_files" => {
-            let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
-            let path = safe_resolve_path(repo_dir, rel)?;
-            let mut entries = Vec::new();
-            for entry in fs::read_dir(&path)? {
-                let entry = entry?;
-                let name = entry.file_name().to_string_lossy().to_string();
-                let suffix = if entry.path().is_dir() { "/" } else { "" };
-                entries.push(format!("{name}{suffix}"));
-            }
-            entries.sort();
-            Ok(entries.join("\n"))
+            let rel = args
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or(".")
+                .to_string();
+            let repo = repo_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let path = safe_resolve_path(&repo, &rel)?;
+                let mut entries = Vec::new();
+                for entry in fs::read_dir(&path)? {
+                    let entry = entry?;
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let suffix = if entry.path().is_dir() { "/" } else { "" };
+                    entries.push(format!("{name}{suffix}"));
+                }
+                entries.sort();
+                Ok(entries.join("\n"))
+            })
+            .await
+            .map_err(|e| FlowError::Runner(format!("list_files task join error: {e}")))?
         }
         "grep" => {
             let pattern = args
                 .get("pattern")
                 .and_then(Value::as_str)
-                .ok_or_else(|| FlowError::Usage("grep requires 'pattern'".into()))?;
+                .ok_or_else(|| FlowError::Usage("grep requires 'pattern'".into()))?
+                .to_string();
             if pattern.is_empty() {
                 return Err(FlowError::Usage(
                     "grep requires non-empty 'pattern'".into(),
                 ));
             }
-            let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
+            let rel = args
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or(".")
+                .to_string();
             let max_results = args
                 .get("max_results")
                 .and_then(Value::as_u64)
@@ -426,30 +468,45 @@ pub async fn execute_tool_with_pre_exec(
                 .get("case_insensitive")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let target = safe_resolve_path(repo_dir, rel)?;
-            let root = fs::canonicalize(repo_dir)?;
-            run_grep(&root, &target, pattern, max_results, case_insensitive)
+            let repo = repo_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let target = safe_resolve_path(&repo, &rel)?;
+                let root = fs::canonicalize(&repo)?;
+                run_grep(&root, &target, &pattern, max_results, case_insensitive)
+            })
+            .await
+            .map_err(|e| FlowError::Runner(format!("grep task join error: {e}")))?
         }
         "find" => {
             let query = args
                 .get("query")
                 .and_then(Value::as_str)
-                .ok_or_else(|| FlowError::Usage("find requires 'query'".into()))?;
+                .ok_or_else(|| FlowError::Usage("find requires 'query'".into()))?
+                .to_string();
             if query.is_empty() {
                 return Err(FlowError::Usage("find requires non-empty 'query'".into()));
             }
-            let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
+            let rel = args
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or(".")
+                .to_string();
             let max_results = args
                 .get("max_results")
                 .and_then(Value::as_u64)
                 .unwrap_or(100)
                 .clamp(1, 500) as usize;
-            let target = safe_resolve_path(repo_dir, rel)?;
-            let root = fs::canonicalize(repo_dir)?;
-            run_find(&root, &target, query, max_results)
+            let repo = repo_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let target = safe_resolve_path(&repo, &rel)?;
+                let root = fs::canonicalize(&repo)?;
+                run_find(&root, &target, &query, max_results)
+            })
+            .await
+            .map_err(|e| FlowError::Runner(format!("find task join error: {e}")))?
         }
-        "git_status" => run_git(repo_dir, &["status", "--short"]),
-        "git_diff" => run_git(repo_dir, &["diff", "--stat"]),
+        "git_status" => run_git_async(repo_dir, &["status", "--short"]).await,
+        "git_diff" => run_git_async(repo_dir, &["diff", "--stat"]).await,
         "run_cmd" => {
             let cmd = args
                 .get("command")
@@ -708,17 +765,36 @@ fn run_find(
     Ok(out)
 }
 
-fn run_git(repo_dir: &Path, args: &[&str]) -> Result<String, FlowError> {
-    let out = Command::new("git")
+async fn run_git_async(repo_dir: &Path, args: &[&str]) -> Result<String, FlowError> {
+    let mut child = tokio::process::Command::new("git")
         .args(args)
         .current_dir(repo_dir)
-        .output()?;
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    if out.status.success() {
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+
+    let stdout_fut = drain_limited(child.stdout.take(), RUN_CMD_OUTPUT_CAP);
+    let stderr_fut = drain_limited(child.stderr.take(), RUN_CMD_OUTPUT_CAP);
+    let wait_fut = child.wait();
+
+    let joined = async { (stdout_fut.await, stderr_fut.await, wait_fut.await) };
+    let (stdout, stderr, status) = tokio::time::timeout(RUN_CMD_TIMEOUT, joined)
+        .await
+        .map_err(|_| {
+            FlowError::Runner(format!(
+                "git {:?} timed out after {}s",
+                args,
+                RUN_CMD_TIMEOUT.as_secs()
+            ))
+        })?;
+    let status = status?;
+    let stdout = String::from_utf8_lossy(&stdout).to_string();
+    let stderr = String::from_utf8_lossy(&stderr).to_string();
+    if status.success() {
         Ok(stdout)
     } else {
-        Ok(format!("exit={}: {stderr}", out.status.code().unwrap_or(1)))
+        Ok(format!("exit={}: {stderr}", status.code().unwrap_or(1)))
     }
 }
 
