@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use pi_flow::error::FlowError;
 use pi_flow::runners::pidev::PiDevAdapter;
-use pi_flow::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent};
+use pi_flow::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent, ToolAccess};
 use tempfile::tempdir;
 use tokio::sync::mpsc;
 
@@ -44,6 +44,7 @@ echo '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","d
                 disable_default_skills: false,
                 disable_extensions: false,
                 disable_mcp: false,
+                tool_access: ToolAccess::Full,
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 10,
@@ -103,6 +104,7 @@ exit 7
                 disable_default_skills: false,
                 disable_extensions: false,
                 disable_mcp: false,
+                tool_access: ToolAccess::Full,
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 10,
@@ -156,6 +158,7 @@ echo '{{"type":"agent_end","messages":[]}}'
                 disable_default_skills: true,
                 disable_extensions: true,
                 disable_mcp: true,
+                tool_access: ToolAccess::ReadOnly,
                 tools_allowlist: Some("read,grep,find,ls".into()),
                 thinking: Some("low".into()),
                 timeout_sec: 10,
@@ -205,6 +208,7 @@ echo '{"type":"agent_end","usage":{"input":12400,"output":620,"cacheRead":9800,"
                 disable_default_skills: true,
                 disable_extensions: true,
                 disable_mcp: true,
+                tool_access: ToolAccess::Full,
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 10,

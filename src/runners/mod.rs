@@ -35,6 +35,24 @@ impl std::fmt::Display for PhaseKind {
     }
 }
 
+/// Semantic contract for tool access granted to a runner during a phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolAccess {
+    /// Full tool access (default).
+    #[default]
+    Full,
+    /// Read-only tool access (no mutations, no shell side effects).
+    ReadOnly,
+}
+
+impl ToolAccess {
+    /// Returns `true` when the phase grants only read-only tool access.
+    pub fn is_read_only(&self) -> bool {
+        matches!(self, ToolAccess::ReadOnly)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PhaseRequest {
     pub phase: PhaseKind,
@@ -44,6 +62,10 @@ pub struct PhaseRequest {
     pub disable_default_skills: bool,
     pub disable_extensions: bool,
     pub disable_mcp: bool,
+    /// Semantic tool access contract; adapters translate this to their own tool names/flags.
+    pub tool_access: ToolAccess,
+    /// Deprecated shim: kept temporarily so existing construction sites keep compiling.
+    #[deprecated(note = "use `tool_access` instead")]
     pub tools_allowlist: Option<String>,
     pub thinking: Option<String>,
     pub timeout_sec: u64,

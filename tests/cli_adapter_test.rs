@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use pi_flow::error::FlowError;
 use pi_flow::runners::cli::GenericCliAdapter;
-use pi_flow::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent};
+use pi_flow::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent, ToolAccess};
 use tempfile::tempdir;
 use tokio::sync::mpsc;
 
@@ -34,6 +34,7 @@ async fn generic_cli_adapter_captures_output_and_errors_and_timeout() {
                 disable_default_skills: false,
                 disable_extensions: false,
                 disable_mcp: false,
+                tool_access: ToolAccess::Full,
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 5,
@@ -75,6 +76,7 @@ async fn generic_cli_adapter_captures_output_and_errors_and_timeout() {
                 disable_default_skills: false,
                 disable_extensions: false,
                 disable_mcp: false,
+                tool_access: ToolAccess::Full,
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 1,
@@ -119,6 +121,7 @@ async fn generic_cli_adapter_omits_skip_permissions_in_readonly_allowlist_mode()
                 disable_default_skills: true,
                 disable_extensions: true,
                 disable_mcp: true,
+                tool_access: ToolAccess::ReadOnly,
                 tools_allowlist: Some("read,grep,find,ls".to_string()),
                 thinking: Some("low".into()),
                 timeout_sec: 5,
@@ -156,6 +159,7 @@ async fn generic_cli_adapter_keeps_skip_permissions_without_allowlist() {
                 disable_default_skills: false,
                 disable_extensions: false,
                 disable_mcp: false,
+                tool_access: ToolAccess::Full,
                 tools_allowlist: None,
                 thinking: None,
                 timeout_sec: 5,

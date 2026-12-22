@@ -27,7 +27,7 @@ use crate::integrations::memory::MemoryClient;
 use crate::integrations::version::BumpRequest;
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::prompts;
-use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent};
+use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent, ToolAccess};
 use crate::ui::console::{
     bash_matches_verify, format_task_line, spawn_console_renderer, RenderStats,
 };
@@ -1027,6 +1027,7 @@ async fn invoke_phase(
         disable_default_skills,
         disable_extensions,
         disable_mcp,
+        tool_access: ToolAccess::Full,
         tools_allowlist: None,
         thinking,
         timeout_sec: opts.timeout_sec,
