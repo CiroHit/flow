@@ -1,12 +1,12 @@
 use std::fs;
 
-use pi_flow::config::{
+use flow::config::{
     apply_phase_profile_overrides, apply_profile_override, apply_workflow_override,
     effective_max_turns_per_step, init_project_config, load_resolved_config,
     max_prompt_tokens_for_phase, provider_for_phase, setup_global_config, timeout_sec_for_phase,
     upgrade_global_config, ContextConfig, HookMode,
 };
-use pi_flow::runners::PhaseKind;
+use flow::runners::PhaseKind;
 
 #[test]
 fn hooks_config_defaults_parsing_and_unknown_field_rejection() {
@@ -70,7 +70,7 @@ mode = "observe"
     assert!(err.to_string().contains("bogus_field"), "got: {err}");
 }
 
-use pi_flow::error::FlowError;
+use flow::error::FlowError;
 use tempfile::tempdir;
 
 #[test]
@@ -239,7 +239,7 @@ fn setup_global_config_works_without_pi_dev_or_agy() {
         "http://127.0.0.1:11434/v1"
     );
 
-    let router = pi_flow::engine::router::PhaseRouter::from_config(&resolved)
+    let router = flow::engine::router::PhaseRouter::from_config(&resolved)
         .expect("router must build without pi-dev or agy");
     for phase in [
         PhaseKind::Plan,

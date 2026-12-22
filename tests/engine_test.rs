@@ -1,12 +1,12 @@
 use std::fs;
 use std::sync::{Arc, Mutex};
 
-use pi_flow::engine::plan::parse_plan;
-use pi_flow::engine::{
+use flow::engine::plan::parse_plan;
+use flow::engine::{
     run_step_verify, run_workflow, tick_task_line, WorkflowMode, WorkflowOptions, WorkflowOutcome,
 };
-use pi_flow::error::FlowError;
-use pi_flow::runners::{BoxFuture, PhaseKind, PhaseRequest, PhaseResult, PhaseRunner, RunEvent};
+use flow::error::FlowError;
+use flow::runners::{BoxFuture, PhaseKind, PhaseRequest, PhaseResult, PhaseRunner, RunEvent};
 use tempfile::tempdir;
 use tokio::sync::mpsc;
 
@@ -75,7 +75,7 @@ impl PhaseRunner for MockRunner {
 
 #[test]
 fn safe_resolve_path_blocks_symlink_escape_via_existing_ancestor() {
-    use pi_flow::runners::tools::safe_resolve_path;
+    use flow::runners::tools::safe_resolve_path;
 
     let repo = tempdir().expect("repo tempdir");
     let outside = tempdir().expect("outside tempdir");
@@ -371,8 +371,8 @@ async fn plan_retry_usage_is_accumulated_into_totals() {
     let mut runner = UsageTrackingRunner::new();
     runner.skip_first_plans = 1; // first /plan fails to write PLAN.md
 
-    let totals = Arc::new(Mutex::new(pi_flow::runners::usage::TokenUsage::default()));
-    let ctx = pi_flow::engine::ContextOptions {
+    let totals = Arc::new(Mutex::new(flow::runners::usage::TokenUsage::default()));
+    let ctx = flow::engine::ContextOptions {
         usage_totals: Some(Arc::clone(&totals)),
         ..Default::default()
     };
@@ -380,8 +380,8 @@ async fn plan_retry_usage_is_accumulated_into_totals() {
     opts.mode = WorkflowMode::PlanAndLoop;
     opts.plan_only = true;
 
-    let router = pi_flow::engine::router_from_single(Arc::new(runner.clone()));
-    let outcome = pi_flow::engine::run_workflow_with_router(opts, ctx, &router)
+    let router = flow::engine::router_from_single(Arc::new(runner.clone()));
+    let outcome = flow::engine::run_workflow_with_router(opts, ctx, &router)
         .await
         .expect("plan retry should succeed");
 
@@ -413,16 +413,16 @@ async fn handoff_usage_is_accumulated_into_totals() {
     .expect("write");
     let runner = UsageTrackingRunner::new();
 
-    let totals = Arc::new(Mutex::new(pi_flow::runners::usage::TokenUsage::default()));
-    let ctx = pi_flow::engine::ContextOptions {
+    let totals = Arc::new(Mutex::new(flow::runners::usage::TokenUsage::default()));
+    let ctx = flow::engine::ContextOptions {
         usage_totals: Some(Arc::clone(&totals)),
         ..Default::default()
     };
     let mut opts = usage_runner_opts(dir.path());
     opts.max_steps = 1;
 
-    let router = pi_flow::engine::router_from_single(Arc::new(runner.clone()));
-    let outcome = pi_flow::engine::run_workflow_with_router(opts, ctx, &router)
+    let router = flow::engine::router_from_single(Arc::new(runner.clone()));
+    let outcome = flow::engine::run_workflow_with_router(opts, ctx, &router)
         .await
         .expect("should pause cleanly");
 
@@ -457,12 +457,12 @@ async fn complete_auto_repair_step_usage_is_accumulated_into_totals() {
     let mut runner = UsageTrackingRunner::new();
     runner.repair_flag = Some(dir.path().join("repaired.flag"));
 
-    let mut project_config = pi_flow::config::ProjectConfig::default();
+    let mut project_config = flow::config::ProjectConfig::default();
     project_config.verify.gate = Some("test -f repaired.flag".to_string());
     project_config.complete.steps = vec!["verify".to_string()];
 
-    let totals = Arc::new(Mutex::new(pi_flow::runners::usage::TokenUsage::default()));
-    let ctx = pi_flow::engine::ContextOptions {
+    let totals = Arc::new(Mutex::new(flow::runners::usage::TokenUsage::default()));
+    let ctx = flow::engine::ContextOptions {
         usage_totals: Some(Arc::clone(&totals)),
         project_config,
         ..Default::default()
@@ -470,8 +470,8 @@ async fn complete_auto_repair_step_usage_is_accumulated_into_totals() {
     let mut opts = usage_runner_opts(dir.path());
     opts.run_complete = true;
 
-    let router = pi_flow::engine::router_from_single(Arc::new(runner.clone()));
-    let outcome = pi_flow::engine::run_workflow_with_router(opts, ctx, &router)
+    let router = flow::engine::router_from_single(Arc::new(runner.clone()));
+    let outcome = flow::engine::run_workflow_with_router(opts, ctx, &router)
         .await
         .expect("auto-repair should fix the verify gate");
 
@@ -572,7 +572,7 @@ fn git_commit_subjects(dir: &std::path::Path) -> Vec<String> {
 
 #[test]
 fn plan_io_persistence_round_trips_on_disk() {
-    use pi_flow::engine::plan_io;
+    use flow::engine::plan_io;
 
     let dir = tempdir().expect("tempdir");
     let plan_path = dir.path().join("PLAN.md");
@@ -630,11 +630,11 @@ async fn dirty_tree_reconciles_uncommitted_prior_done_task() {
     fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
     fs::write(dir.path().join("src/lib.rs"), "pub fn done() {}\n").expect("write src/lib.rs");
 
-    let mut project_config = pi_flow::config::ProjectConfig::default();
+    let mut project_config = flow::config::ProjectConfig::default();
     project_config.git.auto_commit_step = true;
     project_config.git.step_no_verify = true;
 
-    let ctx = pi_flow::engine::ContextOptions {
+    let ctx = flow::engine::ContextOptions {
         project_config,
         ..Default::default()
     };
@@ -642,8 +642,8 @@ async fn dirty_tree_reconciles_uncommitted_prior_done_task() {
     opts.max_steps = 1;
 
     let runner = MockRunner::new(None);
-    let router = pi_flow::engine::router_from_single(Arc::new(runner));
-    let outcome = pi_flow::engine::run_workflow_with_router(opts, ctx, &router)
+    let router = flow::engine::router_from_single(Arc::new(runner));
+    let outcome = flow::engine::run_workflow_with_router(opts, ctx, &router)
         .await
         .expect("workflow should complete T2");
     assert_eq!(
@@ -692,11 +692,11 @@ async fn dirty_tree_for_pending_task_skips_reconcile_commit() {
     // Uncommitted work belongs to pending T2 (T1 is already in git log).
     fs::write(dir.path().join("src/pending.rs"), "pub fn wip() {}\n").expect("write pending.rs");
 
-    let mut project_config = pi_flow::config::ProjectConfig::default();
+    let mut project_config = flow::config::ProjectConfig::default();
     project_config.git.auto_commit_step = true;
     project_config.git.step_no_verify = true;
 
-    let ctx = pi_flow::engine::ContextOptions {
+    let ctx = flow::engine::ContextOptions {
         project_config,
         ..Default::default()
     };
@@ -705,8 +705,8 @@ async fn dirty_tree_for_pending_task_skips_reconcile_commit() {
 
     // Stall on step 1 so T2 is not committed either; verifies no duplicate T1 reconcile commit.
     let runner = MockRunner::new(Some(1));
-    let router = pi_flow::engine::router_from_single(Arc::new(runner));
-    let err = pi_flow::engine::run_workflow_with_router(opts, ctx, &router)
+    let router = flow::engine::router_from_single(Arc::new(runner));
+    let err = flow::engine::run_workflow_with_router(opts, ctx, &router)
         .await
         .expect_err("should stall on pending T2");
     assert!(matches!(err, FlowError::Stalled));

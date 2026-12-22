@@ -1,9 +1,9 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use pi_flow::error::FlowError;
-use pi_flow::runners::cli::GenericCliAdapter;
-use pi_flow::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent, ToolAccess};
+use flow::error::FlowError;
+use flow::runners::cli::GenericCliAdapter;
+use flow::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent, ToolAccess};
 use tempfile::tempdir;
 use tokio::sync::mpsc;
 

@@ -1,4 +1,4 @@
-use pi_flow::store::{RunParams, RunStore};
+use flow::store::{RunParams, RunStore};
 use tempfile::tempdir;
 
 #[test]

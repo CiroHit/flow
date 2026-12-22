@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-/// Canonical exit codes for the `pi-flow` CLI.
+/// Canonical exit codes for the `flow` CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitCode {
     Ok = 0,

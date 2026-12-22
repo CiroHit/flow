@@ -4,11 +4,11 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::routing::post;
 use axum::{Json, Router};
-use pi_flow::config::ProviderConfig;
-use pi_flow::error::FlowError;
-use pi_flow::runners::native::NativeOpenAiRunner;
-use pi_flow::runners::tools::{execute_tool, safe_resolve_path};
-use pi_flow::runners::{PhaseKind, PhaseRequest, PhaseRunner, ToolAccess};
+use flow::config::ProviderConfig;
+use flow::error::FlowError;
+use flow::runners::native::NativeOpenAiRunner;
+use flow::runners::tools::{execute_tool, safe_resolve_path};
+use flow::runners::{PhaseKind, PhaseRequest, PhaseRunner, ToolAccess};
 use serde_json::{json, Value};
 use tempfile::tempdir;
 use tokio::net::TcpListener;
@@ -437,7 +437,7 @@ async fn high_cap_via_with_max_turns_allows_more_than_25_tool_loop_turns() {
 
 #[test]
 fn tool_allowed_respects_tool_access_contract() {
-    use pi_flow::runners::native::{filter_tool_definitions, tool_allowed};
+    use flow::runners::native::{filter_tool_definitions, tool_allowed};
 
     // Full access allows everything
     assert!(tool_allowed(ToolAccess::Full, "anything"));

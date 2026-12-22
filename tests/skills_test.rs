@@ -1,6 +1,6 @@
 use std::fs;
 
-use pi_flow::context::skills::{scan_skills_dir, select_skills, stage_selected_skills};
+use flow::context::skills::{scan_skills_dir, select_skills, stage_selected_skills};
 use tempfile::tempdir;
 
 #[test]

@@ -2,23 +2,23 @@ use std::env;
 
 use clap::{Parser, Subcommand};
 
-use pi_flow::cli;
-use pi_flow::cli::benchmark::BenchmarkAction;
-use pi_flow::cli::config::ConfigAction;
-use pi_flow::cli::context::ContextAction;
-use pi_flow::cli::loop_cmd::LoopArgs;
-use pi_flow::config::{
+use flow::cli;
+use flow::cli::benchmark::BenchmarkAction;
+use flow::cli::config::ConfigAction;
+use flow::cli::context::ContextAction;
+use flow::cli::loop_cmd::LoopArgs;
+use flow::config::{
     apply_phase_profile_overrides, apply_profile_override, apply_workflow_override,
     default_global_config_path, init_project_config, load_resolved_config, setup_global_config,
     timeout_sec_for_phase, upgrade_global_config,
 };
-use pi_flow::doctor::run_doctor;
-use pi_flow::engine::plan::archive_plan_to_spec;
-use pi_flow::engine::{WorkflowMode, WorkflowOptions};
-use pi_flow::error::{ExitCode, FlowError};
-use pi_flow::integrations::version::parse_bump_request;
-use pi_flow::runners::PhaseKind;
-use pi_flow::ui::color;
+use flow::doctor::run_doctor;
+use flow::engine::plan::archive_plan_to_spec;
+use flow::engine::{WorkflowMode, WorkflowOptions};
+use flow::error::{ExitCode, FlowError};
+use flow::integrations::version::parse_bump_request;
+use flow::runners::PhaseKind;
+use flow::ui::color;
 
 #[derive(Debug, Parser)]
 #[command(
