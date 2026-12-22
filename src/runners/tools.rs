@@ -289,12 +289,15 @@ pub async fn execute_tool_with_policy(
 }
 
 /// Maximum bytes retained from each of stdout and stderr before truncation.
-const RUN_CMD_OUTPUT_CAP: usize = 32 * 1024;
+pub(crate) const RUN_CMD_OUTPUT_CAP: usize = 32 * 1024;
 
 /// Wall-clock timeout for `run_cmd` tool invocations.
-const RUN_CMD_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const RUN_CMD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Run a command with an explicit timeout and capped stdout/stderr output.
+///
+/// This is the shared bounded async process helper used by the `run_cmd`
+/// tool (and available crate-wide for reuse).
 ///
 /// The child is spawned via `tokio::process::Command`; stdout and stderr are
 /// drained concurrently with `wait()` on the Tokio runtime (no worker thread
@@ -304,7 +307,7 @@ const RUN_CMD_TIMEOUT: Duration = Duration::from_secs(120);
 /// The synchronous contract of `execute_tool` is preserved: the result string
 /// keeps the same `exit=`/`stdout:`/`stderr:` shape, with stdout/stderr now
 /// truncated to the cap.
-async fn run_cmd_bounded(repo_dir: &Path, cmd: &str) -> Result<String, FlowError> {
+pub(crate) async fn run_cmd_bounded(repo_dir: &Path, cmd: &str) -> Result<String, FlowError> {
     use tokio::io::{AsyncRead, AsyncReadExt};
 
     async fn drain_limited<R>(mut pipe: Option<R>, cap: usize) -> Vec<u8>
