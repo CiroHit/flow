@@ -3,8 +3,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-use pi_flow::integrations::deploy::run_git_push_with_tags;
-use pi_flow::integrations::git::{
+use flow::integrations::deploy::run_git_push_with_tags;
+use flow::integrations::git::{
     commit_code_changes, commit_code_changes_opts, current_branch, ensure_workflow_branch,
     has_dirty_code_changes, last_commit_subjects, merge_workflow_branch,
 };

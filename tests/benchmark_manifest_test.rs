@@ -1,6 +1,6 @@
-use pi_flow::benchmark::{BenchmarkManifest, MANIFEST_SCHEMA_VERSION};
-use pi_flow::config::load_resolved_config;
-use pi_flow::store::{RunParams, RunStore};
+use flow::benchmark::{BenchmarkManifest, MANIFEST_SCHEMA_VERSION};
+use flow::config::load_resolved_config;
+use flow::store::{RunParams, RunStore};
 use tempfile::tempdir;
 
 /// Populate a tempdir SQLite store with a run, phases, usage metrics, and

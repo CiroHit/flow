@@ -1,7 +1,7 @@
 use std::fs;
 
-use pi_flow::context::packer::{estimate_tokens, pack_context, rank_repo_files, PackRequest};
-use pi_flow::engine::plan::parse_plan;
+use flow::context::packer::{estimate_tokens, pack_context, rank_repo_files, PackRequest};
+use flow::engine::plan::parse_plan;
 use tempfile::tempdir;
 
 #[test]
