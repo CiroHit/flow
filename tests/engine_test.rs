@@ -533,3 +533,195 @@ fn tick_task_line_without_id_matches_title() {
     assert!(ticked.starts_with("- [x] T4: No bold id"));
     assert!(ticked.contains("- [ ] **T5**: Another"));
 }
+
+// ---------------------------------------------------------------------------
+// plan_io persistence & dirty working tree recovery regression tests
+// ---------------------------------------------------------------------------
+
+fn init_git_repo(dir: &std::path::Path) {
+    let run = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .status()
+            .expect("invoke git");
+        assert!(status.success(), "git {args:?} failed");
+    };
+    run(&["init"]);
+    run(&["config", "user.email", "test@example.com"]);
+    run(&["config", "user.name", "Test User"]);
+    fs::write(dir.join("README.md"), "# Test repo\n").expect("write README");
+    run(&["add", "README.md"]);
+    run(&["commit", "-m", "chore: initial commit"]);
+}
+
+fn git_commit_subjects(dir: &std::path::Path) -> Vec<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["log", "--format=%s"])
+        .output()
+        .expect("git log");
+    assert!(out.status.success(), "git log failed");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn plan_io_persistence_round_trips_on_disk() {
+    use pi_flow::engine::plan_io;
+
+    let dir = tempdir().expect("tempdir");
+    let plan_path = dir.path().join("PLAN.md");
+    let progress_path = dir.path().join("PROGRESS.md");
+    let initial_plan = "\
+## Tasks
+- [ ] **T1**: First task
+- [ ] **T2**: Second task
+";
+    fs::write(&plan_path, initial_plan).expect("write PLAN.md");
+
+    let doc = plan_io::read_plan(&plan_path).expect("read PLAN.md");
+    plan_io::ensure_progress_initialized(dir.path(), "Persist\n  plan state", &doc);
+    let progress = fs::read_to_string(&progress_path).expect("read PROGRESS.md");
+    assert!(progress.contains("Persist plan state"));
+    assert!(progress.contains("Next task: T1"));
+
+    // Existing non-empty PROGRESS.md must not be overwritten.
+    plan_io::ensure_progress_initialized(dir.path(), "Different goal", &doc);
+    let progress_after = fs::read_to_string(&progress_path).expect("re-read PROGRESS.md");
+    assert_eq!(progress_after, progress);
+
+    // tick_task_line written to disk marks only T1.
+    let t1 = doc.next_task().expect("T1");
+    let updated_plan = tick_task_line(&fs::read_to_string(&plan_path).expect("read"), t1);
+    fs::write(&plan_path, &updated_plan).expect("write updated PLAN.md");
+    let on_disk = fs::read_to_string(&plan_path).expect("read on disk");
+    assert!(on_disk.contains("- [x] **T1**: First task"));
+    assert!(on_disk.contains("- [ ] **T2**: Second task"));
+
+    // append_progress_entry records completion and advances Next task to T2.
+    plan_io::append_progress_entry(dir.path(), Some(t1), "cargo test --lib");
+    let progress_entry = fs::read_to_string(&progress_path).expect("read PROGRESS.md");
+    assert!(progress_entry.contains("T1 — First task"));
+    assert!(progress_entry.contains("`cargo test --lib` passed"));
+    assert!(progress_entry.contains("Next task: T2"));
+
+    // append_progress_diagnostic appends a guardrail note.
+    let t2 = parse_plan(&on_disk).next_task().cloned().expect("T2");
+    plan_io::append_progress_diagnostic(dir.path(), Some(&t2), "verify timed out");
+    let progress_diag = fs::read_to_string(&progress_path).expect("read PROGRESS.md");
+    assert!(progress_diag.contains("T2 — Second task"));
+    assert!(progress_diag.contains("- **Guardrail**: verify timed out"));
+}
+
+#[tokio::test]
+async fn dirty_tree_reconciles_uncommitted_prior_done_task() {
+    let dir = tempdir().expect("tempdir");
+    init_git_repo(dir.path());
+    fs::write(
+        dir.path().join("PLAN.md"),
+        "- [x] **T1**: Done before crash\n- [ ] **T2**: Next task\n",
+    )
+    .expect("write PLAN.md");
+    fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+    fs::write(dir.path().join("src/lib.rs"), "pub fn done() {}\n").expect("write src/lib.rs");
+
+    let mut project_config = pi_flow::config::ProjectConfig::default();
+    project_config.git.auto_commit_step = true;
+    project_config.git.step_no_verify = true;
+
+    let ctx = pi_flow::engine::ContextOptions {
+        project_config,
+        ..Default::default()
+    };
+    let mut opts = usage_runner_opts(dir.path());
+    opts.max_steps = 1;
+
+    let runner = MockRunner::new(None);
+    let router = pi_flow::engine::router_from_single(Arc::new(runner));
+    let outcome = pi_flow::engine::run_workflow_with_router(opts, ctx, &router)
+        .await
+        .expect("workflow should complete T2");
+    assert_eq!(
+        outcome,
+        WorkflowOutcome::Completed {
+            steps_run: 1,
+            remaining: 0
+        }
+    );
+
+    let subjects = git_commit_subjects(dir.path());
+    assert!(
+        subjects
+            .iter()
+            .any(|s| s.starts_with("feat(flow): T1 — Done before crash")),
+        "expected reconciled T1 commit in {subjects:?}"
+    );
+}
+
+#[tokio::test]
+async fn dirty_tree_for_pending_task_skips_reconcile_commit() {
+    let dir = tempdir().expect("tempdir");
+    init_git_repo(dir.path());
+    fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+    fs::write(dir.path().join("src/done.rs"), "pub fn done() {}\n").expect("write done.rs");
+    let add = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["add", "src/done.rs"])
+        .status()
+        .expect("git add");
+    assert!(add.success());
+    let commit = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["commit", "-m", "feat(flow): T1 — Already committed"])
+        .status()
+        .expect("git commit");
+    assert!(commit.success());
+
+    fs::write(
+        dir.path().join("PLAN.md"),
+        "- [x] **T1**: Already committed\n- [ ] **T2**: Pending task\n",
+    )
+    .expect("write PLAN.md");
+    // Uncommitted work belongs to pending T2 (T1 is already in git log).
+    fs::write(dir.path().join("src/pending.rs"), "pub fn wip() {}\n").expect("write pending.rs");
+
+    let mut project_config = pi_flow::config::ProjectConfig::default();
+    project_config.git.auto_commit_step = true;
+    project_config.git.step_no_verify = true;
+
+    let ctx = pi_flow::engine::ContextOptions {
+        project_config,
+        ..Default::default()
+    };
+    let mut opts = usage_runner_opts(dir.path());
+    opts.max_steps = 1;
+
+    // Stall on step 1 so T2 is not committed either; verifies no duplicate T1 reconcile commit.
+    let runner = MockRunner::new(Some(1));
+    let router = pi_flow::engine::router_from_single(Arc::new(runner));
+    let err = pi_flow::engine::run_workflow_with_router(opts, ctx, &router)
+        .await
+        .expect_err("should stall on pending T2");
+    assert!(matches!(err, FlowError::Stalled));
+
+    let subjects = git_commit_subjects(dir.path());
+    let t1_commits = subjects
+        .iter()
+        .filter(|s| s.starts_with("feat(flow): T1"))
+        .count();
+    assert_eq!(
+        t1_commits, 1,
+        "expected no duplicate reconciled T1 commit, got: {subjects:?}"
+    );
+    assert!(
+        dir.path().join("src/pending.rs").is_file(),
+        "pending task file should remain in working tree"
+    );
+}
