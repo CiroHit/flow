@@ -1019,6 +1019,11 @@ impl PhaseRunner for NativeOpenAiRunner {
         Box::pin(async move {
             let raw_timeout = self.provider.timeout_sec.max(req.timeout_sec);
             let client = pooled_http_client(raw_timeout)?;
+            // `PERF-V2-07`: canonicalize the repo directory once per run so the
+            // tool dispatch paths never repeat `fs::canonicalize` syscalls.
+            let canonical_repo_dir = std::path::Path::new(&req.repo_dir)
+                .canonicalize()
+                .unwrap_or_else(|_| req.repo_dir.clone());
             // `PERF-V2-10`: treat the configured timeout as a read-idle bound
             // for streaming (floored so short inter-token gaps are safe), not
             // as a hard wall-clock budget for the whole SSE stream.
@@ -1275,13 +1280,17 @@ impl PhaseRunner for NativeOpenAiRunner {
                                     break;
                                 }
                             }
-                            let batch = &planned[batch_start..i];
+                            let batch = &mut planned[batch_start..i];
                             type BatchOutput =
                                 Option<(String, String, bool, Option<ReadFileCacheKey>)>;
                             let mut batch_outputs: Vec<BatchOutput> = vec![None; batch.len()];
                             let mut join_set = JoinSet::new();
+                            // `PERF-V2-09`: hoist shared dispatch data out of the
+                            // per-call loop; spawned tasks clone cheap `Arc` refs.
+                            let repo_dir = Arc::new(canonical_repo_dir.clone());
+                            let pre_exec = Arc::new(self.pre_exec.clone());
 
-                            for (offset, call) in batch.iter().enumerate() {
+                            for (offset, call) in batch.iter_mut().enumerate() {
                                 let PlannedCall::Execute {
                                     id,
                                     name,
@@ -1301,7 +1310,7 @@ impl PhaseRunner for NativeOpenAiRunner {
                                     .await;
 
                                 // Deduplicate identical read_file calls within a step when unmodified.
-                                if let Some(key) = read_key {
+                                if let Some(key) = &*read_key {
                                     if let Some(prev) = read_cache.get(key) {
                                         let range_desc = match (key.1, key.2) {
                                             (Some(off), Some(lim)) => {
@@ -1322,18 +1331,20 @@ impl PhaseRunner for NativeOpenAiRunner {
                                     }
                                 }
 
-                                let repo_dir = req.repo_dir.clone();
                                 let tool_name = name.clone();
-                                let args = parsed_args.clone();
-                                let pre_exec = self.pre_exec.clone();
+                                // `PERF-V2-09`: move the parsed args out instead of
+                                // cloning them for the spawned task.
+                                let args = std::mem::take(parsed_args);
                                 let call_id = id.clone();
                                 let rk = read_key.clone();
+                                let task_repo = Arc::clone(&repo_dir);
+                                let task_pre_exec = Arc::clone(&pre_exec);
                                 join_set.spawn(async move {
                                     let (out, is_err) = match execute_tool_with_pre_exec(
-                                        &repo_dir,
+                                        &task_repo,
                                         &tool_name,
                                         &args,
-                                        Some(&pre_exec),
+                                        Some(&task_pre_exec),
                                     )
                                     .await
                                     {
@@ -1399,7 +1410,7 @@ impl PhaseRunner for NativeOpenAiRunner {
                                 .await;
 
                             let (tool_out, is_err) = match execute_tool_with_pre_exec(
-                                &req.repo_dir,
+                                &canonical_repo_dir,
                                 name,
                                 parsed_args,
                                 Some(&self.pre_exec),
