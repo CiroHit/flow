@@ -874,3 +874,38 @@ runner = "native:stepper"
         5_000
     );
 }
+
+#[test]
+fn provider_config_defaults_max_tokens_and_cache_prompt_serialization() {
+    let dir = tempdir().expect("tempdir");
+    let global_path = dir.path().join("config.toml");
+    fs::write(&global_path, "").expect("write global");
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load");
+    let local = resolved.global.providers.get("local").expect("local");
+    assert_eq!(local.max_tokens, 8192);
+    assert_eq!(local.cache_prompt, None);
+
+    // Omitted from JSON when None.
+    let json_none = serde_json::to_value(local).expect("serialize none");
+    assert!(json_none.get("cache_prompt").is_none());
+
+    // Parsed and serialized when set to Some(true).
+    fs::write(
+        &global_path,
+        r#"
+[providers.cached]
+base_url = "http://127.0.0.1:8000/v1"
+model = "m"
+cache_prompt = true
+"#,
+    )
+    .expect("write cached");
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load cached");
+    let cached = resolved.global.providers.get("cached").expect("cached");
+    assert_eq!(cached.cache_prompt, Some(true));
+    let json_some = serde_json::to_value(cached).expect("serialize some");
+    assert_eq!(
+        json_some.get("cache_prompt"),
+        Some(&serde_json::Value::Bool(true))
+    );
+}

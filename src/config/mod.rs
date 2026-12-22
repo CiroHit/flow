@@ -106,6 +106,8 @@ pub struct ProviderConfig {
     pub max_tokens: usize,
     pub reasoning_effort: String,
     pub timeout_sec: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_prompt: Option<bool>,
 }
 
 impl Default for ProviderConfig {
@@ -125,9 +127,10 @@ impl ProviderConfig {
             max_prompt_tokens: 28_000,
             temperature: 0.6,
             top_p: 0.9,
-            max_tokens: 2048,
+            max_tokens: 8192,
             reasoning_effort: "low".to_string(),
             timeout_sec: 0,
+            cache_prompt: None,
         }
     }
 }

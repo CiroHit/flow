@@ -264,10 +264,10 @@ fn read_only_tool_names() -> Vec<String> {
     vec![
         "read_file".to_string(),
         "list_files".to_string(),
+        "grep".to_string(),
+        "find".to_string(),
         "git_status".to_string(),
         "git_diff".to_string(),
-        // Include grep/search variants if they exist in the tool definitions.
-        // (Currently not present in tool_definitions_json, but reserved for future.)
     ]
 }
 
@@ -336,6 +336,9 @@ mod native_runner_test {
     fn full_access_allows_all_tools() {
         assert!(tool_allowed(ToolAccess::Full, "read_file"));
         assert!(tool_allowed(ToolAccess::Full, "write_file"));
+        assert!(tool_allowed(ToolAccess::Full, "edit_file"));
+        assert!(tool_allowed(ToolAccess::Full, "grep"));
+        assert!(tool_allowed(ToolAccess::Full, "find"));
         assert!(tool_allowed(ToolAccess::Full, "run_cmd"));
         assert!(tool_allowed(ToolAccess::Full, "git_status"));
     }
@@ -345,11 +348,14 @@ mod native_runner_test {
         // Read-only tools
         assert!(tool_allowed(ToolAccess::ReadOnly, "read_file"));
         assert!(tool_allowed(ToolAccess::ReadOnly, "list_files"));
+        assert!(tool_allowed(ToolAccess::ReadOnly, "grep"));
+        assert!(tool_allowed(ToolAccess::ReadOnly, "find"));
         assert!(tool_allowed(ToolAccess::ReadOnly, "git_status"));
         assert!(tool_allowed(ToolAccess::ReadOnly, "git_diff"));
 
         // Non-read-only tools are rejected
         assert!(!tool_allowed(ToolAccess::ReadOnly, "write_file"));
+        assert!(!tool_allowed(ToolAccess::ReadOnly, "edit_file"));
         assert!(!tool_allowed(ToolAccess::ReadOnly, "append_file"));
         assert!(!tool_allowed(ToolAccess::ReadOnly, "run_cmd"));
     }
@@ -358,7 +364,7 @@ mod native_runner_test {
     fn filter_tool_definitions_full_access_keeps_all() {
         let defs = tool_definitions_json();
         let filtered = filter_tool_definitions(defs, ToolAccess::Full);
-        assert_eq!(filtered.as_array().unwrap().len(), 7);
+        assert_eq!(filtered.as_array().unwrap().len(), 10);
     }
 
     #[test]
@@ -376,9 +382,11 @@ mod native_runner_test {
                     .to_string()
             })
             .collect();
-        assert_eq!(names.len(), 4);
+        assert_eq!(names.len(), 6);
         assert!(names.contains(&"read_file".to_string()));
         assert!(names.contains(&"list_files".to_string()));
+        assert!(names.contains(&"grep".to_string()));
+        assert!(names.contains(&"find".to_string()));
         assert!(names.contains(&"git_status".to_string()));
         assert!(names.contains(&"git_diff".to_string()));
     }
@@ -386,9 +394,11 @@ mod native_runner_test {
     #[test]
     fn read_only_set_matches_tool_definitions_subset() {
         let expected = read_only_tool_names();
-        assert_eq!(expected.len(), 4);
+        assert_eq!(expected.len(), 6);
         assert!(expected.contains(&"read_file".to_string()));
         assert!(expected.contains(&"list_files".to_string()));
+        assert!(expected.contains(&"grep".to_string()));
+        assert!(expected.contains(&"find".to_string()));
         assert!(expected.contains(&"git_status".to_string()));
         assert!(expected.contains(&"git_diff".to_string()));
     }
