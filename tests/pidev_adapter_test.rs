@@ -221,13 +221,16 @@ echo '{"type":"agent_end","usage":{"input":12400,"output":620,"cacheRead":9800,"
             usage_events.push(ev);
         }
     }
+    // `message_end` usage is emitted normalized (prompt = input + cacheRead),
+    // `turn_end` is ignored, and `agent_end` repeats the cumulative final
+    // snapshot so it must not produce a second usage event (no double count).
     assert_eq!(
         usage_events,
         vec![RunEvent::Usage {
-            prompt_tokens: 22200,
-            cached_tokens: 9800,
-            completion_tokens: 620,
-            reasoning_tokens: 210,
+            prompt_tokens: 150,
+            cached_tokens: 50,
+            completion_tokens: 10,
+            reasoning_tokens: 0,
         }]
     );
 }

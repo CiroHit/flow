@@ -53,40 +53,78 @@ impl UsageAdapter for OpenAiUsageAdapter {
 }
 
 /// Adapter for `pi --mode json` NDJSON events (`message_end`, `turn_end`, `agent_end`).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PiDevUsageAdapter;
+///
+/// `message_end` carries per-message usage that is cumulative: `agent_end`
+/// repeats the final snapshot at the end of the run. To avoid double
+/// counting, per-message usage is tracked as deltas (current snapshot minus
+/// previous one) and emitted immediately; `agent_end` is a no-op because its
+/// snapshot is already covered by the `message_end` deltas. `turn_end`
+/// repeats usage per turn and is ignored entirely.
+#[derive(Debug, Default)]
+pub struct PiDevUsageAdapter {
+    /// Last cumulative snapshot seen on a `message_end` event.
+    last_message_snapshot: std::sync::Mutex<Option<RawUsage>>,
+}
+
+/// Raw (un-normalized) usage counters extracted from a pi usage object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RawUsage {
+    prompt: u64,
+    completion: u64,
+    cached: u64,
+    reasoning: u64,
+}
+
+impl RawUsage {
+    fn delta_since(&self, prev: &RawUsage) -> RawUsage {
+        RawUsage {
+            prompt: self.prompt.saturating_sub(prev.prompt),
+            completion: self.completion.saturating_sub(prev.completion),
+            cached: self.cached.saturating_sub(prev.cached),
+            reasoning: self.reasoning.saturating_sub(prev.reasoning),
+        }
+    }
+
+    /// Normalize to the OpenAI convention where `prompt_tokens` includes
+    /// cached tokens (pi reports `input` excluding cached reads).
+    fn to_event(self) -> RunEvent {
+        RunEvent::Usage {
+            prompt_tokens: self.prompt.saturating_add(self.cached),
+            cached_tokens: self.cached,
+            completion_tokens: self.completion,
+            reasoning_tokens: self.reasoning,
+        }
+    }
+}
 
 impl UsageAdapter for PiDevUsageAdapter {
     fn parse_usage_json(&self, val: &Value) -> Option<RunEvent> {
         let ev_type = val.get("type").and_then(Value::as_str).unwrap_or("");
-        // `pi` repeats cumulative usage on `message_end` and `turn_end` before the
-        // final `agent_end` snapshot. Since consumers aggregate every Usage event,
-        // only the final cumulative snapshot is reported to avoid double counting.
-        if !matches!(ev_type, "agent_end" | "usage") {
+        if !matches!(ev_type, "message_end" | "agent_end" | "usage") {
             return None;
         }
         let usage = val
             .get("usage")
             .or_else(|| val.pointer("/message/usage"))
             .or_else(|| val.pointer("/assistantMessage/usage"))?;
-        let ev = extract_usage_from_obj(usage)?;
-        // pi reports `input` excluding cached reads; align with the OpenAI
-        // convention where prompt_tokens includes cached tokens.
-        if let RunEvent::Usage {
-            prompt_tokens,
-            cached_tokens,
-            completion_tokens,
-            reasoning_tokens,
-        } = ev
-        {
-            Some(RunEvent::Usage {
-                prompt_tokens: prompt_tokens.saturating_add(cached_tokens),
-                cached_tokens,
-                completion_tokens,
-                reasoning_tokens,
-            })
-        } else {
-            None
+        let raw = extract_raw_usage(usage)?;
+        match ev_type {
+            // `message_end` snapshots are cumulative per stream: emit the
+            // delta since the previous snapshot so totals never double count.
+            "message_end" => {
+                let mut prev = self.last_message_snapshot.lock().ok()?;
+                let delta = match prev.as_ref() {
+                    Some(p) => raw.delta_since(p),
+                    None => raw,
+                };
+                *prev = Some(raw);
+                Some(delta.to_event())
+            }
+            // `agent_end` repeats the cumulative final snapshot already
+            // accounted for by the `message_end` deltas: ignore it.
+            // `usage` is a standalone (non-cumulative) event: emit as-is.
+            "agent_end" => None,
+            _ => Some(raw.to_event()),
         }
     }
 }
@@ -142,39 +180,124 @@ pub fn extract_usage_from_obj(usage: &Value) -> Option<RunEvent> {
     })
 }
 
+/// Extract raw (un-normalized) usage counters from a pi usage object.
+fn extract_raw_usage(usage: &Value) -> Option<RawUsage> {
+    let prompt = usage
+        .get("prompt_tokens")
+        .or_else(|| usage.get("input_tokens"))
+        .or_else(|| usage.get("input"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let completion = usage
+        .get("completion_tokens")
+        .or_else(|| usage.get("output_tokens"))
+        .or_else(|| usage.get("output"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if prompt == 0 && completion == 0 {
+        return None;
+    }
+    let cached = usage
+        .pointer("/prompt_tokens_details/cached_tokens")
+        .or_else(|| usage.get("cached_tokens"))
+        .or_else(|| usage.get("cache_read_input_tokens"))
+        .or_else(|| usage.get("cacheRead"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let reasoning = usage
+        .pointer("/completion_tokens_details/reasoning_tokens")
+        .or_else(|| usage.get("reasoning_tokens"))
+        .or_else(|| usage.get("thinkingTokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    Some(RawUsage {
+        prompt,
+        completion,
+        cached,
+        reasoning,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
     #[test]
-    fn pidev_adapter_parses_agent_end_usage_only_once() {
-        let adapter = PiDevUsageAdapter;
+    fn pidev_adapter_ignores_agent_end_snapshot_already_covered_by_message_end() {
+        let adapter = PiDevUsageAdapter::default();
+        // agent_end repeats the cumulative final snapshot: emitting it after
+        // message_end deltas would double count, so it yields None.
         let line = r#"{"type":"agent_end","usage":{"input":12400,"output":620,"cacheRead":9800,"thinkingTokens":210}}"#;
+        assert_eq!(
+            adapter.parse_usage_line(line),
+            None,
+            "agent_end must not double count usage already reported on message_end"
+        );
+    }
+
+    #[test]
+    fn pidev_adapter_parses_message_end_usage() {
+        let adapter = PiDevUsageAdapter::default();
+        let line = r#"{"type":"message_end","usage":{"input":100,"output":10,"cacheRead":50}}"#;
         // prompt_tokens = input + cacheRead (pi `input` excludes cached reads).
         assert_eq!(
             adapter.parse_usage_line(line),
             Some(RunEvent::Usage {
-                prompt_tokens: 22200,
-                cached_tokens: 9800,
-                completion_tokens: 620,
-                reasoning_tokens: 210,
+                prompt_tokens: 150,
+                cached_tokens: 50,
+                completion_tokens: 10,
+                reasoning_tokens: 0,
             })
         );
     }
 
     #[test]
-    fn pidev_adapter_ignores_intermediate_usage_events() {
-        let adapter = PiDevUsageAdapter;
-        for t in ["message_end", "turn_end"] {
-            let line =
-                format!(r#"{{"type":"{t}","usage":{{"input":100,"output":10,"cacheRead":50}}}}"#);
-            assert_eq!(
-                adapter.parse_usage_line(&line),
-                None,
-                "{t} must not emit usage"
-            );
-        }
+    fn pidev_adapter_emits_deltas_for_cumulative_message_end_snapshots() {
+        let adapter = PiDevUsageAdapter::default();
+        // First cumulative snapshot: emitted in full (normalized).
+        assert_eq!(
+            adapter.parse_usage_line(
+                r#"{"type":"message_end","usage":{"input":100,"output":10,"cacheRead":50}}"#
+            ),
+            Some(RunEvent::Usage {
+                prompt_tokens: 150,
+                cached_tokens: 50,
+                completion_tokens: 10,
+                reasoning_tokens: 0,
+            })
+        );
+        // Second cumulative snapshot: only the delta is emitted, so the
+        // message_end + agent_end overlap never double counts.
+        assert_eq!(
+            adapter.parse_usage_line(
+                r#"{"type":"message_end","usage":{"input":300,"output":40,"cacheRead":150}}"#
+            ),
+            Some(RunEvent::Usage {
+                prompt_tokens: 300, // (300 - 100) + (150 - 50)
+                cached_tokens: 100,
+                completion_tokens: 30,
+                reasoning_tokens: 0,
+            })
+        );
+        // Final snapshot on agent_end is ignored (already accounted for).
+        assert_eq!(
+            adapter.parse_usage_line(
+                r#"{"type":"agent_end","usage":{"input":300,"output":40,"cacheRead":150}}"#
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn pidev_adapter_ignores_turn_end_events() {
+        let adapter = PiDevUsageAdapter::default();
+        let line = r#"{"type":"turn_end","usage":{"input":100,"output":10,"cacheRead":50}}"#;
+        assert_eq!(
+            adapter.parse_usage_line(line),
+            None,
+            "turn_end must not emit usage"
+        );
     }
 
     #[test]
