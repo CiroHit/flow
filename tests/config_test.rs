@@ -2,8 +2,8 @@ use std::fs;
 
 use pi_flow::config::{
     apply_profile_override, effective_max_turns_per_step, init_project_config,
-    load_resolved_config, max_prompt_tokens_for_phase, setup_global_config, timeout_sec_for_phase,
-    upgrade_global_config, ContextConfig, HookMode,
+    load_resolved_config, max_prompt_tokens_for_phase, provider_for_phase, setup_global_config,
+    timeout_sec_for_phase, upgrade_global_config, ContextConfig, HookMode,
 };
 use pi_flow::runners::PhaseKind;
 
@@ -258,6 +258,82 @@ fn upgrade_global_config_rejects_legacy_sections_with_actionable_error() {
         // File must be left untouched so no user settings are lost.
         assert_eq!(fs::read_to_string(&cfg_path).expect("read"), legacy);
     }
+}
+
+#[test]
+fn complete_only_provider_does_not_override_plan_and_step_limits() {
+    // Regression guard for the `used_provider` semantics: a provider configured
+    // only for the `complete` phase (here `slow`) must never override the
+    // timeout/prompt-token limits of phases served by other profiles.
+    let dir = tempdir().expect("tempdir");
+    let global_path = dir.path().join("config.toml");
+    fs::write(
+        &global_path,
+        r#"
+[providers.slow]
+base_url = "http://slow:8000/v1"
+model = "slow-model"
+timeout_sec = 999
+max_prompt_tokens = 99_999
+
+[providers.fast]
+base_url = "http://fast:8000/v1"
+model = "fast-model"
+timeout_sec = 42
+max_prompt_tokens = 3_000
+
+[profiles.plan-fast]
+runner = "native:fast"
+
+[profiles.step-fast]
+runner = "native:fast"
+
+[profiles.complete-slow]
+runner = "native:slow"
+
+[workflows.split]
+plan = "plan-fast"
+step = "step-fast"
+triage = "step-fast"
+handoff = "step-fast"
+complete = "complete-slow"
+"#,
+    )
+    .expect("write global");
+    fs::write(
+        dir.path().join(".flow.toml"),
+        "project = \"split\"\nworkflow = \"split\"\n",
+    )
+    .expect("write project");
+
+    let resolved = load_resolved_config(Some(&global_path), dir.path()).expect("load");
+    assert!(resolved.active_workflow.is_some());
+
+    // plan/step (and triage/handoff) resolve to the `fast` provider only.
+    for phase in [
+        PhaseKind::Plan,
+        PhaseKind::Step,
+        PhaseKind::Triage,
+        PhaseKind::Handoff,
+    ] {
+        let provider = provider_for_phase(&resolved, phase).expect("phase provider");
+        assert_eq!(provider.model, "fast-model", "phase {phase:?} must use fast");
+        assert_eq!(timeout_sec_for_phase(&resolved, phase), 42);
+        assert_eq!(max_prompt_tokens_for_phase(&resolved, phase), 3_000);
+    }
+
+    // The `complete` phase keeps its own provider; it stays isolated.
+    assert_eq!(
+        provider_for_phase(&resolved, PhaseKind::Complete)
+            .expect("complete provider")
+            .model,
+        "slow-model"
+    );
+    assert_eq!(timeout_sec_for_phase(&resolved, PhaseKind::Complete), 999);
+    assert_eq!(
+        max_prompt_tokens_for_phase(&resolved, PhaseKind::Complete),
+        99_999
+    );
 }
 
 #[test]
