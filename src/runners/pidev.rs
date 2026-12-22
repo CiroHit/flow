@@ -109,13 +109,17 @@ impl PhaseRunner for PiDevAdapter {
             let mut output_text = String::new();
             let mut lines = BufReader::new(stdout).lines();
 
+            let usage_adapter =
+                std::sync::Arc::new(crate::runners::usage::PiDevUsageAdapter::default());
             let read_loop = async {
                 while let Some(line) = lines.next_line().await? {
                     let trimmed = line.trim();
                     if trimmed.is_empty() {
                         continue;
                     }
-                    if let Some(ev) = parse_ndjson_line_with_repo(trimmed, Some(&req.repo_dir)) {
+                    if let Some(ev) =
+                        parse_ndjson_line_with_adapter(trimmed, Some(&req.repo_dir), &usage_adapter)
+                    {
                         if let RunEvent::TextDelta(ref delta) = ev {
                             output_text.push_str(delta);
                         }
@@ -170,6 +174,21 @@ pub fn parse_ndjson_line(line: &str) -> Option<RunEvent> {
 pub fn parse_ndjson_line_with_repo(
     line: &str,
     repo_dir: Option<&std::path::Path>,
+) -> Option<RunEvent> {
+    parse_ndjson_line_with_adapter(
+        line,
+        repo_dir,
+        &crate::runners::usage::PiDevUsageAdapter::default(),
+    )
+}
+
+/// Parse one NDJSON line using a per-run [`PiDevUsageAdapter`] so cumulative
+/// usage snapshots (`message_end`) can be de-duplicated across lines without
+/// double counting against the final `agent_end` snapshot.
+pub fn parse_ndjson_line_with_adapter(
+    line: &str,
+    repo_dir: Option<&std::path::Path>,
+    usage_adapter: &crate::runners::usage::PiDevUsageAdapter,
 ) -> Option<RunEvent> {
     let val: Value = match serde_json::from_str(line) {
         Ok(v) => v,
@@ -233,7 +252,7 @@ pub fn parse_ndjson_line_with_repo(
         }
         _ => {
             use crate::runners::usage::UsageAdapter;
-            crate::runners::usage::PiDevUsageAdapter.parse_usage_json(&val)
+            usage_adapter.parse_usage_json(&val)
         }
     }
 }
