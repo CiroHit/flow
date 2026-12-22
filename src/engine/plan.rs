@@ -576,6 +576,38 @@ Implement modular runner
     }
 
     #[test]
+    fn validate_plan_warns_on_whole_repo_strict_lint_commands() {
+        let md_make = "- [ ] **T1**: Edit | Files: `a.rs` | Verify: `make check`\n";
+        let doc_make = parse_plan(md_make);
+        let warnings_make = validate_plan(&doc_make, 3);
+        assert!(warnings_make
+            .iter()
+            .any(|w| w.contains("whole-repo strict lint/check")
+                && w.contains("make check")
+                && w.contains("flow complete")));
+
+        let md_clippy =
+            "- [ ] **T2**: Edit | Files: `a.rs` | Verify: `cargo clippy -- -D warnings`\n";
+        let doc_clippy = parse_plan(md_clippy);
+        let warnings_clippy = validate_plan(&doc_clippy, 3);
+        assert!(warnings_clippy
+            .iter()
+            .any(|w| w.contains("whole-repo strict lint/check")
+                && w.contains("-D warnings")
+                && w.contains("flow complete")));
+
+        let md_clean = "- [ ] **T3**: Edit | Files: `a.rs` | Verify: `cargo test engine::plan`\n";
+        let doc_clean = parse_plan(md_clean);
+        let warnings_clean = validate_plan(&doc_clean, 3);
+        assert!(
+            !warnings_clean
+                .iter()
+                .any(|w| w.contains("whole-repo strict lint/check")),
+            "unexpected whole-repo lint warning for clean command: {warnings_clean:?}"
+        );
+    }
+
+    #[test]
     fn archives_plan_and_progress_to_docs_specs_and_cleans_ephemeral_files() {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(
