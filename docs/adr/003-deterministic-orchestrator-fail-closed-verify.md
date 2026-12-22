@@ -1,6 +1,6 @@
 # ADR 003: Deterministic PLAN → STEP LOOP → COMPLETE orchestrator with isolated git branches and fail-closed verify gate
 
-- **Status**: accepted (amended by [ADR 009](009-generic-shell-hooks.md) and ADR 012)
+- **Status**: accepted (amended by [ADR 009](009-generic-shell-hooks.md) and [ADR 012](012-cli-engine-split-and-bounded-async-gates.md))
 - **Date**: 2026-12-20
 
 ## Context
@@ -40,7 +40,7 @@ through this module so all git side effects go through one audited path.
 gate (`src/policy/harriet.rs`, `src/integrations/cato.rs`) block progression when
 unavailable in enforcing mode; the engine never treats a missing verify result as a
 pass. *(Amended: replaced by declarative `[hooks]` in [ADR 009](009-generic-shell-hooks.md);
-verify/deploy gates moved to bounded async execution in ADR 012.)*
+verify/deploy gates moved to bounded async execution in [ADR 012](012-cli-engine-split-and-bounded-async-gates.md).)*
 
 ## Consequences
 - Positive: LLM output is untrusted content inside a deterministic scaffold; every

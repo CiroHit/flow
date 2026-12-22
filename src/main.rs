@@ -74,7 +74,7 @@ pub struct Cli {
     #[arg(short = 'w', long = "workflow", value_name = "NAME")]
     pub workflow: Option<String>,
 
-    /// Override profile name from config (e.g. local-fast, hybrid)
+    /// Override profile name from config (e.g. local-fast, agy)
     #[arg(long = "profile", value_name = "NAME")]
     pub profile: Option<String>,
 
@@ -106,7 +106,7 @@ pub enum Commands {
         /// Override workflow name (e.g. local, hybrid)
         #[arg(short = 'w', long = "workflow", value_name = "NAME")]
         workflow: Option<String>,
-        /// Override profile name (e.g. local-fast, hybrid)
+        /// Override profile name (e.g. local-fast, agy)
         #[arg(long)]
         profile: Option<String>,
         /// Override only the STEP phase profile and its sizing limits
@@ -121,7 +121,7 @@ pub enum Commands {
         /// Accept automatic bump even when commit signals are ambiguous
         #[arg(short = 'y', long = "yes")]
         yes: bool,
-        /// Override profile name (e.g. local-fast, hybrid)
+        /// Override profile name (e.g. local-fast, agy)
         #[arg(long)]
         profile: Option<String>,
     },
@@ -160,7 +160,7 @@ pub enum Commands {
         /// Write the Markdown report to a local file
         #[arg(long)]
         out: Option<std::path::PathBuf>,
-        /// Override profile name (e.g. local-fast, hybrid)
+        /// Override profile name (e.g. local-fast, agy)
         #[arg(long)]
         profile: Option<String>,
     },
@@ -168,7 +168,7 @@ pub enum Commands {
     Craft {
         /// Initial rough idea or feature request
         idea: String,
-        /// Override profile name (e.g. local-fast, hybrid)
+        /// Override profile name (e.g. local-fast, agy)
         #[arg(long)]
         profile: Option<String>,
     },
