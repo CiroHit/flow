@@ -324,7 +324,7 @@ pub(crate) async fn run_cmd_bounded(repo_dir: &Path, cmd: &str) -> Result<String
     ))
 }
 
-async fn drain_limited<R>(mut pipe: Option<R>, cap: usize) -> Vec<u8>
+pub(crate) async fn drain_limited<R>(mut pipe: Option<R>, cap: usize) -> Vec<u8>
 where
     R: tokio::io::AsyncRead + Unpin,
 {
