@@ -1,5 +1,6 @@
 pub mod plan;
 pub mod router;
+pub mod state;
 pub mod verify_extract;
 
 use std::future::Future;
@@ -16,6 +17,7 @@ use crate::context::packer::{pack_context, PackRequest};
 use crate::context::skills::{scan_skills_dir, select_skills, stage_selected_skills};
 use crate::engine::plan::{validate_plan, PlanDocument, PlanTask};
 use crate::engine::router::PhaseRouter;
+use crate::engine::state::RunControlState;
 use crate::error::FlowError;
 use crate::integrations::cato::{CatoGate, CatoStatus};
 use crate::integrations::deploy::execute_complete_pipeline_with_bump;
@@ -27,10 +29,8 @@ use crate::integrations::memory::MemoryClient;
 use crate::integrations::version::BumpRequest;
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::prompts;
-use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent};
-use crate::ui::console::{
-    bash_matches_verify, format_task_line, spawn_console_renderer, RenderStats,
-};
+use crate::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent, ToolAccess};
+use crate::ui::console::{bash_matches_verify, format_task_line, spawn_console_renderer};
 use crate::ui::{
     color, format_duration, format_phase_banner, format_subphase_banner, now_timestamp,
 };
@@ -652,7 +652,10 @@ async fn run_loop_and_handoff(
                 if verified {
                     retry_state = None;
                     if let Ok(raw) = std::fs::read_to_string(plan_path) {
-                        let ticked = raw.replacen("- [ ] ", "- [x] ", 1);
+                        let ticked = match next {
+                            Some(t) => tick_task_line(&raw, t),
+                            None => raw.replacen("- [ ] ", "- [x] ", 1),
+                        };
                         let _ = std::fs::write(plan_path, ticked);
                         after = PlanDocument::from_file(plan_path)
                             .map(|d| d.count_remaining())
@@ -962,7 +965,7 @@ async fn run_complete_phase(
 }
 
 /// Accumulate the token usage of a phase invocation into `ctx_opts.usage_totals`.
-fn record_usage(ctx_opts: &ContextOptions, stats: &RenderStats) {
+fn record_usage(ctx_opts: &ContextOptions, stats: &RunControlState) {
     if let Some(totals) = &ctx_opts.usage_totals {
         if let Ok(mut u) = totals.lock() {
             u.add_assign_counts(
@@ -1003,7 +1006,7 @@ async fn invoke_phase(
     disable_default_skills: bool,
     step_thinking: &str,
     max_turns: Option<usize>,
-) -> Result<RenderStats, FlowError> {
+) -> Result<RunControlState, FlowError> {
     let (tx, rx) = mpsc::channel::<RunEvent>(64);
     let ui_task = spawn_console_renderer(rx);
     let (thinking, disable_extensions, disable_mcp) = match phase {
@@ -1027,7 +1030,7 @@ async fn invoke_phase(
         disable_default_skills,
         disable_extensions,
         disable_mcp,
-        tools_allowlist: None,
+        tool_access: ToolAccess::Full,
         thinking,
         timeout_sec: opts.timeout_sec,
         max_turns,
@@ -1057,6 +1060,45 @@ fn append_progress_diagnostic(repo_dir: &Path, task: Option<&PlanTask>, note: &s
     {
         let _ = f.write_all(entry.as_bytes());
     }
+}
+
+/// Ticks the exact PLAN.md line of `task` (matching `- [ ] **<id>**` or the task title
+/// when no id is available), leaving every other line — including other unchecked
+/// tasks — untouched.
+pub fn tick_task_line(plan_raw: &str, task: &PlanTask) -> String {
+    let bold_marker = task.id.as_deref().map(|id| format!("**{id}**"));
+    let trailing_newline = plan_raw.ends_with('\n');
+    let mut out: Vec<String> = Vec::with_capacity(plan_raw.lines().count());
+    let mut ticked = false;
+    for line in plan_raw.lines() {
+        if !ticked {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
+                let matches = match bold_marker.as_deref() {
+                    Some(marker) => {
+                        rest.contains(marker)
+                            || rest.starts_with(&format!(
+                                "{}:",
+                                bold_marker.as_deref().unwrap_or_default().trim_matches('*')
+                            ))
+                    }
+                    None => !task.title.is_empty() && rest.contains(&task.title),
+                };
+                if matches {
+                    let indent_len = line.len() - trimmed.len();
+                    out.push(format!("{}- [x] {}", &line[..indent_len], rest));
+                    ticked = true;
+                    continue;
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+    let mut joined = out.join("\n");
+    if trailing_newline {
+        joined.push('\n');
+    }
+    joined
 }
 
 fn append_progress_entry(repo_dir: &Path, task: Option<&PlanTask>, verify_cmd: &str) {

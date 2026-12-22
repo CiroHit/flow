@@ -20,7 +20,7 @@ use pi_flow::integrations::picot::{publish_analysis_to_picot, publish_plan_to_pi
 use pi_flow::integrations::version::{parse_bump_request, BumpRequest};
 use pi_flow::policy::harriet::HarrietPolicyGate;
 use pi_flow::prompts::load_prompt;
-use pi_flow::runners::{PhaseKind, PhaseRequest};
+use pi_flow::runners::{PhaseKind, PhaseRequest, ToolAccess};
 use pi_flow::store::{RunParams, RunStore};
 use pi_flow::ui::console::spawn_console_renderer;
 use pi_flow::ui::{color, format_duration, format_phase_banner, format_subphase_banner};
@@ -1112,7 +1112,7 @@ async fn run_readonly_prompt(
                 disable_default_skills: true,
                 disable_extensions: true,
                 disable_mcp: true,
-                tools_allowlist: Some("read,grep,find,ls".to_string()),
+                tool_access: ToolAccess::ReadOnly,
                 thinking: Some("low".to_string()),
                 timeout_sec,
                 max_turns: None,

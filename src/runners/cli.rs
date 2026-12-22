@@ -76,9 +76,9 @@ impl PhaseRunner for GenericCliAdapter {
     ) -> BoxFuture<'a, Result<PhaseResult, FlowError>> {
         Box::pin(async move {
             let mut cmd = Command::new(&self.binary);
-            // In read-only mode (analyze/craft) a tools_allowlist is set; never
-            // grant the child process blanket permission bypass in that case.
-            let read_only = req.tools_allowlist.is_some();
+            // In read-only mode (analyze/craft) never grant the child process
+            // blanket permission bypass.
+            let read_only = req.tool_access.is_read_only();
             for arg in &self.args_template {
                 if read_only && arg == "--dangerously-skip-permissions" {
                     continue;

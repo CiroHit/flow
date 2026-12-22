@@ -14,21 +14,19 @@ use crate::integrations::version::{
     recent_commits_since_last_tag, resolve_bump_level_interactively, BumpRequest,
 };
 use crate::policy::harriet::HarrietPolicyGate;
+use crate::runners::tools::run_cmd_bounded_raw;
 use crate::ui::color;
 
-pub fn run_verify_gate(repo_dir: &Path, gate_cmd: &str) -> Result<(), FlowError> {
-    let out = Command::new("bash")
-        .args(["-c", gate_cmd])
-        .current_dir(repo_dir)
-        .output()?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
+pub async fn run_verify_gate(repo_dir: &Path, gate_cmd: &str) -> Result<(), FlowError> {
+    let (status, stdout, stderr) = run_cmd_bounded_raw(repo_dir, gate_cmd).await?;
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr);
+        let stdout = String::from_utf8_lossy(&stdout);
         return Err(FlowError::Integration(
             "verify",
             format!(
                 "gate '{gate_cmd}' failed (exit {}): {}{}",
-                out.status.code().unwrap_or(1),
+                status.code().unwrap_or(1),
                 stdout.trim(),
                 stderr.trim()
             ),
@@ -81,7 +79,7 @@ pub fn run_git_push_with_tags(
     Ok(())
 }
 
-pub fn run_deploy_cmd(
+pub async fn run_deploy_cmd(
     repo_dir: &Path,
     deploy_cmd: &str,
     policy: Option<&HarrietPolicyGate>,
@@ -90,17 +88,14 @@ pub fn run_deploy_cmd(
         Some(gate) => gate.enforce_bash(repo_dir, deploy_cmd)?,
         None => deploy_cmd.to_string(),
     };
-    let out = Command::new("bash")
-        .args(["-c", &effective])
-        .current_dir(repo_dir)
-        .output()?;
-    if !out.status.success() {
+    let (status, _stdout, stderr) = run_cmd_bounded_raw(repo_dir, &effective).await?;
+    if !status.success() {
         return Err(FlowError::Integration(
             "deploy",
             format!(
                 "deploy failed (exit {}): {}",
-                out.status.code().unwrap_or(1),
-                String::from_utf8_lossy(&out.stderr).trim()
+                status.code().unwrap_or(1),
+                String::from_utf8_lossy(&stderr).trim()
             ),
         ));
     }
@@ -199,7 +194,7 @@ pub async fn execute_complete_pipeline_with_bump(
             "verify" => {
                 if let Some(gate) = &project.verify.gate {
                     println!("{}", color::tool(&format!("> [verify] {gate}")));
-                    run_verify_gate(repo_dir, gate)?;
+                    run_verify_gate(repo_dir, gate).await?;
                     println!("{}", color::ok("✓ verify gate OK"));
                 }
             }
@@ -350,7 +345,7 @@ pub async fn execute_complete_pipeline_with_bump(
             "deploy" => {
                 if let Some(cmd) = &project.deploy.cmd {
                     println!("{}", color::tool(&format!("> [deploy] {cmd}")));
-                    run_deploy_cmd(repo_dir, cmd, policy)?;
+                    run_deploy_cmd(repo_dir, cmd, policy).await?;
                     println!("{}", color::ok("✓ deploy OK"));
                 }
             }

@@ -8,7 +8,7 @@ use crate::error::FlowError;
 use crate::policy::harriet::HarrietPolicyGate;
 use crate::runners::tools::{execute_tool_with_policy, tool_definitions_json};
 use crate::runners::usage::{OpenAiUsageAdapter, UsageAdapter};
-use crate::runners::{BoxFuture, PhaseRequest, PhaseResult, PhaseRunner, RunEvent};
+use crate::runners::{BoxFuture, PhaseRequest, PhaseResult, PhaseRunner, RunEvent, ToolAccess};
 
 /// Default tool-turn cap applied when no explicit cap is configured.
 pub const DEFAULT_MAX_TOOL_TURNS: usize = 25;
@@ -136,8 +136,7 @@ impl PhaseRunner for NativeOpenAiRunner {
                 "role": "user",
                 "content": req.prompt
             })];
-            let tools =
-                filter_tool_definitions(tool_definitions_json(), req.tools_allowlist.as_deref());
+            let tools = filter_tool_definitions(tool_definitions_json(), req.tool_access);
             let mut final_text = String::new();
 
             let max_turns = req.max_turns.unwrap_or(self.max_tool_turns);
@@ -192,11 +191,16 @@ impl PhaseRunner for NativeOpenAiRunner {
                     let id = tc.get("id").and_then(Value::as_str).unwrap_or("call_0");
                     let func = tc.get("function").unwrap_or(&Value::Null);
                     let name = func.get("name").and_then(Value::as_str).unwrap_or("");
-                    if !tool_allowed(req.tools_allowlist.as_deref(), name) {
+                    if !tool_allowed(req.tool_access, name) {
+                        let reason = if req.tool_access.is_read_only() {
+                            "read-only access"
+                        } else {
+                            "allowlist"
+                        };
                         messages.push(json!({
                             "role": "tool",
                             "tool_call_id": tc.get("id").and_then(Value::as_str).unwrap_or("call_0"),
-                            "content": format!("ERROR: tool '{name}' is not allowed by tools_allowlist")
+                            "content": format!("ERROR: tool '{name}' is not allowed by {reason}")
                         }));
                         continue;
                     }
@@ -255,20 +259,32 @@ impl PhaseRunner for NativeOpenAiRunner {
     }
 }
 
-/// Returns true when `name` is permitted by the allowlist (`None` allows all).
-/// The allowlist is a comma-separated list of tool names.
-pub fn tool_allowed(allowlist: Option<&str>, name: &str) -> bool {
-    match allowlist {
-        None => true,
-        Some(list) => list.split(',').map(str::trim).any(|t| t == name),
-    }
+/// Returns the set of read-only tool names for the current native tool set.
+fn read_only_tool_names() -> Vec<String> {
+    vec![
+        "read_file".to_string(),
+        "list_files".to_string(),
+        "git_status".to_string(),
+        "git_diff".to_string(),
+        // Include grep/search variants if they exist in the tool definitions.
+        // (Currently not present in tool_definitions_json, but reserved for future.)
+    ]
 }
 
-/// Filters a tool schema array down to the allowlisted tool names.
-pub fn filter_tool_definitions(defs: Value, allowlist: Option<&str>) -> Value {
-    let Some(list) = allowlist else {
+/// Returns true when `name` is permitted by the given [`ToolAccess`] contract.
+pub fn tool_allowed(access: ToolAccess, name: &str) -> bool {
+    if !access.is_read_only() {
+        return true;
+    }
+    read_only_tool_names().contains(&name.to_string())
+}
+
+/// Filters a tool schema array down to the tool names permitted by [`ToolAccess`].
+pub fn filter_tool_definitions(defs: Value, access: ToolAccess) -> Value {
+    if !access.is_read_only() {
         return defs;
-    };
+    }
+    let allowed_names = read_only_tool_names();
     let items = defs.as_array().cloned().unwrap_or_default();
     Value::Array(
         items
@@ -276,7 +292,7 @@ pub fn filter_tool_definitions(defs: Value, allowlist: Option<&str>) -> Value {
             .filter(|tool| {
                 tool.pointer("/function/name")
                     .and_then(Value::as_str)
-                    .map(|n| tool_allowed(Some(list), n))
+                    .map(|n| allowed_names.iter().any(|a| a == n))
                     .unwrap_or(true)
             })
             .collect(),
@@ -314,6 +330,67 @@ mod native_runner_test {
             runner().with_max_turns(Some(usize::MAX)).max_tool_turns,
             MAX_TOOL_TURNS_SAFETY_CAP
         );
+    }
+
+    #[test]
+    fn full_access_allows_all_tools() {
+        assert!(tool_allowed(ToolAccess::Full, "read_file"));
+        assert!(tool_allowed(ToolAccess::Full, "write_file"));
+        assert!(tool_allowed(ToolAccess::Full, "run_cmd"));
+        assert!(tool_allowed(ToolAccess::Full, "git_status"));
+    }
+
+    #[test]
+    fn read_only_access_allows_only_readonly_tools() {
+        // Read-only tools
+        assert!(tool_allowed(ToolAccess::ReadOnly, "read_file"));
+        assert!(tool_allowed(ToolAccess::ReadOnly, "list_files"));
+        assert!(tool_allowed(ToolAccess::ReadOnly, "git_status"));
+        assert!(tool_allowed(ToolAccess::ReadOnly, "git_diff"));
+
+        // Non-read-only tools are rejected
+        assert!(!tool_allowed(ToolAccess::ReadOnly, "write_file"));
+        assert!(!tool_allowed(ToolAccess::ReadOnly, "append_file"));
+        assert!(!tool_allowed(ToolAccess::ReadOnly, "run_cmd"));
+    }
+
+    #[test]
+    fn filter_tool_definitions_full_access_keeps_all() {
+        let defs = tool_definitions_json();
+        let filtered = filter_tool_definitions(defs, ToolAccess::Full);
+        assert_eq!(filtered.as_array().unwrap().len(), 7);
+    }
+
+    #[test]
+    fn filter_tool_definitions_read_only_keeps_only_readonly() {
+        let defs = tool_definitions_json();
+        let filtered = filter_tool_definitions(defs, ToolAccess::ReadOnly);
+        let names: Vec<String> = filtered
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                t.pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(names.len(), 4);
+        assert!(names.contains(&"read_file".to_string()));
+        assert!(names.contains(&"list_files".to_string()));
+        assert!(names.contains(&"git_status".to_string()));
+        assert!(names.contains(&"git_diff".to_string()));
+    }
+
+    #[test]
+    fn read_only_set_matches_tool_definitions_subset() {
+        let expected = read_only_tool_names();
+        assert_eq!(expected.len(), 4);
+        assert!(expected.contains(&"read_file".to_string()));
+        assert!(expected.contains(&"list_files".to_string()));
+        assert!(expected.contains(&"git_status".to_string()));
+        assert!(expected.contains(&"git_diff".to_string()));
     }
 }
 
