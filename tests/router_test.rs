@@ -261,3 +261,37 @@ fn cli_phase_profile_overrides_route_plan_and_step_independently() {
     assert_eq!(router.for_phase(PhaseKind::Handoff).name(), "pi-dev");
     assert_eq!(router.for_phase(PhaseKind::Complete).name(), "pi-dev");
 }
+
+#[test]
+fn cli_phase_profile_overrides_without_workflow_route_plan_and_step_independently() {
+    let mut global = Config::default();
+    let mut opencode_profile = global.profiles["local-fast"].clone();
+    opencode_profile.runner = Some("opencode".into());
+    global
+        .profiles
+        .insert("opencode-step".into(), opencode_profile);
+
+    let mut resolved = ResolvedConfig {
+        active_workflow_name: None,
+        active_workflow: None,
+        active_profile_name: "local-fast".into(),
+        active_profile: global.profiles["local-fast"].clone(),
+        global,
+        project: ProjectConfig::default(),
+        project_name: "my-app".into(),
+    };
+
+    pi_flow::config::apply_phase_profile_overrides(
+        &mut resolved,
+        Some("agy".into()),
+        Some("opencode-step".into()),
+    )
+    .expect("phase profile overrides without active workflow");
+
+    let router = PhaseRouter::from_config(&resolved).expect("router after phase overrides");
+    assert_eq!(router.for_phase(PhaseKind::Plan).name(), "agy");
+    assert_eq!(router.for_phase(PhaseKind::Step).name(), "opencode");
+    assert_eq!(router.for_phase(PhaseKind::Triage).name(), "pi-dev");
+    assert_eq!(router.for_phase(PhaseKind::Handoff).name(), "pi-dev");
+    assert_eq!(router.for_phase(PhaseKind::Complete).name(), "pi-dev");
+}
