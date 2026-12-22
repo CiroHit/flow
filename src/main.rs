@@ -14,7 +14,6 @@ use pi_flow::engine::plan::archive_plan_to_spec;
 use pi_flow::engine::router::PhaseRouter;
 use pi_flow::engine::{run_workflow_with_router, ContextOptions, WorkflowMode, WorkflowOptions};
 use pi_flow::error::{ExitCode, FlowError};
-use pi_flow::integrations::picot::{publish_analysis_to_picot, publish_plan_to_picot};
 use pi_flow::integrations::version::{parse_bump_request, BumpRequest};
 use pi_flow::prompts::load_prompt;
 use pi_flow::runners::{PhaseKind, PhaseRequest, ToolAccess};
@@ -46,7 +45,7 @@ pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Commands>,
 
-    /// Goal string, or legacy positional command ('loop', 'LOOP', 'resume', 'complete', 'picot')
+    /// Goal string, or legacy positional command ('loop', 'LOOP', 'resume', 'complete')
     pub args: Vec<String>,
 
     /// Skip confirmation pause after /plan
@@ -60,10 +59,6 @@ pub struct Cli {
     /// Run only /plan and stop
     #[arg(long = "plan-only")]
     pub plan_only: bool,
-
-    /// Publish generated PLAN.md as HTML to PicoT after /plan
-    #[arg(long = "picot")]
-    pub picot: bool,
 
     /// Also run /complete (push + deploy) after handoff
     #[arg(long = "complete")]
@@ -144,8 +139,6 @@ pub enum Commands {
         #[arg(long)]
         profile: Option<String>,
     },
-    /// Publish current PLAN.md (+ PROGRESS.md) to PicoT
-    Picot,
     /// Create or upgrade global configuration (~/.config/flow/config.toml)
     Setup {
         /// Overwrite existing config.toml from scratch
@@ -178,9 +171,6 @@ pub enum Commands {
     Analyze {
         /// Analysis question or focus area
         query: String,
-        /// Publish the analysis report as HTML to PicoT
-        #[arg(long)]
-        picot: bool,
         /// Write the Markdown report to a local file
         #[arg(long)]
         out: Option<std::path::PathBuf>,
@@ -506,7 +496,6 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
         },
         Some(Commands::Analyze {
             query,
-            picot,
             out,
             profile,
         }) => {
@@ -550,30 +539,6 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 println!(
                     "{}",
                     color::ok(&format!("✓ Saved analysis to {}", path.display()))
-                );
-            }
-
-            if picot {
-                let res = publish_analysis_to_picot(
-                    &cwd,
-                    &resolved.global.integrations.picot.url,
-                    &resolved.project_name,
-                    &query,
-                    &output_text,
-                )
-                .await?;
-                println!(
-                    "{}",
-                    color::ok(&format!("✓ PicoT Analysis URL: {}", res.document_url))
-                );
-                println!(
-                    "{}",
-                    color::dim(&format!(
-                        "  Tags: {} ({}, sha256={} verified)",
-                        res.tags,
-                        res.status,
-                        &res.sha256[..12.min(res.sha256.len())]
-                    ))
                 );
             }
 
@@ -683,23 +648,6 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
             }
             Ok(())
         }
-        Some(Commands::Picot) => {
-            let resolved = load_resolved_config(global_path.as_deref(), &cwd)?;
-            let res = publish_plan_to_picot(
-                &cwd,
-                &resolved.global.integrations.picot.url,
-                &resolved.project_name,
-            )
-            .await?;
-            println!("PicoT Plan URL: {}", res.document_url);
-            println!(
-                "Tags: {} ({}, sha256={} verified)",
-                res.tags,
-                res.status,
-                &res.sha256[..12.min(res.sha256.len())]
-            );
-            Ok(())
-        }
         Some(Commands::Loop {
             max_steps,
             time_budget,
@@ -766,23 +714,6 @@ async fn dispatch(cli: Cli) -> Result<(), FlowError> {
                 cli.plan_profile.clone(),
                 cli.step_profile.clone(),
             )?;
-            if first_lower.as_deref() == Some("picot") && cli.args.len() == 1 {
-                let res = publish_plan_to_picot(
-                    &cwd,
-                    &resolved.global.integrations.picot.url,
-                    &resolved.project_name,
-                )
-                .await?;
-                println!("PicoT Plan URL: {}", res.document_url);
-                println!(
-                    "Tags: {} ({}, sha256={} verified)",
-                    res.tags,
-                    res.status,
-                    &res.sha256[..12.min(res.sha256.len())]
-                );
-                return Ok(());
-            }
-
             let (mode, goal, max_steps) = if first_lower.as_deref() == Some("complete") {
                 (WorkflowMode::CompleteOnly, None, 1)
             } else if cli.dry_run {
