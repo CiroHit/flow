@@ -87,7 +87,7 @@ impl RawUsage {
 
     /// Normalize to the OpenAI convention where `prompt_tokens` includes
     /// cached tokens (pi reports `input` excluding cached reads).
-    fn to_event(&self) -> RunEvent {
+    fn to_event(self) -> RunEvent {
         RunEvent::Usage {
             prompt_tokens: self.prompt.saturating_add(self.cached),
             cached_tokens: self.cached,
