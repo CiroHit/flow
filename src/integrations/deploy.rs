@@ -115,8 +115,7 @@ pub async fn execute_complete_pipeline(
     project: &ProjectConfig,
     push_enabled: bool,
 ) -> Result<(), FlowError> {
-    execute_complete_pipeline_with_bump(repo_dir, project, push_enabled, None, None, true)
-        .await
+    execute_complete_pipeline_with_bump(repo_dir, project, push_enabled, None, None, true).await
 }
 
 pub async fn execute_complete_pipeline_with_bump(
