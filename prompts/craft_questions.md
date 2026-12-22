@@ -2,9 +2,6 @@ You are in **READ-ONLY** mode (`read`, `grep`, `find`, `ls`). Do NOT modify file
 
 Goal: turn a vague user idea into a few surgical questions grounded in the real codebase of this repository.
 
-User idea:
-$@
-
 Instructions:
 1. Quickly inspect the relevant files in the repository (structure, modules, existing patterns, tests).
 2. Do NOT ask generic or obvious questions (e.g., "do you want tests?", "what language?"). Ask only about real architectural, UX, or data decisions that are still open for this feature.
@@ -17,3 +14,6 @@ Questions (3 to 5):
 1. <concrete question>? — A) <recommended option> (recommended) | B) <alternative> | C) <optional alternative>
 
 2. <concrete question>? — ...
+
+User idea:
+$@

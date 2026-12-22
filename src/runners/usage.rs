@@ -48,7 +48,8 @@ pub struct OpenAiUsageAdapter;
 
 impl UsageAdapter for OpenAiUsageAdapter {
     fn parse_usage_json(&self, val: &Value) -> Option<RunEvent> {
-        extract_usage_from_obj(val.get("usage")?)
+        let usage = val.get("usage").or_else(|| val.get("usageMetadata"))?;
+        extract_usage_from_obj(usage)
     }
 }
 
@@ -135,81 +136,87 @@ pub struct GenericCliUsageAdapter;
 
 impl UsageAdapter for GenericCliUsageAdapter {
     fn parse_usage_json(&self, val: &Value) -> Option<RunEvent> {
-        let usage = val
-            .get("usage")
-            .or_else(|| val.pointer("/stats/usage"))
-            .or_else(|| val.pointer("/message/usage"))?;
-        extract_usage_from_obj(usage)
+        let candidates = [
+            val.get("usage"),
+            val.pointer("/stats/usage"),
+            val.pointer("/message/usage"),
+            val.pointer("/result/usage"),
+            val.pointer("/data/usage"),
+            val.pointer("/part/tokens"),
+            val.get("tokens"),
+            val.get("token_usage"),
+            val.get("usageMetadata"),
+            val.get("stats"),
+            Some(val),
+        ];
+        for candidate in candidates.into_iter().flatten() {
+            if let Some(ev) = extract_usage_from_obj(candidate) {
+                return Some(ev);
+            }
+        }
+        None
     }
 }
 
 pub fn extract_usage_from_obj(usage: &Value) -> Option<RunEvent> {
-    let prompt = usage
-        .get("prompt_tokens")
-        .or_else(|| usage.get("input_tokens"))
-        .or_else(|| usage.get("input"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let completion = usage
-        .get("completion_tokens")
-        .or_else(|| usage.get("output_tokens"))
-        .or_else(|| usage.get("output"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    if prompt == 0 && completion == 0 {
-        return None;
-    }
-    let cached = usage
-        .pointer("/prompt_tokens_details/cached_tokens")
-        .or_else(|| usage.get("cached_tokens"))
-        .or_else(|| usage.get("cache_read_input_tokens"))
-        .or_else(|| usage.get("cacheRead"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let reasoning = usage
-        .pointer("/completion_tokens_details/reasoning_tokens")
-        .or_else(|| usage.get("reasoning_tokens"))
-        .or_else(|| usage.get("thinkingTokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let raw = extract_raw_usage(usage)?;
     Some(RunEvent::Usage {
-        prompt_tokens: prompt,
-        cached_tokens: cached,
-        completion_tokens: completion,
-        reasoning_tokens: reasoning,
+        prompt_tokens: raw.prompt,
+        cached_tokens: raw.cached,
+        completion_tokens: raw.completion,
+        reasoning_tokens: raw.reasoning,
     })
 }
 
-/// Extract raw (un-normalized) usage counters from a pi usage object.
+/// Extract raw (un-normalized) usage counters from a JSON usage object.
 fn extract_raw_usage(usage: &Value) -> Option<RawUsage> {
     let prompt = usage
         .get("prompt_tokens")
         .or_else(|| usage.get("input_tokens"))
         .or_else(|| usage.get("input"))
+        .or_else(|| usage.get("inputTokens"))
+        .or_else(|| usage.get("promptTokens"))
+        .or_else(|| usage.get("prompt_token_count"))
+        .or_else(|| usage.get("promptTokenCount"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let completion = usage
         .get("completion_tokens")
         .or_else(|| usage.get("output_tokens"))
         .or_else(|| usage.get("output"))
+        .or_else(|| usage.get("outputTokens"))
+        .or_else(|| usage.get("completionTokens"))
+        .or_else(|| usage.get("candidates_token_count"))
+        .or_else(|| usage.get("candidatesTokenCount"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    if prompt == 0 && completion == 0 {
-        return None;
-    }
     let cached = usage
         .pointer("/prompt_tokens_details/cached_tokens")
+        .or_else(|| usage.pointer("/input_tokens_details/cached_tokens"))
         .or_else(|| usage.get("cached_tokens"))
+        .or_else(|| usage.get("cachedTokens"))
         .or_else(|| usage.get("cache_read_input_tokens"))
+        .or_else(|| usage.get("cached_content_token_count"))
+        .or_else(|| usage.get("cachedContentTokenCount"))
         .or_else(|| usage.get("cacheRead"))
+        .or_else(|| usage.pointer("/cache/read"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let reasoning = usage
         .pointer("/completion_tokens_details/reasoning_tokens")
+        .or_else(|| usage.pointer("/output_tokens_details/reasoning_tokens"))
         .or_else(|| usage.get("reasoning_tokens"))
+        .or_else(|| usage.get("reasoningTokens"))
+        .or_else(|| usage.get("reasoning"))
         .or_else(|| usage.get("thinkingTokens"))
+        .or_else(|| usage.get("thinking_tokens"))
+        .or_else(|| usage.get("thoughts_token_count"))
+        .or_else(|| usage.get("thoughtsTokenCount"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    if prompt == 0 && completion == 0 && cached == 0 && reasoning == 0 {
+        return None;
+    }
     Some(RawUsage {
         prompt,
         completion,
@@ -312,6 +319,42 @@ mod tests {
                 cached_tokens: 3000,
                 completion_tokens: 400,
                 reasoning_tokens: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn generic_cli_adapter_parses_opencode_and_gemini_and_flat_usage() {
+        let adapter = GenericCliUsageAdapter;
+        let opencode = r#"{"type":"step_finish","part":{"tokens":{"input":420,"output":85,"reasoning":30,"cache":{"read":200}}}}"#;
+        assert_eq!(
+            adapter.parse_usage_line(opencode),
+            Some(RunEvent::Usage {
+                prompt_tokens: 420,
+                cached_tokens: 200,
+                completion_tokens: 85,
+                reasoning_tokens: 30,
+            })
+        );
+        let gemini = r#"{"usageMetadata":{"promptTokenCount":900,"candidatesTokenCount":120,"cachedContentTokenCount":300,"thoughtsTokenCount":40}}"#;
+        assert_eq!(
+            adapter.parse_usage_line(gemini),
+            Some(RunEvent::Usage {
+                prompt_tokens: 900,
+                cached_tokens: 300,
+                completion_tokens: 120,
+                reasoning_tokens: 40,
+            })
+        );
+        let flat =
+            r#"{"input_tokens":50,"output_tokens":15,"reasoning_tokens":5,"cached_tokens":10}"#;
+        assert_eq!(
+            adapter.parse_usage_line(flat),
+            Some(RunEvent::Usage {
+                prompt_tokens: 50,
+                cached_tokens: 10,
+                completion_tokens: 15,
+                reasoning_tokens: 5,
             })
         );
     }

@@ -361,6 +361,13 @@ mod tests {
             completion_tokens: 100,
             reasoning_tokens: 10,
             repair_iterations: 3,
+            pack_ms: 0,
+            llm_ttft_ms: 0,
+            llm_total_ms: 0,
+            tools_ms: 0,
+            verify_ms: 0,
+            git_ms: 0,
+            human_wait_ms: 0,
         }];
         let cfg = ResolvedConfig {
             global: Config::default(),

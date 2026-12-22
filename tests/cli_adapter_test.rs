@@ -57,7 +57,7 @@ async fn generic_cli_adapter_captures_output_and_errors_and_timeout() {
 
     // Timeout test
     let slow_script = dir.path().join("slow.sh");
-    fs::write(&slow_script, "#!/usr/bin/env bash\nsleep 5\n").expect("write");
+    fs::write(&slow_script, "#!/usr/bin/env bash\nsleep 1\n").expect("write");
     let mut perms2 = fs::metadata(&slow_script).expect("meta").permissions();
     perms2.set_mode(0o755);
     fs::set_permissions(&slow_script, perms2).expect("chmod");
@@ -66,7 +66,7 @@ async fn generic_cli_adapter_captures_output_and_errors_and_timeout() {
     slow_adapter.binary = slow_script;
     let (tx2, _rx2) = mpsc::channel(8);
     let err = slow_adapter
-        .run(
+        .run_with_timeout(
             PhaseRequest {
                 phase: PhaseKind::Plan,
                 prompt: "x".into(),
@@ -81,6 +81,7 @@ async fn generic_cli_adapter_captures_output_and_errors_and_timeout() {
                 max_turns: None,
             },
             tx2,
+            Some(std::time::Duration::from_millis(200)),
         )
         .await
         .expect_err("should timeout");
@@ -242,5 +243,110 @@ async fn generic_cli_adapter_reports_unsupported_params() {
     assert!(
         saw_notice,
         "unsupported params must be transparently reported"
+    );
+}
+
+#[tokio::test]
+async fn generic_cli_adapter_captures_usage_from_stderr_and_multiline_stdout() {
+    let dir = tempdir().expect("tempdir");
+
+    // 1. Usage emitted as JSON line on stderr
+    let stderr_script = dir.path().join("usage-stderr.sh");
+    fs::write(
+        &stderr_script,
+        "#!/usr/bin/env bash\necho 'hello'\necho '{\"usage\":{\"input_tokens\":120,\"output_tokens\":30,\"reasoning_tokens\":10,\"cached_tokens\":40}}' >&2\n",
+    )
+    .expect("write");
+    let mut perms = fs::metadata(&stderr_script).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&stderr_script, perms).expect("chmod");
+
+    let mut adapter = GenericCliAdapter::opencode();
+    adapter.binary = stderr_script;
+    let (tx, mut rx) = mpsc::channel(16);
+    adapter
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "p".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tool_access: ToolAccess::Full,
+                thinking: None,
+                timeout_sec: 5,
+                max_turns: None,
+            },
+            tx,
+        )
+        .await
+        .expect("should succeed");
+
+    let mut usage = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(ev, RunEvent::Usage { .. }) {
+            usage.push(ev);
+        }
+    }
+    assert_eq!(
+        usage,
+        vec![RunEvent::Usage {
+            prompt_tokens: 120,
+            cached_tokens: 40,
+            completion_tokens: 30,
+            reasoning_tokens: 10,
+        }]
+    );
+
+    // 2. Pretty-printed multiline JSON usage on stdout
+    let multi_script = dir.path().join("usage-multiline.sh");
+    fs::write(
+        &multi_script,
+        "#!/usr/bin/env bash\ncat <<'EOF'\n{\n  \"stats\": {\n    \"input_tokens\": 250,\n    \"output_tokens\": 45,\n    \"cached_tokens\": 100\n  }\n}\nEOF\n",
+    )
+    .expect("write");
+    let mut perms2 = fs::metadata(&multi_script).expect("meta").permissions();
+    perms2.set_mode(0o755);
+    fs::set_permissions(&multi_script, perms2).expect("chmod");
+
+    let mut adapter2 = GenericCliAdapter::agy();
+    adapter2.binary = multi_script;
+    let (tx2, mut rx2) = mpsc::channel(16);
+    adapter2
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "p".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tool_access: ToolAccess::Full,
+                thinking: None,
+                timeout_sec: 5,
+                max_turns: None,
+            },
+            tx2,
+        )
+        .await
+        .expect("should succeed");
+
+    let mut usage2 = Vec::new();
+    while let Ok(ev) = rx2.try_recv() {
+        if matches!(ev, RunEvent::Usage { .. }) {
+            usage2.push(ev);
+        }
+    }
+    assert_eq!(
+        usage2,
+        vec![RunEvent::Usage {
+            prompt_tokens: 250,
+            cached_tokens: 100,
+            completion_tokens: 45,
+            reasoning_tokens: 0,
+        }]
     );
 }

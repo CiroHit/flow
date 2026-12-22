@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::{self, Write};
 use std::time::Instant;
 
@@ -38,13 +39,32 @@ fn format_inline_segment(text: &str) -> String {
     out
 }
 
-fn highlight_markers(text: &str) -> String {
-    let mut s = text.replace("(recommended)", &color::ok("(recommended)"));
-    s = s.replace(" | ", &color::dim(" | "));
+pub fn truncate_display_hint(hint: &str, max_chars: usize) -> Cow<'_, str> {
+    if hint.chars().count() <= max_chars {
+        return Cow::Borrowed(hint);
+    }
+    let keep = max_chars.saturating_sub(3);
+    let end = hint
+        .char_indices()
+        .nth(keep)
+        .map(|(idx, _)| idx)
+        .unwrap_or(hint.len());
+    Cow::Owned(format!("{}...", &hint[..end]))
+}
+
+fn highlight_markers(text: &str) -> Cow<'_, str> {
+    let mut s: Cow<'_, str> = if text.contains("(recommended)") {
+        Cow::Owned(text.replace("(recommended)", &color::ok("(recommended)")))
+    } else {
+        Cow::Borrowed(text)
+    };
+    if s.contains(" | ") {
+        s = Cow::Owned(s.replace(" | ", &color::dim(" | ")));
+    }
     for opt in [" A) ", " B) ", " C) ", " D) "] {
         if s.contains(opt) {
             let trimmed = opt.trim();
-            s = s.replace(opt, &format!(" {} ", color::tool(trimmed)));
+            s = Cow::Owned(s.replace(opt, &format!(" {} ", color::tool(trimmed))));
         }
     }
     s
@@ -219,12 +239,16 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()
                         in_text = true;
                     }
                     line_buf.push_str(&delta);
+                    let mut flushed_line = false;
                     while let Some(nl) = line_buf.find('\n') {
                         let line = line_buf[..nl].to_string();
                         line_buf.drain(..=nl);
                         println!("{}", format_markdown_line(&line, &mut in_code_block));
+                        flushed_line = true;
                     }
-                    let _ = io::stdout().flush();
+                    if flushed_line {
+                        let _ = io::stdout().flush();
+                    }
                 }
                 RunEvent::ToolStart { tool, hint } => {
                     saw_activity = true;
@@ -233,9 +257,13 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()
                         flush_text(&mut in_text, &mut line_buf, &mut in_code_block);
                     }
                     match hint {
-                        Some(h) => println!("{}", color::tool(&format!("> [{tool}] ({h})"))),
+                        Some(h) => {
+                            let shown = truncate_display_hint(&h, 120);
+                            println!("{}", color::tool(&format!("> [{tool}] ({shown})")));
+                        }
                         None => println!("{}", color::tool(&format!("> [{tool}]"))),
                     }
+                    let _ = io::stdout().flush();
                 }
                 RunEvent::ToolEnd { tool, is_error } => {
                     if is_error {
@@ -312,5 +340,17 @@ mod tests {
         assert!(bash_matches_verify("cargo test", "cargo test"));
         assert!(bash_matches_verify("cargo test  2>&1", "cargo  test"));
         assert!(!bash_matches_verify("cargo test | tail -5", "cargo test"));
+
+        let short = "cargo test";
+        assert!(matches!(
+            truncate_display_hint(short, 120),
+            Cow::Borrowed("cargo test")
+        ));
+        let long_cmd = "cargo test --workspace --all-targets -- --nocapture --test-threads=1 && cargo clippy --all-targets -- -D warnings && echo done";
+        assert!(long_cmd.len() > 120);
+        let truncated = truncate_display_hint(long_cmd, 120);
+        assert_eq!(truncated.chars().count(), 120);
+        assert!(truncated.ends_with("..."));
+        assert!(bash_matches_verify(long_cmd, long_cmd));
     }
 }

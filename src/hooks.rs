@@ -50,6 +50,15 @@ impl HookOutcome {
 ///   - `enforce` mode with `fail_open = false`: block.
 ///   - `enforce` mode with `fail_open = true`: allow.
 pub async fn run_hook(hook: &HookConfig) -> HookOutcome {
+    let timeout = if hook.timeout_sec == 0 {
+        None
+    } else {
+        Some(Duration::from_secs(hook.timeout_sec))
+    };
+    run_hook_with_timeout(hook, timeout).await
+}
+
+async fn run_hook_with_timeout(hook: &HookConfig, timeout: Option<Duration>) -> HookOutcome {
     if !hook.is_configured() {
         return HookOutcome::silent_allow();
     }
@@ -63,7 +72,15 @@ pub async fn run_hook(hook: &HookConfig) -> HookOutcome {
 
     let mut child = match cmd.spawn() {
         Ok(child) => child,
-        Err(e) => return failure_outcome(hook, None, false, format!("spawn failed: {e}")),
+        Err(e) => {
+            return failure_outcome(
+                hook,
+                None,
+                false,
+                format!("spawn failed: {e}"),
+                String::new(),
+            )
+        }
     };
 
     let stdout = child.stdout.take();
@@ -82,10 +99,9 @@ pub async fn run_hook(hook: &HookConfig) -> HookOutcome {
         (stdout, stderr, status)
     };
 
-    let (stdout, stderr, status) = if hook.timeout_sec == 0 {
-        wait_fut.await
-    } else {
-        match tokio::time::timeout(Duration::from_secs(hook.timeout_sec), wait_fut).await {
+    let (stdout, stderr, status) = match timeout {
+        None => wait_fut.await,
+        Some(duration) => match tokio::time::timeout(duration, wait_fut).await {
             Ok(res) => res,
             Err(_) => {
                 let _ = child.start_kill();
@@ -95,14 +111,23 @@ pub async fn run_hook(hook: &HookConfig) -> HookOutcome {
                     None,
                     true,
                     format!("hook timed out after {}s", hook.timeout_sec),
+                    String::new(),
                 );
             }
-        }
+        },
     };
 
     let status = match status {
         Ok(status) => status,
-        Err(e) => return failure_outcome(hook, None, false, format!("wait failed: {e}")),
+        Err(e) => {
+            return failure_outcome(
+                hook,
+                None,
+                false,
+                format!("wait failed: {e}"),
+                String::new(),
+            )
+        }
     };
 
     let exit_code = status.code();
@@ -128,6 +153,7 @@ pub async fn run_hook(hook: &HookConfig) -> HookOutcome {
             exit_code,
             false,
             format!("hook exited with code {exit_code:?}"),
+            output,
         )
     }
 }
@@ -138,11 +164,12 @@ fn failure_outcome(
     exit_code: Option<i32>,
     timed_out: bool,
     reason: String,
+    output: String,
 ) -> HookOutcome {
     if hook.mode == HookMode::Observe || hook.fail_open {
         return HookOutcome {
             allowed: true,
-            output: String::new(),
+            output,
             exit_code,
             timed_out,
             message: Some(reason),
@@ -150,7 +177,7 @@ fn failure_outcome(
     }
     HookOutcome {
         allowed: false,
-        output: String::new(),
+        output,
         exit_code,
         timed_out,
         message: Some(reason),
@@ -257,6 +284,7 @@ mod tests {
         assert!(!out.allowed);
         assert_eq!(out.exit_code, Some(3));
         assert!(out.message.unwrap().contains("code"));
+        assert!(out.output.contains("denied"));
     }
 
     #[tokio::test]
@@ -281,8 +309,12 @@ mod tests {
     #[tokio::test]
     async fn timeout_kills_hook_and_blocks_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
-        let script = write_script(&dir, "sleep 5");
-        let out = run_hook(&hook(&script, HookMode::Enforce, 1, 1024, false)).await;
+        let script = write_script(&dir, "sleep 1");
+        let out = run_hook_with_timeout(
+            &hook(&script, HookMode::Enforce, 1, 1024, false),
+            Some(Duration::from_millis(200)),
+        )
+        .await;
         assert!(!out.allowed);
         assert!(out.timed_out);
     }
@@ -290,8 +322,12 @@ mod tests {
     #[tokio::test]
     async fn timeout_allows_fail_open() {
         let dir = tempfile::tempdir().unwrap();
-        let script = write_script(&dir, "sleep 5");
-        let out = run_hook(&hook(&script, HookMode::Enforce, 1, 1024, true)).await;
+        let script = write_script(&dir, "sleep 1");
+        let out = run_hook_with_timeout(
+            &hook(&script, HookMode::Enforce, 1, 1024, true),
+            Some(Duration::from_millis(200)),
+        )
+        .await;
         assert!(out.allowed);
         assert!(out.timed_out);
     }

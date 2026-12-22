@@ -8,7 +8,10 @@ fn is_shell_tool(tool: &str) -> bool {
 }
 
 fn is_edit_tool(tool: &str) -> bool {
-    matches!(tool, "edit" | "write" | "write_file" | "append_file")
+    matches!(
+        tool,
+        "edit" | "edit_file" | "write" | "write_file" | "append_file"
+    )
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -201,7 +204,7 @@ mod tests {
             !s.edited_after_bash && s.last_bash_ok_cmd.as_deref() == Some(cmd)
         };
 
-        for edit_tool in ["write_file", "append_file"] {
+        for edit_tool in ["edit_file", "write_file", "append_file"] {
             let mut s = RunControlState::default();
             s.on_event(&RunEvent::TurnStart);
             s.on_event(&RunEvent::Thinking);

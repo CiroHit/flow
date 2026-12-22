@@ -14,8 +14,21 @@ fn glob_matching_handles_single_and_double_star() {
         "src/actions/sub/notes.ts"
     ));
     assert!(glob_matches("src/**/*.ts", "src/actions/sub/notes.ts"));
+    assert!(glob_matches("src/**/*.ts", "src/notes.ts"));
     assert!(glob_matches("docs/**", "docs/adr/001-test.md"));
     assert!(!glob_matches("tests/**", "src/lib/util.ts"));
+    assert!(glob_matches("src\\actions\\*.ts", "src/actions/notes.ts"));
+    assert!(glob_matches("src/a?b.rs", "src/axb.rs"));
+    assert!(!glob_matches("src/a?b.rs", "src/ab.rs"));
+}
+
+#[test]
+fn glob_matching_avoids_catastrophic_backtracking() {
+    let pattern = "**/**/**/**/**/**/**/**/**/**/**/**/target.rs";
+    let path = "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/u/v/w/x/y/z/other.txt";
+    assert!(!glob_matches(pattern, path));
+    let matching_path = "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/u/v/w/x/y/z/target.rs";
+    assert!(glob_matches(pattern, matching_path));
 }
 
 #[test]
@@ -133,4 +146,14 @@ fn context_check_fails_when_line_budget_exceeded() {
     let report = check_context_layer(repo, &cfg, &[]);
     assert!(!report.is_ok());
     assert!(report.errors.iter().any(|e| e.contains("max_lines = 3")));
+}
+
+#[test]
+fn approx_tokens_matches_unified_estimate_tokens() {
+    let sample = "hello world\nfn main() { println!(\"ok\"); }\n".repeat(7);
+    assert_eq!(
+        flow::context::layer::approx_tokens(&sample),
+        flow::context::packer::estimate_tokens(&sample)
+    );
+    assert_eq!(flow::context::layer::approx_tokens(""), 0);
 }

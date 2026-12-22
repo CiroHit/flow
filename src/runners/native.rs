@@ -1,7 +1,10 @@
-use std::time::Duration;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 use crate::config::{HookConfig, ProviderConfig};
 use crate::error::FlowError;
@@ -13,6 +16,729 @@ use crate::runners::{BoxFuture, PhaseRequest, PhaseResult, PhaseRunner, RunEvent
 pub const DEFAULT_MAX_TOOL_TURNS: usize = 25;
 /// Hard safety cap: configured turn limits are clamped to this maximum.
 pub const MAX_TOOL_TURNS_SAFETY_CAP: usize = 100;
+/// Number of most-recent assistant tool-call turns kept verbatim before pruning older outputs.
+pub const KEEP_RECENT_TOOL_TURNS: usize = 3;
+/// Older tool results exceeding this character threshold are replaced with a compact stub.
+pub const PRUNE_TOOL_OUTPUT_CHARS: usize = 400;
+/// Repetition guard: minimum repeated substring length (in characters).
+pub const REPETITION_GUARD_MIN_CHARS: usize = 32;
+/// Repetition guard: consecutive identical tail repeats that trigger early-stop.
+pub const REPETITION_GUARD_MAX_REPEATS: usize = 5;
+/// Maximum tail window scanned by the repetition guard (in characters).
+const REPETITION_GUARD_WINDOW_CHARS: usize = 4096;
+
+/// Shared pool of `reqwest::Client` instances keyed by request timeout (seconds)
+/// so keep-alive connections are reused across turns and steps (`PERF-18`).
+static HTTP_CLIENT_POOL: OnceLock<Mutex<HashMap<u64, reqwest::Client>>> = OnceLock::new();
+
+/// Returns a pooled `reqwest::Client` configured for the given timeout (seconds).
+pub fn pooled_http_client(timeout_sec: u64) -> Result<reqwest::Client, FlowError> {
+    let pool = HTTP_CLIENT_POOL.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let guard = pool.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(client) = guard.get(&timeout_sec) {
+            return Ok(client.clone());
+        }
+    }
+    let mut builder = reqwest::Client::builder()
+        .pool_max_idle_per_host(8)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(60));
+    if timeout_sec > 0 {
+        builder = builder.timeout(Duration::from_secs(timeout_sec));
+    }
+    let client = builder
+        .build()
+        .map_err(|e| FlowError::Runner(format!("http client init: {e}")))?;
+    let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = guard.entry(timeout_sec).or_insert_with(|| client.clone());
+    Ok(entry.clone())
+}
+
+/// Detects obvious consecutive repetition loops at the tail of streamed text.
+/// Returns `true` when any substring of length `>= min_pattern_chars` repeats
+/// at least `min_repeats` consecutive times at the end of `text`.
+pub fn detect_repetition_loop(text: &str, min_pattern_chars: usize, min_repeats: usize) -> bool {
+    if min_pattern_chars == 0 || min_repeats < 2 {
+        return false;
+    }
+    let min_total = min_pattern_chars.saturating_mul(min_repeats);
+    let total_chars = text.chars().count();
+    if total_chars < min_total {
+        return false;
+    }
+    // Slice to the bounded tail window on a valid UTF-8 boundary.
+    let skip_chars = total_chars.saturating_sub(REPETITION_GUARD_WINDOW_CHARS);
+    let start_byte = text
+        .char_indices()
+        .nth(skip_chars)
+        .map(|(idx, _)| idx)
+        .unwrap_or(0);
+    let bytes = &text.as_bytes()[start_byte..];
+    let window_chars = total_chars - skip_chars;
+    let max_period = window_chars / min_repeats;
+    if max_period < min_pattern_chars {
+        return false;
+    }
+    // Collect char byte offsets inside the bounded tail so comparisons respect UTF-8 boundaries.
+    let mut char_offsets: Vec<usize> = Vec::with_capacity(window_chars + 1);
+    for (idx, _) in text[start_byte..].char_indices() {
+        char_offsets.push(idx);
+    }
+    char_offsets.push(bytes.len());
+
+    let n = window_chars;
+    for period_chars in min_pattern_chars..=max_period {
+        let p_start = char_offsets[n - period_chars];
+        let p_end = char_offsets[n];
+        let pattern = &bytes[p_start..p_end];
+        let mut all_match = true;
+        for r in 1..min_repeats {
+            let r_start = char_offsets[n - period_chars * (r + 1)];
+            let r_end = char_offsets[n - period_chars * r];
+            if &bytes[r_start..r_end] != pattern {
+                all_match = false;
+                break;
+            }
+        }
+        if all_match {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Default)]
+struct AssembledToolCall {
+    id: String,
+    kind: String,
+    name: String,
+    arguments: String,
+}
+
+/// Result of one chat completion call (either SSE stream or non-stream JSON fallback).
+#[derive(Debug, Clone)]
+pub struct TurnCompletion {
+    pub message: Value,
+    pub finish_reason: String,
+    pub usage: Option<RunEvent>,
+    pub ttft_ms: Option<u64>,
+    pub streamed: bool,
+    pub early_stopped: bool,
+}
+
+fn error_mentions_stream_options(status: reqwest::StatusCode, body: &str) -> bool {
+    if !matches!(status.as_u16(), 400 | 422) {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    lower.contains("stream_options") || lower.contains("include_usage")
+}
+
+fn error_rejects_streaming(status: reqwest::StatusCode, body: &str) -> bool {
+    if !matches!(status.as_u16(), 400 | 422) {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    lower.contains("stream") && !lower.contains("stream_options")
+}
+
+fn parse_non_stream_json_turn(
+    resp: &Value,
+    ttft_ms: Option<u64>,
+) -> Result<TurnCompletion, FlowError> {
+    let usage = OpenAiUsageAdapter.parse_usage_json(resp);
+    let choice = resp
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .ok_or_else(|| FlowError::Runner("provider response missing choices".into()))?;
+    let finish_reason = choice
+        .get("finish_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let msg = choice
+        .get("message")
+        .cloned()
+        .ok_or_else(|| FlowError::Runner("provider choice missing message".into()))?;
+    Ok(TurnCompletion {
+        message: msg,
+        finish_reason,
+        usage,
+        ttft_ms,
+        streamed: false,
+        early_stopped: false,
+    })
+}
+
+async fn consume_sse_stream_bytes(
+    mut resp: reqwest::Response,
+    start: Instant,
+    turn_timeout: Option<Duration>,
+    events: &mpsc::Sender<RunEvent>,
+) -> Result<TurnCompletion, FlowError> {
+    let mut byte_buf: Vec<u8> = Vec::new();
+    let mut content_buf = String::new();
+    let mut reasoning_buf = String::new();
+    let mut tool_calls_by_index: BTreeMap<usize, AssembledToolCall> = BTreeMap::new();
+    let mut finish_reason = String::new();
+    let mut usage: Option<RunEvent> = None;
+    let mut ttft_ms: Option<u64> = None;
+    let mut emitted_thinking = false;
+    let mut early_stopped = false;
+    let mut done = false;
+
+    while !done {
+        let next_chunk = if let Some(limit) = turn_timeout {
+            let elapsed = start.elapsed();
+            if elapsed >= limit {
+                return Err(FlowError::Runner(format!(
+                    "provider stream timed out after {}s",
+                    limit.as_secs()
+                )));
+            }
+            let remaining = limit - elapsed;
+            match tokio::time::timeout(remaining, resp.chunk()).await {
+                Ok(res) => res,
+                Err(_) => {
+                    return Err(FlowError::Runner(format!(
+                        "provider stream timed out after {}s",
+                        limit.as_secs()
+                    )));
+                }
+            }
+        } else {
+            resp.chunk().await
+        };
+
+        let chunk = match next_chunk {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => break,
+            Err(e) => {
+                return Err(FlowError::Runner(format!(
+                    "provider stream read error: {e}"
+                )))
+            }
+        };
+
+        byte_buf.extend_from_slice(&chunk);
+
+        while let Some(nl_pos) = byte_buf.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = byte_buf.drain(..=nl_pos).collect();
+            let line = String::from_utf8_lossy(&line_bytes);
+            if process_sse_line(
+                line.trim_end_matches(&['\r', '\n'][..]),
+                start,
+                &mut content_buf,
+                &mut reasoning_buf,
+                &mut tool_calls_by_index,
+                &mut finish_reason,
+                &mut usage,
+                &mut ttft_ms,
+                &mut emitted_thinking,
+                &mut early_stopped,
+                &mut done,
+                events,
+            )
+            .await
+            {
+                break;
+            }
+        }
+    }
+
+    // Flush any trailing line without a final newline.
+    if !done && !early_stopped && !byte_buf.is_empty() {
+        let line = String::from_utf8_lossy(&byte_buf);
+        let _ = process_sse_line(
+            line.trim_end_matches(&['\r', '\n'][..]),
+            start,
+            &mut content_buf,
+            &mut reasoning_buf,
+            &mut tool_calls_by_index,
+            &mut finish_reason,
+            &mut usage,
+            &mut ttft_ms,
+            &mut emitted_thinking,
+            &mut early_stopped,
+            &mut done,
+            events,
+        )
+        .await;
+    }
+
+    let mut msg = json!({
+        "role": "assistant",
+        "content": content_buf,
+    });
+    if !reasoning_buf.is_empty() {
+        msg["reasoning_content"] = Value::String(reasoning_buf);
+    }
+    if !tool_calls_by_index.is_empty() && !early_stopped {
+        let calls: Vec<Value> = tool_calls_by_index
+            .into_iter()
+            .map(|(idx, tc)| {
+                let id = if tc.id.is_empty() {
+                    format!("call_{idx}")
+                } else {
+                    tc.id
+                };
+                let kind = if tc.kind.is_empty() {
+                    "function".to_string()
+                } else {
+                    tc.kind
+                };
+                json!({
+                    "id": id,
+                    "type": kind,
+                    "function": {
+                        "name": tc.name,
+                        "arguments": tc.arguments,
+                    }
+                })
+            })
+            .collect();
+        msg["tool_calls"] = Value::Array(calls);
+    }
+
+    Ok(TurnCompletion {
+        message: msg,
+        finish_reason,
+        usage,
+        ttft_ms,
+        streamed: true,
+        early_stopped,
+    })
+}
+
+/// Parses a single SSE line and updates assembled deltas. Returns `true` when the
+/// stream should terminate early (`[DONE]` or repetition guard triggered).
+#[allow(clippy::too_many_arguments)]
+async fn process_sse_line(
+    line: &str,
+    start: Instant,
+    content_buf: &mut String,
+    reasoning_buf: &mut String,
+    tool_calls_by_index: &mut BTreeMap<usize, AssembledToolCall>,
+    finish_reason: &mut String,
+    usage: &mut Option<RunEvent>,
+    ttft_ms: &mut Option<u64>,
+    emitted_thinking: &mut bool,
+    early_stopped: &mut bool,
+    done: &mut bool,
+    events: &mpsc::Sender<RunEvent>,
+) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with(':') {
+        return false;
+    }
+    let Some(rest) = trimmed.strip_prefix("data:") else {
+        return false;
+    };
+    let payload = rest.strip_prefix(' ').unwrap_or(rest).trim();
+    if payload.is_empty() {
+        return false;
+    }
+    if payload == "[DONE]" {
+        *done = true;
+        return true;
+    }
+    let Ok(val) = serde_json::from_str::<Value>(payload) else {
+        return false;
+    };
+    if let Some(u) = OpenAiUsageAdapter.parse_usage_json(&val) {
+        *usage = Some(u);
+    }
+    let Some(choice) = val
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+    else {
+        return false;
+    };
+    if let Some(fr) = choice
+        .get("finish_reason")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        *finish_reason = fr.to_string();
+    }
+    let Some(delta) = choice.get("delta").or_else(|| choice.get("message")) else {
+        return false;
+    };
+
+    if let Some(rc) = delta
+        .get("reasoning_content")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        if ttft_ms.is_none() {
+            *ttft_ms = Some(start.elapsed().as_millis() as u64);
+        }
+        if !*emitted_thinking {
+            *emitted_thinking = true;
+            let _ = events.send(RunEvent::Thinking).await;
+        }
+        reasoning_buf.push_str(rc);
+        if detect_repetition_loop(
+            reasoning_buf,
+            REPETITION_GUARD_MIN_CHARS,
+            REPETITION_GUARD_MAX_REPEATS,
+        ) {
+            *early_stopped = true;
+            *finish_reason = "repetition_guard".to_string();
+            *done = true;
+            let _ = events
+                .send(RunEvent::Info(
+                    "repetition guard triggered in reasoning; stopping turn early".into(),
+                ))
+                .await;
+            return true;
+        }
+    }
+
+    if let Some(content) = delta
+        .get("content")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        if ttft_ms.is_none() {
+            *ttft_ms = Some(start.elapsed().as_millis() as u64);
+        }
+        content_buf.push_str(content);
+        let _ = events.send(RunEvent::TextDelta(content.to_string())).await;
+        if detect_repetition_loop(
+            content_buf,
+            REPETITION_GUARD_MIN_CHARS,
+            REPETITION_GUARD_MAX_REPEATS,
+        ) {
+            *early_stopped = true;
+            *finish_reason = "repetition_guard".to_string();
+            *done = true;
+            let _ = events
+                .send(RunEvent::Info(
+                    "repetition guard triggered in output; stopping turn early".into(),
+                ))
+                .await;
+            return true;
+        }
+    }
+
+    if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+        if !tcs.is_empty() && ttft_ms.is_none() {
+            *ttft_ms = Some(start.elapsed().as_millis() as u64);
+        }
+        for tc_delta in tcs {
+            let idx = tc_delta.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let entry = tool_calls_by_index.entry(idx).or_default();
+            if let Some(id) = tc_delta
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                entry.id = id.to_string();
+            }
+            if let Some(kind) = tc_delta
+                .get("type")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                entry.kind = kind.to_string();
+            }
+            if let Some(func) = tc_delta.get("function") {
+                if let Some(name) = func
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    if entry.name.is_empty() {
+                        entry.name = name.to_string();
+                    } else if entry.name != name {
+                        entry.name.push_str(name);
+                    }
+                }
+                if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                    entry.arguments.push_str(args);
+                }
+            }
+        }
+    }
+
+    false
+}
+
+/// Parses a complete buffered SSE payload string (used when a server omits the
+/// `text/event-stream` content-type header or in unit tests).
+pub async fn parse_sse_payload_str(
+    payload: &str,
+    start: Instant,
+    events: &mpsc::Sender<RunEvent>,
+) -> TurnCompletion {
+    let mut content_buf = String::new();
+    let mut reasoning_buf = String::new();
+    let mut tool_calls_by_index: BTreeMap<usize, AssembledToolCall> = BTreeMap::new();
+    let mut finish_reason = String::new();
+    let mut usage: Option<RunEvent> = None;
+    let mut ttft_ms: Option<u64> = None;
+    let mut emitted_thinking = false;
+    let mut early_stopped = false;
+    let mut done = false;
+
+    for line in payload.lines() {
+        if process_sse_line(
+            line,
+            start,
+            &mut content_buf,
+            &mut reasoning_buf,
+            &mut tool_calls_by_index,
+            &mut finish_reason,
+            &mut usage,
+            &mut ttft_ms,
+            &mut emitted_thinking,
+            &mut early_stopped,
+            &mut done,
+            events,
+        )
+        .await
+        {
+            break;
+        }
+    }
+
+    let mut msg = json!({
+        "role": "assistant",
+        "content": content_buf,
+    });
+    if !reasoning_buf.is_empty() {
+        msg["reasoning_content"] = Value::String(reasoning_buf);
+    }
+    if !tool_calls_by_index.is_empty() && !early_stopped {
+        let calls: Vec<Value> = tool_calls_by_index
+            .into_iter()
+            .map(|(idx, tc)| {
+                let id = if tc.id.is_empty() {
+                    format!("call_{idx}")
+                } else {
+                    tc.id
+                };
+                let kind = if tc.kind.is_empty() {
+                    "function".to_string()
+                } else {
+                    tc.kind
+                };
+                json!({
+                    "id": id,
+                    "type": kind,
+                    "function": {
+                        "name": tc.name,
+                        "arguments": tc.arguments,
+                    }
+                })
+            })
+            .collect();
+        msg["tool_calls"] = Value::Array(calls);
+    }
+
+    TurnCompletion {
+        message: msg,
+        finish_reason,
+        usage,
+        ttft_ms,
+        streamed: true,
+        early_stopped,
+    }
+}
+
+const READ_ONLY_TOOL_NAMES: &[&str] = &[
+    "read_file",
+    "list_files",
+    "grep",
+    "find",
+    "git_status",
+    "git_diff",
+];
+
+/// Dynamic section headings emitted at the tail of packed prompts.
+/// Everything before the earliest match is sent as `role: "system"` so
+/// OpenAI-compatible servers can maximize prefix/KV cache reuse.
+const DYNAMIC_SECTION_MARKERS: &[&str] = &[
+    "\n## Active Task",
+    "\n## PROGRESS.md",
+    "\n## Verify Feedback",
+    "\n## Last Verify Failure",
+    "\n## Goal",
+    "\n## Task",
+];
+
+/// Splits a prompt into an optional static `system` prefix and a dynamic `user` suffix.
+/// When no dynamic marker is found (or the prefix is empty), returns `(None, prompt)`.
+pub fn split_system_user_prompt(prompt: &str) -> (Option<&str>, &str) {
+    let mut earliest: Option<usize> = None;
+    for marker in DYNAMIC_SECTION_MARKERS {
+        if let Some(pos) = prompt.find(marker) {
+            if earliest.is_none_or(|cur| pos < cur) {
+                earliest = Some(pos);
+            }
+        }
+    }
+    if let Some(pos) = earliest {
+        let sys = prompt[..pos].trim_end();
+        let user = prompt[pos + 1..].trim_start();
+        if !sys.is_empty() && !user.is_empty() {
+            return (Some(sys), user);
+        }
+    }
+    (None, prompt)
+}
+
+/// Resolves the effective `reasoning_effort` value for a request.
+///
+/// Honors `req_thinking` explicitly:
+/// - `"off"` / `"none"` -> `None` (field omitted so reasoning tokens are not spent)
+/// - `"minimal"` -> `Some("low")`
+/// - other explicit values -> forwarded verbatim
+/// - `None` or empty -> falls back to `provider_default` (applying the same normalization)
+pub fn resolve_reasoning_effort<'a>(
+    req_thinking: Option<&'a str>,
+    provider_default: &'a str,
+) -> Option<&'a str> {
+    let normalize = |raw: &'a str| -> Option<&'a str> {
+        let t = raw.trim();
+        if t.is_empty() || t.eq_ignore_ascii_case("off") || t.eq_ignore_ascii_case("none") {
+            None
+        } else if t.eq_ignore_ascii_case("minimal") {
+            Some("low")
+        } else {
+            Some(t)
+        }
+    };
+    match req_thinking.map(str::trim) {
+        Some(t) if !t.is_empty() => normalize(t),
+        _ => normalize(provider_default),
+    }
+}
+
+fn tool_call_label(tc: &Value) -> String {
+    let func = tc.get("function").unwrap_or(&Value::Null);
+    let name = func.get("name").and_then(Value::as_str).unwrap_or("tool");
+    let raw_args = func.get("arguments").and_then(Value::as_str).unwrap_or("");
+    if let Ok(args) = serde_json::from_str::<Value>(raw_args) {
+        if let Some(detail) = ["path", "command", "pattern"]
+            .iter()
+            .find_map(|k| args.get(*k).and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+        {
+            let compact: String = detail.replace('\n', " ").chars().take(60).collect();
+            return format!("{name}:{compact}");
+        }
+    }
+    name.to_string()
+}
+
+/// Compacts older tool result payloads beyond the rolling window while preserving
+/// every OpenAI `tool_call` / `tool_result` pair (`role: "tool"` + `tool_call_id`).
+/// Returns the set of `tool_call_id`s whose contents are truncated.
+pub fn prune_old_tool_results(
+    messages: &mut [Value],
+    keep_recent_turns: usize,
+    max_chars: usize,
+) -> HashSet<String> {
+    let assistant_indices: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| {
+            let is_assistant = m.get("role").and_then(Value::as_str) == Some("assistant");
+            let has_calls = m
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .map(|a| !a.is_empty())
+                .unwrap_or(false);
+            if is_assistant && has_calls {
+                Some(i)
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if assistant_indices.len() <= keep_recent_turns {
+        return HashSet::new();
+    }
+
+    let cutoff = assistant_indices.len() - keep_recent_turns;
+    let mut old_calls: HashMap<String, String> = HashMap::new();
+    for &idx in &assistant_indices[..cutoff] {
+        if let Some(calls) = messages[idx].get("tool_calls").and_then(Value::as_array) {
+            for tc in calls {
+                if let Some(id) = tc.get("id").and_then(Value::as_str) {
+                    old_calls.insert(id.to_string(), tool_call_label(tc));
+                }
+            }
+        }
+    }
+
+    let mut pruned_ids = HashSet::new();
+    for msg in messages.iter_mut() {
+        if msg.get("role").and_then(Value::as_str) != Some("tool") {
+            continue;
+        }
+        let id = match msg.get("tool_call_id").and_then(Value::as_str) {
+            Some(id) if old_calls.contains_key(id) => id.to_string(),
+            _ => continue,
+        };
+        let content = msg.get("content").and_then(Value::as_str).unwrap_or("");
+        if content.starts_with("[output truncated:") {
+            pruned_ids.insert(id);
+            continue;
+        }
+        let char_len = content.chars().count();
+        if char_len > max_chars {
+            let label = &old_calls[&id];
+            msg["content"] =
+                Value::String(format!("[output truncated: {label}, {char_len} chars]"));
+            pruned_ids.insert(id);
+        }
+    }
+    pruned_ids
+}
+
+fn normalize_cache_path(path: &str) -> String {
+    let trimmed = path.trim();
+    trimmed.strip_prefix("./").unwrap_or(trimmed).to_string()
+}
+
+type ReadFileCacheKey = (String, Option<u64>, Option<u64>);
+
+struct ReadCacheEntry {
+    turn: usize,
+    tool_call_id: String,
+}
+
+fn read_file_cache_key(args: &Value) -> Option<ReadFileCacheKey> {
+    let path = args.get("path").and_then(Value::as_str)?;
+    let offset = args.get("offset").and_then(Value::as_u64);
+    let limit = args.get("limit").and_then(Value::as_u64);
+    Some((normalize_cache_path(path), offset, limit))
+}
+
+enum PlannedCall {
+    Immediate {
+        id: String,
+        name: String,
+        hint: Option<String>,
+        output: String,
+        is_err: bool,
+    },
+    Execute {
+        id: String,
+        name: String,
+        parsed_args: Value,
+        hint: Option<String>,
+        is_read_only: bool,
+        read_key: Option<ReadFileCacheKey>,
+    },
+}
 
 /// Resolves the effective tool-turn cap from an optional configured value:
 /// `None` falls back to [`DEFAULT_MAX_TOOL_TURNS`], and any provided value is
@@ -60,15 +786,36 @@ impl NativeOpenAiRunner {
         self
     }
 
-    async fn post_with_retry(
+    #[allow(clippy::too_many_arguments)]
+    async fn post_turn_with_fallback(
         &self,
         client: &reqwest::Client,
         url: &str,
-        body: &Value,
-    ) -> Result<Value, FlowError> {
+        body: &mut Value,
+        use_streaming: &mut bool,
+        send_stream_options: &mut bool,
+        turn_timeout: Option<Duration>,
+        events: &mpsc::Sender<RunEvent>,
+    ) -> Result<TurnCompletion, FlowError> {
         let mut attempt = 0u32;
         loop {
+            let start = Instant::now();
+            if *use_streaming {
+                body["stream"] = Value::Bool(true);
+                if *send_stream_options {
+                    body["stream_options"] = json!({ "include_usage": true });
+                } else if let Some(obj) = body.as_object_mut() {
+                    obj.remove("stream_options");
+                }
+            } else if let Some(obj) = body.as_object_mut() {
+                obj.remove("stream");
+                obj.remove("stream_options");
+            }
+
             let mut req = client.post(url).json(body);
+            if *use_streaming {
+                req = req.header(reqwest::header::ACCEPT, "text/event-stream");
+            }
             if let Some(key) = &self.api_key {
                 req = req.bearer_auth(key);
             }
@@ -77,11 +824,42 @@ impl NativeOpenAiRunner {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {
-                        return resp.json::<Value>().await.map_err(|e| {
+                        let content_type = resp
+                            .headers()
+                            .get(reqwest::header::CONTENT_TYPE)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        if content_type.contains("text/event-stream") {
+                            return consume_sse_stream_bytes(resp, start, turn_timeout, events)
+                                .await;
+                        }
+                        let raw_text = resp.text().await.map_err(|e| {
+                            FlowError::Runner(format!("failed reading provider body: {e}"))
+                        })?;
+                        let trimmed = raw_text.trim_start();
+                        if trimmed.starts_with("data:") || trimmed.starts_with("event:") {
+                            return Ok(parse_sse_payload_str(&raw_text, start, events).await);
+                        }
+                        let val: Value = serde_json::from_str(&raw_text).map_err(|e| {
                             FlowError::Runner(format!("invalid JSON from provider: {e}"))
-                        });
+                        })?;
+                        let ttft = Some(start.elapsed().as_millis() as u64);
+                        return parse_non_stream_json_turn(&val, ttft);
                     }
                     let txt = resp.text().await.unwrap_or_default();
+                    if *use_streaming
+                        && *send_stream_options
+                        && error_mentions_stream_options(status, &txt)
+                    {
+                        *send_stream_options = false;
+                        continue;
+                    }
+                    if *use_streaming && error_rejects_streaming(status, &txt) {
+                        *use_streaming = false;
+                        *send_stream_options = false;
+                        continue;
+                    }
                     let retryable = status.as_u16() == 429 || status.is_server_error();
                     if retryable && attempt < 2 {
                         attempt += 1;
@@ -119,56 +897,93 @@ impl PhaseRunner for NativeOpenAiRunner {
     ) -> BoxFuture<'a, Result<PhaseResult, FlowError>> {
         Box::pin(async move {
             let raw_timeout = self.provider.timeout_sec.max(req.timeout_sec);
-            let mut builder = reqwest::Client::builder();
-            if raw_timeout > 0 {
-                builder = builder.timeout(Duration::from_secs(raw_timeout));
-            }
-            let client = builder
-                .build()
-                .map_err(|e| FlowError::Runner(format!("http client init: {e}")))?;
+            let turn_timeout = (raw_timeout > 0).then(|| Duration::from_secs(raw_timeout));
+            let client = pooled_http_client(raw_timeout)?;
 
             let url = format!(
                 "{}/chat/completions",
                 self.provider.base_url.trim_end_matches('/')
             );
 
-            let mut messages = vec![json!({
-                "role": "user",
-                "content": req.prompt
-            })];
+            let mut messages = match split_system_user_prompt(&req.prompt) {
+                (Some(sys), user) => vec![
+                    json!({ "role": "system", "content": sys }),
+                    json!({ "role": "user", "content": user }),
+                ],
+                (None, user) => vec![json!({ "role": "user", "content": user })],
+            };
             let tools = filter_tool_definitions(tool_definitions_json(), req.tool_access);
             let mut final_text = String::new();
+            let mut read_cache: HashMap<ReadFileCacheKey, ReadCacheEntry> = HashMap::new();
+            let mut use_streaming = true;
+            let mut send_stream_options = true;
+            let reasoning_effort =
+                resolve_reasoning_effort(req.thinking.as_deref(), &self.provider.reasoning_effort);
 
             let max_turns = req.max_turns.unwrap_or(self.max_tool_turns);
-            for _turn in 0..max_turns {
+            for turn in 0..max_turns {
+                if turn > 0 {
+                    let pruned = prune_old_tool_results(
+                        &mut messages,
+                        KEEP_RECENT_TOOL_TURNS,
+                        PRUNE_TOOL_OUTPUT_CHARS,
+                    );
+                    if !pruned.is_empty() {
+                        read_cache.retain(|_, entry| !pruned.contains(&entry.tool_call_id));
+                    }
+                }
+
                 let _ = events.send(RunEvent::TurnStart).await;
-                let body = json!({
+                let mut body = json!({
                     "model": self.provider.model,
                     "messages": messages,
                     "temperature": self.provider.temperature,
                     "top_p": self.provider.top_p,
                     "max_tokens": self.provider.max_tokens,
-                    "reasoning_effort": self.provider.reasoning_effort,
                     "tools": tools
                 });
+                if let Some(effort) = reasoning_effort {
+                    body["reasoning_effort"] = Value::String(effort.to_string());
+                }
+                if let Some(cache_prompt) = self.provider.cache_prompt {
+                    body["cache_prompt"] = Value::Bool(cache_prompt);
+                }
 
-                let resp = self.post_with_retry(&client, &url, &body).await?;
-                if let Some(usage) = OpenAiUsageAdapter.parse_usage_json(&resp) {
+                let completion = self
+                    .post_turn_with_fallback(
+                        &client,
+                        &url,
+                        &mut body,
+                        &mut use_streaming,
+                        &mut send_stream_options,
+                        turn_timeout,
+                        &events,
+                    )
+                    .await?;
+                if let Some(ttft_ms) = completion.ttft_ms {
+                    let _ = events
+                        .send(RunEvent::Info(format!("llm_ttft_ms={ttft_ms}")))
+                        .await;
+                }
+                if let Some(usage) = completion.usage {
                     let _ = events.send(usage).await;
                 }
-                let choice = resp
-                    .get("choices")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.first())
-                    .ok_or_else(|| FlowError::Runner("provider response missing choices".into()))?;
-                let msg = choice
-                    .get("message")
-                    .ok_or_else(|| FlowError::Runner("provider choice missing message".into()))?;
+                let finish_reason = completion.finish_reason.as_str();
+                let msg = &completion.message;
 
                 if let Some(content) = msg.get("content").and_then(Value::as_str) {
                     if !content.is_empty() {
                         final_text.push_str(content);
-                        let _ = events.send(RunEvent::TextDelta(content.to_string())).await;
+                        if !completion.streamed {
+                            let _ = events.send(RunEvent::TextDelta(content.to_string())).await;
+                        }
+                    }
+                }
+                if !completion.streamed {
+                    if let Some(rc) = msg.get("reasoning_content").and_then(Value::as_str) {
+                        if !rc.is_empty() {
+                            let _ = events.send(RunEvent::Thinking).await;
+                        }
                     }
                 }
 
@@ -187,65 +1002,306 @@ impl PhaseRunner for NativeOpenAiRunner {
 
                 messages.push(msg.clone());
 
-                for tc in tool_calls {
-                    let id = tc.get("id").and_then(Value::as_str).unwrap_or("call_0");
+                // Pre-validate each tool call (access check, JSON parsing, finish_reason=length).
+                let mut planned: Vec<PlannedCall> = Vec::with_capacity(tool_calls.len());
+                for tc in &tool_calls {
+                    let id = tc
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("call_0")
+                        .to_string();
                     let func = tc.get("function").unwrap_or(&Value::Null);
-                    let name = func.get("name").and_then(Value::as_str).unwrap_or("");
-                    if !tool_allowed(req.tool_access, name) {
+                    let name = func
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if !tool_allowed(req.tool_access, &name) {
                         let reason = if req.tool_access.is_read_only() {
                             "read-only access"
                         } else {
                             "allowlist"
                         };
-                        messages.push(json!({
-                            "role": "tool",
-                            "tool_call_id": tc.get("id").and_then(Value::as_str).unwrap_or("call_0"),
-                            "content": format!("ERROR: tool '{name}' is not allowed by {reason}")
-                        }));
+                        planned.push(PlannedCall::Immediate {
+                            id,
+                            name: name.clone(),
+                            hint: None,
+                            output: format!("ERROR: tool '{name}' is not allowed by {reason}"),
+                            is_err: true,
+                        });
                         continue;
                     }
-                    let raw_args = func
-                        .get("arguments")
-                        .and_then(Value::as_str)
-                        .unwrap_or("{}");
-                    let parsed_args: Value =
-                        serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
 
+                    let raw_args = func.get("arguments").and_then(Value::as_str).unwrap_or("");
+                    let parsed_args = if raw_args.trim().is_empty() {
+                        if finish_reason == "length" {
+                            planned.push(PlannedCall::Immediate {
+                                id,
+                                name: name.clone(),
+                                hint: None,
+                                output: format!(
+                                    "ERROR: tool '{name}' arguments were truncated (finish_reason=length / max_tokens reached). Re-issue with smaller arguments or split the edit."
+                                ),
+                                is_err: true,
+                            });
+                            continue;
+                        }
+                        json!({})
+                    } else {
+                        match serde_json::from_str::<Value>(raw_args) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                let output = if finish_reason == "length" {
+                                    format!(
+                                        "ERROR: tool '{name}' arguments were truncated (finish_reason=length / max_tokens reached): {e}. Re-issue with smaller arguments or split the edit."
+                                    )
+                                } else {
+                                    format!("ERROR: invalid JSON arguments for tool '{name}': {e}")
+                                };
+                                planned.push(PlannedCall::Immediate {
+                                    id,
+                                    name,
+                                    hint: None,
+                                    output,
+                                    is_err: true,
+                                });
+                                continue;
+                            }
+                        }
+                    };
+
+                    // Preserve full untruncated command/path hint for verify matching (PERF-11).
                     let hint = ["command", "path"]
                         .iter()
                         .find_map(|k| parsed_args.get(*k).and_then(Value::as_str))
-                        .map(|s| s.replace('\n', " ").chars().take(60).collect::<String>())
+                        .map(|s| s.replace('\n', " "))
                         .filter(|s| !s.is_empty());
 
-                    let _ = events
-                        .send(RunEvent::ToolStart {
-                            tool: name.to_string(),
-                            hint,
-                        })
-                        .await;
-
-                    let (tool_out, is_err) = match execute_tool_with_pre_exec(
-                        &req.repo_dir,
-                        name,
-                        &parsed_args,
-                        Some(&self.pre_exec),
-                    )
-                    .await
-                    {
-                        Ok(out) => (out, false),
-                        Err(e) => (format!("ERROR: {e}"), true),
+                    let is_read_only = read_only_tool_names().contains(&name.as_str());
+                    let read_key = if name == "read_file" {
+                        read_file_cache_key(&parsed_args)
+                    } else {
+                        None
                     };
 
-                    let _ = events
-                        .send(RunEvent::ToolEnd {
-                            tool: name.to_string(),
-                            is_error: is_err,
-                        })
-                        .await;
+                    planned.push(PlannedCall::Execute {
+                        id,
+                        name,
+                        parsed_args,
+                        hint,
+                        is_read_only,
+                        read_key,
+                    });
+                }
 
+                // Execute consecutive read-only calls in parallel preserving order;
+                // mutating/shell calls run sequentially and flush preceding batches.
+                let mut results: Vec<(String, String)> = Vec::with_capacity(planned.len());
+                let mut i = 0;
+                while i < planned.len() {
+                    match &planned[i] {
+                        PlannedCall::Immediate {
+                            id,
+                            name,
+                            hint,
+                            output,
+                            is_err,
+                        } => {
+                            let _ = events
+                                .send(RunEvent::ToolStart {
+                                    tool: name.clone(),
+                                    hint: hint.clone(),
+                                })
+                                .await;
+                            let _ = events
+                                .send(RunEvent::ToolEnd {
+                                    tool: name.clone(),
+                                    is_error: *is_err,
+                                })
+                                .await;
+                            results.push((id.clone(), output.clone()));
+                            i += 1;
+                        }
+                        PlannedCall::Execute {
+                            is_read_only: true, ..
+                        } => {
+                            let batch_start = i;
+                            while i < planned.len() {
+                                if matches!(
+                                    &planned[i],
+                                    PlannedCall::Execute {
+                                        is_read_only: true,
+                                        ..
+                                    }
+                                ) {
+                                    i += 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                            let batch = &planned[batch_start..i];
+                            type BatchOutput =
+                                Option<(String, String, bool, Option<ReadFileCacheKey>)>;
+                            let mut batch_outputs: Vec<BatchOutput> = vec![None; batch.len()];
+                            let mut join_set = JoinSet::new();
+
+                            for (offset, call) in batch.iter().enumerate() {
+                                let PlannedCall::Execute {
+                                    id,
+                                    name,
+                                    parsed_args,
+                                    hint,
+                                    read_key,
+                                    ..
+                                } = call
+                                else {
+                                    continue;
+                                };
+                                let _ = events
+                                    .send(RunEvent::ToolStart {
+                                        tool: name.clone(),
+                                        hint: hint.clone(),
+                                    })
+                                    .await;
+
+                                // Deduplicate identical read_file calls within a step when unmodified.
+                                if let Some(key) = read_key {
+                                    if let Some(prev) = read_cache.get(key) {
+                                        let range_desc = match (key.1, key.2) {
+                                            (Some(off), Some(lim)) => {
+                                                format!(" (offset={off}, limit={lim})")
+                                            }
+                                            (Some(off), None) => format!(" (offset={off})"),
+                                            (None, Some(lim)) => format!(" (limit={lim})"),
+                                            (None, None) => String::new(),
+                                        };
+                                        let stub = format!(
+                                            "[read_file deduplicated: {}{range_desc} unchanged since turn {}; refer to earlier result]",
+                                            key.0,
+                                            prev.turn + 1
+                                        );
+                                        batch_outputs[offset] =
+                                            Some((id.clone(), stub, false, None));
+                                        continue;
+                                    }
+                                }
+
+                                let repo_dir = req.repo_dir.clone();
+                                let tool_name = name.clone();
+                                let args = parsed_args.clone();
+                                let pre_exec = self.pre_exec.clone();
+                                let call_id = id.clone();
+                                let rk = read_key.clone();
+                                join_set.spawn(async move {
+                                    let (out, is_err) = match execute_tool_with_pre_exec(
+                                        &repo_dir,
+                                        &tool_name,
+                                        &args,
+                                        Some(&pre_exec),
+                                    )
+                                    .await
+                                    {
+                                        Ok(out) => (out, false),
+                                        Err(e) => (format!("ERROR: {e}"), true),
+                                    };
+                                    (offset, call_id, tool_name, out, is_err, rk)
+                                });
+                            }
+
+                            while let Some(joined) = join_set.join_next().await {
+                                match joined {
+                                    Ok((offset, call_id, _tool_name, out, is_err, rk)) => {
+                                        batch_outputs[offset] = Some((call_id, out, is_err, rk));
+                                    }
+                                    Err(e) => {
+                                        return Err(FlowError::Runner(format!(
+                                            "parallel tool task panicked: {e}"
+                                        )));
+                                    }
+                                }
+                            }
+
+                            for (offset, item) in batch_outputs.into_iter().enumerate() {
+                                let (call_id, out, is_err, rk) = item.expect("batch output filled");
+                                let tool_name = match &batch[offset] {
+                                    PlannedCall::Execute { name, .. } => name.clone(),
+                                    PlannedCall::Immediate { name, .. } => name.clone(),
+                                };
+                                let _ = events
+                                    .send(RunEvent::ToolEnd {
+                                        tool: tool_name,
+                                        is_error: is_err,
+                                    })
+                                    .await;
+                                if !is_err {
+                                    if let Some(key) = rk {
+                                        read_cache.insert(
+                                            key,
+                                            ReadCacheEntry {
+                                                turn,
+                                                tool_call_id: call_id.clone(),
+                                            },
+                                        );
+                                    }
+                                }
+                                results.push((call_id, out));
+                            }
+                        }
+                        PlannedCall::Execute {
+                            id,
+                            name,
+                            parsed_args,
+                            hint,
+                            is_read_only: false,
+                            ..
+                        } => {
+                            let _ = events
+                                .send(RunEvent::ToolStart {
+                                    tool: name.clone(),
+                                    hint: hint.clone(),
+                                })
+                                .await;
+
+                            let (tool_out, is_err) = match execute_tool_with_pre_exec(
+                                &req.repo_dir,
+                                name,
+                                parsed_args,
+                                Some(&self.pre_exec),
+                            )
+                            .await
+                            {
+                                Ok(out) => (out, false),
+                                Err(e) => (format!("ERROR: {e}"), true),
+                            };
+
+                            // Invalidate read_file cache on mutating/shell tool calls.
+                            if name == "run_cmd" {
+                                read_cache.clear();
+                            } else if let Some(p) = parsed_args.get("path").and_then(Value::as_str)
+                            {
+                                let norm = normalize_cache_path(p);
+                                read_cache.retain(|(cached_path, _, _), _| cached_path != &norm);
+                            } else {
+                                read_cache.clear();
+                            }
+
+                            let _ = events
+                                .send(RunEvent::ToolEnd {
+                                    tool: name.clone(),
+                                    is_error: is_err,
+                                })
+                                .await;
+
+                            results.push((id.clone(), tool_out));
+                            i += 1;
+                        }
+                    }
+                }
+
+                for (call_id, tool_out) in results {
                     messages.push(json!({
                         "role": "tool",
-                        "tool_call_id": id,
+                        "tool_call_id": call_id,
                         "content": tool_out
                     }));
                 }
@@ -260,15 +1316,8 @@ impl PhaseRunner for NativeOpenAiRunner {
 }
 
 /// Returns the set of read-only tool names for the current native tool set.
-fn read_only_tool_names() -> Vec<String> {
-    vec![
-        "read_file".to_string(),
-        "list_files".to_string(),
-        "git_status".to_string(),
-        "git_diff".to_string(),
-        // Include grep/search variants if they exist in the tool definitions.
-        // (Currently not present in tool_definitions_json, but reserved for future.)
-    ]
+fn read_only_tool_names() -> &'static [&'static str] {
+    READ_ONLY_TOOL_NAMES
 }
 
 /// Returns true when `name` is permitted by the given [`ToolAccess`] contract.
@@ -276,7 +1325,7 @@ pub fn tool_allowed(access: ToolAccess, name: &str) -> bool {
     if !access.is_read_only() {
         return true;
     }
-    read_only_tool_names().contains(&name.to_string())
+    read_only_tool_names().contains(&name)
 }
 
 /// Filters a tool schema array down to the tool names permitted by [`ToolAccess`].
@@ -292,7 +1341,7 @@ pub fn filter_tool_definitions(defs: Value, access: ToolAccess) -> Value {
             .filter(|tool| {
                 tool.pointer("/function/name")
                     .and_then(Value::as_str)
-                    .map(|n| allowed_names.iter().any(|a| a == n))
+                    .map(|n| allowed_names.contains(&n))
                     .unwrap_or(true)
             })
             .collect(),
@@ -336,6 +1385,9 @@ mod native_runner_test {
     fn full_access_allows_all_tools() {
         assert!(tool_allowed(ToolAccess::Full, "read_file"));
         assert!(tool_allowed(ToolAccess::Full, "write_file"));
+        assert!(tool_allowed(ToolAccess::Full, "edit_file"));
+        assert!(tool_allowed(ToolAccess::Full, "grep"));
+        assert!(tool_allowed(ToolAccess::Full, "find"));
         assert!(tool_allowed(ToolAccess::Full, "run_cmd"));
         assert!(tool_allowed(ToolAccess::Full, "git_status"));
     }
@@ -345,11 +1397,14 @@ mod native_runner_test {
         // Read-only tools
         assert!(tool_allowed(ToolAccess::ReadOnly, "read_file"));
         assert!(tool_allowed(ToolAccess::ReadOnly, "list_files"));
+        assert!(tool_allowed(ToolAccess::ReadOnly, "grep"));
+        assert!(tool_allowed(ToolAccess::ReadOnly, "find"));
         assert!(tool_allowed(ToolAccess::ReadOnly, "git_status"));
         assert!(tool_allowed(ToolAccess::ReadOnly, "git_diff"));
 
         // Non-read-only tools are rejected
         assert!(!tool_allowed(ToolAccess::ReadOnly, "write_file"));
+        assert!(!tool_allowed(ToolAccess::ReadOnly, "edit_file"));
         assert!(!tool_allowed(ToolAccess::ReadOnly, "append_file"));
         assert!(!tool_allowed(ToolAccess::ReadOnly, "run_cmd"));
     }
@@ -358,7 +1413,7 @@ mod native_runner_test {
     fn filter_tool_definitions_full_access_keeps_all() {
         let defs = tool_definitions_json();
         let filtered = filter_tool_definitions(defs, ToolAccess::Full);
-        assert_eq!(filtered.as_array().unwrap().len(), 7);
+        assert_eq!(filtered.as_array().unwrap().len(), 10);
     }
 
     #[test]
@@ -376,9 +1431,11 @@ mod native_runner_test {
                     .to_string()
             })
             .collect();
-        assert_eq!(names.len(), 4);
+        assert_eq!(names.len(), 6);
         assert!(names.contains(&"read_file".to_string()));
         assert!(names.contains(&"list_files".to_string()));
+        assert!(names.contains(&"grep".to_string()));
+        assert!(names.contains(&"find".to_string()));
         assert!(names.contains(&"git_status".to_string()));
         assert!(names.contains(&"git_diff".to_string()));
     }
@@ -386,11 +1443,13 @@ mod native_runner_test {
     #[test]
     fn read_only_set_matches_tool_definitions_subset() {
         let expected = read_only_tool_names();
-        assert_eq!(expected.len(), 4);
-        assert!(expected.contains(&"read_file".to_string()));
-        assert!(expected.contains(&"list_files".to_string()));
-        assert!(expected.contains(&"git_status".to_string()));
-        assert!(expected.contains(&"git_diff".to_string()));
+        assert_eq!(expected.len(), 6);
+        assert!(expected.contains(&"read_file"));
+        assert!(expected.contains(&"list_files"));
+        assert!(expected.contains(&"grep"));
+        assert!(expected.contains(&"find"));
+        assert!(expected.contains(&"git_status"));
+        assert!(expected.contains(&"git_diff"));
     }
 }
 

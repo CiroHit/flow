@@ -6,7 +6,8 @@ use crate::config::{CompleteConfig, ProjectConfig};
 use crate::engine::plan::archive_plan_to_spec;
 use crate::error::FlowError;
 use crate::integrations::git::{
-    commit_code_changes, current_branch, is_git_repo, merge_workflow_branch,
+    commit_code_changes, current_branch_async, has_dirty_code_changes_async, head_sha_async,
+    is_git_repo_async, merge_workflow_branch, run_git_async,
 };
 use crate::integrations::version::{
     apply_version_bump, detect_current_version, propose_bump_from_commits,
@@ -58,6 +59,26 @@ pub fn run_git_push_with_tags(
                 "push failed: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             ),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn run_git_push_with_tags_async(
+    repo_dir: &Path,
+    remote: &str,
+    branch: &str,
+    follow_tags: bool,
+) -> Result<(), FlowError> {
+    let mut args: Vec<&str> = vec!["push", remote, branch];
+    if follow_tags {
+        args.push("--follow-tags");
+    }
+    let (ok, _stdout, stderr) = run_git_async(repo_dir, &args).await?;
+    if !ok {
+        return Err(FlowError::Integration(
+            "git",
+            format!("push failed: {stderr}"),
         ));
     }
     Ok(())
@@ -126,6 +147,30 @@ pub async fn execute_complete_pipeline_with_bump(
     goal_hint: Option<&str>,
     yes: bool,
 ) -> Result<(), FlowError> {
+    execute_complete_pipeline_with_cache(
+        repo_dir,
+        project,
+        push_enabled,
+        bump_request,
+        goal_hint,
+        yes,
+        None,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_complete_pipeline_with_cache(
+    repo_dir: &Path,
+    project: &ProjectConfig,
+    push_enabled: bool,
+    bump_request: Option<BumpRequest>,
+    goal_hint: Option<&str>,
+    yes: bool,
+    last_verified_cmd: Option<&str>,
+    last_verified_head: Option<&str>,
+) -> Result<(), FlowError> {
     let mut steps = if project.complete.steps.is_empty() {
         CompleteConfig::default().steps
     } else {
@@ -150,9 +195,28 @@ pub async fn execute_complete_pipeline_with_bump(
         match step.as_str() {
             "verify" => {
                 if let Some(gate) = &project.verify.gate {
-                    println!("{}", color::tool(&format!("> [verify] {gate}")));
-                    run_verify_gate(repo_dir, gate).await?;
-                    println!("{}", color::ok("✓ verify gate OK"));
+                    let skip = if let (Some(prev_cmd), Some(prev_head)) =
+                        (last_verified_cmd, last_verified_head)
+                    {
+                        prev_cmd.trim() == gate.trim()
+                            && is_git_repo_async(repo_dir).await
+                            && head_sha_async(repo_dir).await.as_deref() == Some(prev_head)
+                            && !has_dirty_code_changes_async(repo_dir).await.unwrap_or(true)
+                    } else {
+                        false
+                    };
+                    if skip {
+                        println!(
+                            "{}",
+                            color::dim(
+                                "✓ verify gate skipped (unchanged clean HEAD already verified)"
+                            )
+                        );
+                    } else {
+                        println!("{}", color::tool(&format!("> [verify] {gate}")));
+                        run_verify_gate(repo_dir, gate).await?;
+                        println!("{}", color::ok("✓ verify gate OK"));
+                    }
                 }
             }
             "archive" => {
@@ -160,7 +224,14 @@ pub async fn execute_complete_pipeline_with_bump(
                     "{}",
                     color::tool("> [archive] archiving spec to docs/specs/")
                 );
-                if let Some(spec_path) = archive_plan_to_spec(repo_dir, false)? {
+                let repo = repo_dir.to_path_buf();
+                let archived =
+                    tokio::task::spawn_blocking(move || archive_plan_to_spec(&repo, false))
+                        .await
+                        .map_err(|e| {
+                            FlowError::Runner(format!("archive task join error: {e}"))
+                        })??;
+                if let Some(spec_path) = archived {
                     let rel = spec_path
                         .strip_prefix(repo_dir)
                         .unwrap_or(&spec_path)
@@ -171,11 +242,15 @@ pub async fn execute_complete_pipeline_with_bump(
                 }
             }
             "commit" => {
-                if is_git_repo(repo_dir) {
+                if is_git_repo_async(repo_dir).await {
                     println!("{}", color::tool("> [commit] staging remaining changes"));
-                    if let Some(sha) =
-                        commit_code_changes(repo_dir, "chore(flow): complete remaining changes")?
-                    {
+                    let repo = repo_dir.to_path_buf();
+                    let committed = tokio::task::spawn_blocking(move || {
+                        commit_code_changes(&repo, "chore(flow): complete remaining changes")
+                    })
+                    .await
+                    .map_err(|e| FlowError::Runner(format!("commit task join error: {e}")))??;
+                    if let Some(sha) = committed {
                         println!("{}", color::ok(&format!("✓ commit OK ({sha})")));
                     } else {
                         println!("{}", color::dim("✓ commit skipped (clean working tree)"));
@@ -183,19 +258,23 @@ pub async fn execute_complete_pipeline_with_bump(
                 }
             }
             "merge" => {
-                if is_git_repo(repo_dir) {
-                    let base_branch = project.git.branch.as_deref().unwrap_or("main");
-                    let strategy = project.git.merge_strategy.as_str();
+                if is_git_repo_async(repo_dir).await {
+                    let base_branch = project.git.branch.as_deref().unwrap_or("main").to_string();
+                    let strategy = project.git.merge_strategy.clone();
+                    let prefix = project.git.branch_prefix.clone();
                     println!(
                         "{}",
                         color::tool(&format!("> [merge] into {base_branch} ({strategy})"))
                     );
-                    if let Some(merged) = merge_workflow_branch(
-                        repo_dir,
-                        base_branch,
-                        &project.git.branch_prefix,
-                        strategy,
-                    )? {
+                    let repo = repo_dir.to_path_buf();
+                    let base_clone = base_branch.clone();
+                    let strat_clone = strategy.clone();
+                    let merged = tokio::task::spawn_blocking(move || {
+                        merge_workflow_branch(&repo, &base_clone, &prefix, &strat_clone)
+                    })
+                    .await
+                    .map_err(|e| FlowError::Runner(format!("merge task join error: {e}")))??;
+                    if let Some(merged) = merged {
                         println!(
                             "{}",
                             color::ok(&format!("✓ merged {merged} -> {base_branch} ({strategy})"))
@@ -219,7 +298,14 @@ pub async fn execute_complete_pipeline_with_bump(
                             "{}",
                             color::tool(&format!("> [version] bumping {}", level.as_str()))
                         );
-                        if let Some(res) = apply_version_bump(repo_dir, level)? {
+                        let repo = repo_dir.to_path_buf();
+                        let bumped =
+                            tokio::task::spawn_blocking(move || apply_version_bump(&repo, level))
+                                .await
+                                .map_err(|e| {
+                                    FlowError::Runner(format!("version bump task join error: {e}"))
+                                })??;
+                        if let Some(res) = bumped {
                             follow_tags = true;
                             println!(
                                 "{}",
@@ -236,44 +322,60 @@ pub async fn execute_complete_pipeline_with_bump(
                         }
                     }
                     BumpRequest::Auto => {
-                        if let Some(cur) = detect_current_version(repo_dir) {
-                            let commits = recent_commits_since_last_tag(repo_dir);
-                            let proposal = propose_bump_from_commits(&commits, goal_hint);
-                            if let Some(level) =
+                        let repo = repo_dir.to_path_buf();
+                        let goal_owned = goal_hint.map(str::to_string);
+                        let outcome = tokio::task::spawn_blocking(move || {
+                            let Some(cur) = detect_current_version(&repo) else {
+                                return Ok::<_, FlowError>(None);
+                            };
+                            let commits = recent_commits_since_last_tag(&repo);
+                            let proposal =
+                                propose_bump_from_commits(&commits, goal_owned.as_deref());
+                            let Some(level) =
                                 resolve_bump_level_interactively(&cur, &proposal, yes)?
-                            {
+                            else {
+                                return Ok(Some((None, proposal.reason)));
+                            };
+                            let res = apply_version_bump(&repo, level)?;
+                            Ok(Some((res.map(|r| (level, r)), proposal.reason)))
+                        })
+                        .await
+                        .map_err(|e| {
+                            FlowError::Runner(format!("version auto task join error: {e}"))
+                        })??;
+                        match outcome {
+                            None => {
+                                println!(
+                                    "{}",
+                                    color::dim("✓ version skipped (no Cargo.toml or package.json)")
+                                );
+                            }
+                            Some((None, _)) => {
+                                println!("{}", color::dim("✓ version skipped by user"));
+                            }
+                            Some((Some((level, res)), reason)) => {
+                                follow_tags = true;
                                 println!(
                                     "{}",
                                     color::tool(&format!(
-                                        "> [version] {} ({})",
-                                        level.as_str(),
-                                        proposal.reason
+                                        "> [version] {} ({reason})",
+                                        level.as_str()
                                     ))
                                 );
-                                if let Some(res) = apply_version_bump(repo_dir, level)? {
-                                    follow_tags = true;
-                                    println!(
-                                        "{}",
-                                        color::ok(&format!(
-                                            "✓ version bumped {} -> {} (tag {})",
-                                            res.from, res.to, res.tag
-                                        ))
-                                    );
-                                }
-                            } else {
-                                println!("{}", color::dim("✓ version skipped by user"));
+                                println!(
+                                    "{}",
+                                    color::ok(&format!(
+                                        "✓ version bumped {} -> {} (tag {})",
+                                        res.from, res.to, res.tag
+                                    ))
+                                );
                             }
-                        } else {
-                            println!(
-                                "{}",
-                                color::dim("✓ version skipped (no Cargo.toml or package.json)")
-                            );
                         }
                     }
                 }
             }
             "push" => {
-                if push_enabled && is_git_repo(repo_dir) {
+                if push_enabled && is_git_repo_async(repo_dir).await {
                     let remote = project.git.remote.as_deref().unwrap_or("origin");
                     let configured = project
                         .git
@@ -284,7 +386,7 @@ pub async fn execute_complete_pipeline_with_bump(
                     let branch = if merge_configured {
                         configured
                     } else {
-                        let cur = current_branch(repo_dir)?;
+                        let cur = current_branch_async(repo_dir).await?;
                         match cur {
                             Some(c) if c.starts_with(&project.git.branch_prefix) => c,
                             _ => configured,
@@ -295,7 +397,7 @@ pub async fn execute_complete_pipeline_with_bump(
                         "{}",
                         color::tool(&format!("> [git push] {remote} {branch}{tag_note}"))
                     );
-                    run_git_push_with_tags(repo_dir, remote, &branch, follow_tags)?;
+                    run_git_push_with_tags_async(repo_dir, remote, &branch, follow_tags).await?;
                     println!("{}", color::ok("✓ git push OK"));
                 }
             }

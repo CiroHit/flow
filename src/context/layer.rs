@@ -21,7 +21,7 @@ impl ContextCheckReport {
 }
 
 pub fn approx_tokens(text: &str) -> usize {
-    text.chars().count().div_ceil(4)
+    crate::context::packer::estimate_tokens(text)
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -33,55 +33,88 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     out
 }
 
+#[inline]
+fn norm_byte(b: u8) -> u8 {
+    if b == b'\\' {
+        b'/'
+    } else {
+        b
+    }
+}
+
 /// Simple, stack-agnostic glob matcher supporting `*`, `**`, and `?`.
 pub fn glob_matches(pattern: &str, path: &str) -> bool {
-    let p_norm = pattern.replace('\\', "/");
-    let s_norm = path.replace('\\', "/");
-    glob_match_bytes(p_norm.as_bytes(), s_norm.as_bytes())
+    glob_match_bytes(pattern.as_bytes(), path.as_bytes())
 }
 
 fn glob_match_bytes(pat: &[u8], text: &[u8]) -> bool {
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let mut star_pi: Option<usize> = None;
-    let mut star_ti = 0usize;
+    let n = text.len();
+    let mut curr = vec![false; n + 1];
+    let mut next = vec![false; n + 1];
+    curr[0] = true;
 
-    while ti < text.len() {
-        if pi < pat.len() && pat[pi] == b'*' {
+    let mut pi = 0usize;
+    while pi < pat.len() {
+        let mut any_match = false;
+        if pat[pi] == b'*' {
             // Check for `**` (matches across path separators)
             if pi + 1 < pat.len() && pat[pi + 1] == b'*' {
-                let mut next = pi + 2;
-                if next < pat.len() && pat[next] == b'/' {
-                    next += 1;
+                pi += 2;
+                if pi < pat.len() && norm_byte(pat[pi]) == b'/' {
+                    pi += 1;
                 }
-                for k in ti..=text.len() {
-                    if glob_match_bytes(&pat[next..], &text[k..]) {
-                        return true;
+                let mut seen = false;
+                for j in 0..=n {
+                    if curr[j] {
+                        seen = true;
+                    }
+                    next[j] = seen;
+                    if seen {
+                        any_match = true;
                     }
                 }
-                return false;
+            } else {
+                pi += 1;
+                next[0] = curr[0];
+                any_match = next[0];
+                for j in 1..=n {
+                    let m = curr[j] || (norm_byte(text[j - 1]) != b'/' && next[j - 1]);
+                    next[j] = m;
+                    if m {
+                        any_match = true;
+                    }
+                }
             }
-            star_pi = Some(pi);
-            star_ti = ti;
+        } else if pat[pi] == b'?' {
             pi += 1;
-        } else if pi < pat.len() && (pat[pi] == b'?' || pat[pi] == text[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if let Some(sp) = star_pi {
-            if text[star_ti] == b'/' {
-                return false;
+            next[0] = false;
+            for j in 1..=n {
+                let m = curr[j - 1];
+                next[j] = m;
+                if m {
+                    any_match = true;
+                }
             }
-            star_ti += 1;
-            ti = star_ti;
-            pi = sp + 1;
         } else {
+            let pb = norm_byte(pat[pi]);
+            pi += 1;
+            next[0] = false;
+            for j in 1..=n {
+                let m = curr[j - 1] && norm_byte(text[j - 1]) == pb;
+                next[j] = m;
+                if m {
+                    any_match = true;
+                }
+            }
+        }
+
+        if !any_match {
             return false;
         }
+        std::mem::swap(&mut curr, &mut next);
     }
 
-    while pi < pat.len() && pat[pi] == b'*' {
-        pi += 1;
-    }
-    pi == pat.len()
+    curr[n]
 }
 
 pub fn list_adr_titles(repo_dir: &Path, cfg: &ContextConfig) -> Vec<String> {

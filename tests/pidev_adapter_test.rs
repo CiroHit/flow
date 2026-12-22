@@ -234,3 +234,28 @@ echo '{"type":"agent_end","usage":{"input":12400,"output":620,"cacheRead":9800,"
         }]
     );
 }
+
+#[test]
+fn preserves_full_command_hint_for_verify_matching() {
+    use flow::runners::pidev::parse_ndjson_line_with_repo;
+    use flow::ui::console::bash_matches_verify;
+
+    let dir = tempdir().expect("tempdir");
+    let long_cmd = "cargo test --test pidev_adapter_test --test native_runner_test -- --nocapture && cargo clippy --all-targets -- -D warnings && cargo fmt --check";
+    assert!(long_cmd.len() > 120);
+
+    let line = format!(
+        r#"{{"type":"tool_execution_start","toolName":"bash","args":{{"command":"cd {} && {long_cmd}"}}}}"#,
+        dir.path().display()
+    );
+    let ev = parse_ndjson_line_with_repo(&line, Some(dir.path())).expect("event");
+    match ev {
+        RunEvent::ToolStart { tool, hint } => {
+            assert_eq!(tool, "bash");
+            let hint = hint.expect("hint");
+            assert_eq!(hint, long_cmd);
+            assert!(bash_matches_verify(&hint, long_cmd));
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+}

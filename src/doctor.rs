@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
-use std::process::Command;
 use std::time::Duration;
+
+use tokio::task::JoinSet;
 
 use crate::config::{phase_runner_spec, ResolvedConfig};
 use crate::error::FlowError;
@@ -78,10 +79,28 @@ fn fix_hint_for_binary(bin: &str) -> String {
     }
 }
 
-fn check_binary(bin: &str) -> (bool, String) {
-    match Command::new(bin).arg("--version").output() {
-        Ok(out) if out.status.success() => {
-            let ver = String::from_utf8_lossy(&out.stdout)
+const BINARY_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn check_binary(bin: &str) -> (bool, String) {
+    let mut child = match tokio::process::Command::new(bin)
+        .arg("--version")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return (false, format!("not found ({e})")),
+    };
+    let stdout_fut = crate::runners::tools::drain_limited(child.stdout.take(), 4096);
+    let wait_fut = child.wait();
+    match tokio::time::timeout(BINARY_CHECK_TIMEOUT, async {
+        (stdout_fut.await, wait_fut.await)
+    })
+    .await
+    {
+        Ok((stdout, Ok(status))) if status.success() => {
+            let ver = String::from_utf8_lossy(&stdout)
                 .lines()
                 .next()
                 .unwrap_or("ok")
@@ -89,18 +108,16 @@ fn check_binary(bin: &str) -> (bool, String) {
                 .to_string();
             (true, ver)
         }
-        Ok(out) => (false, format!("exit {}", out.status.code().unwrap_or(1))),
-        Err(e) => (false, format!("not found ({e})")),
+        Ok((_, Ok(status))) => (false, format!("exit {}", status.code().unwrap_or(1))),
+        Ok((_, Err(e))) => (false, format!("not found ({e})")),
+        Err(_) => (
+            false,
+            format!("timed out after {}s", BINARY_CHECK_TIMEOUT.as_secs()),
+        ),
     }
 }
 
-async fn check_http(url: &str) -> (bool, String) {
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-    else {
-        return (false, "client init failed".into());
-    };
+async fn check_http(client: &reqwest::Client, url: &str) -> (bool, String) {
     match client.get(url).send().await {
         Ok(res) => (
             res.status().is_success(),
@@ -122,7 +139,7 @@ pub async fn collect_checks(cfg: &ResolvedConfig) -> Vec<CheckItem> {
     }];
 
     // Always verify git is installed and usable.
-    let (git_ok, git_det) = check_binary("git");
+    let (git_ok, git_det) = check_binary("git").await;
     items.push(CheckItem {
         name: "git".into(),
         ok: git_ok,
@@ -132,7 +149,7 @@ pub async fn collect_checks(cfg: &ResolvedConfig) -> Vec<CheckItem> {
 
     // Check only CLI binaries used by active workflow/profile phases.
     for bin in required_binaries(cfg) {
-        let (ok, det) = check_binary(bin);
+        let (ok, det) = check_binary(bin).await;
         items.push(CheckItem {
             name: format!("bin:{bin}"),
             ok,
@@ -141,34 +158,59 @@ pub async fn collect_checks(cfg: &ResolvedConfig) -> Vec<CheckItem> {
         });
     }
 
-    // Check only native:<name> providers used by active workflow/profile phases.
-    for name in required_native_providers(cfg) {
-        match cfg.global.providers.get(&name) {
-            Some(prov) => {
-                let url = format!("{}/models", prov.base_url.trim_end_matches('/'));
-                let (ok, det) = check_http(&url).await;
-                items.push(CheckItem {
-                    name: format!("native:{name}"),
-                    ok,
-                    detail: format!("{url} -> {det}"),
-                    fix: (!ok).then(|| {
-                        format!(
-                            "start the server for `[providers.{name}]`, verify `curl -fsS {url}`, or update `base_url` in `~/.config/flow/config.toml`"
-                        )
-                    }),
-                });
-            }
-            None => {
-                items.push(CheckItem {
-                    name: format!("native:{name}"),
-                    ok: false,
-                    detail: format!("provider '{name}' is not configured"),
-                    fix: Some(format!(
-                        "add `[providers.{name}]` with `base_url` to `~/.config/flow/config.toml` (or run `flow setup`)"
-                    )),
-                });
+    // Check only native:<name> providers used by active workflow/profile phases,
+    // issuing HTTP checks concurrently while preserving deterministic sorted order.
+    let providers: Vec<String> = required_native_providers(cfg).into_iter().collect();
+    if !providers.is_empty() {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .ok();
+        let mut results: Vec<Option<CheckItem>> = vec![None; providers.len()];
+        let mut join_set = JoinSet::new();
+
+        for (idx, name) in providers.into_iter().enumerate() {
+            match cfg.global.providers.get(&name) {
+                Some(prov) => {
+                    let url = format!("{}/models", prov.base_url.trim_end_matches('/'));
+                    let client_opt = client.clone();
+                    join_set.spawn(async move {
+                        let (ok, det) = match client_opt {
+                            Some(ref c) => check_http(c, &url).await,
+                            None => (false, "client init failed".into()),
+                        };
+                        let item = CheckItem {
+                            name: format!("native:{name}"),
+                            ok,
+                            detail: format!("{url} -> {det}"),
+                            fix: (!ok).then(|| {
+                                format!(
+                                    "start the server for `[providers.{name}]`, verify `curl -fsS {url}`, or update `base_url` in `~/.config/flow/config.toml`"
+                                )
+                            }),
+                        };
+                        (idx, item)
+                    });
+                }
+                None => {
+                    results[idx] = Some(CheckItem {
+                        name: format!("native:{name}"),
+                        ok: false,
+                        detail: format!("provider '{name}' is not configured"),
+                        fix: Some(format!(
+                            "add `[providers.{name}]` with `base_url` to `~/.config/flow/config.toml` (or run `flow setup`)"
+                        )),
+                    });
+                }
             }
         }
+
+        while let Some(joined) = join_set.join_next().await {
+            if let Ok((idx, item)) = joined {
+                results[idx] = Some(item);
+            }
+        }
+        items.extend(results.into_iter().flatten());
     }
 
     items

@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -11,102 +11,160 @@ use crate::hooks::run_hook;
 
 /// Return the native tool schemas in a deterministic, stable order.
 ///
-/// Tool schemas are part of the deterministic static prefix of a prompt
-/// assembly (see `prompts::assemble_prompt`): they never change between runs,
-/// so keeping them byte-identical and at a fixed position in the request
-/// maximizes KV/prompt cache hits. Do not reorder or make these definitions
-/// dynamic (e.g. timestamped or state-dependent) without breaking caching.
+/// Tool schemas are part of the deterministic static prefix sent to the LLM:
+/// they never change between runs, so keeping them byte-identical and at a
+/// fixed position in the request maximizes KV/prompt cache hits. Do not
+/// reorder or make these definitions dynamic (e.g. timestamped or
+/// state-dependent) without breaking caching.
+///
+/// The schema JSON is constructed lazily once via [`OnceLock`].
 pub fn tool_definitions_json() -> Value {
-    json!([
-        {
-            "type": "function",
-            "function": {
-                "name": "read_file",
-                "description": "Read a file inside the repository (optionally bounded by max_chars)",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "max_chars": { "type": "integer" }
-                    },
-                    "required": ["path"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "write_file",
-                "description": "Write content to a file inside the repository",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "content": { "type": "string" }
-                    },
-                    "required": ["path", "content"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "append_file",
-                "description": "Append content to a file inside the repository (e.g. PROGRESS.md)",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "content": { "type": "string" }
-                    },
-                    "required": ["path", "content"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "list_files",
-                "description": "List files in a directory inside the repository",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" }
+    static SCHEMAS: OnceLock<Value> = OnceLock::new();
+    SCHEMAS
+        .get_or_init(|| {
+            json!([
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "read_file",
+                        "description": "Read a file inside the repository with total line count (optionally bounded by 1-based offset, limit, and max_chars)",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string" },
+                                "offset": { "type": "integer", "description": "1-based starting line number" },
+                                "limit": { "type": "integer", "description": "Maximum number of lines to return" },
+                                "max_chars": { "type": "integer" }
+                            },
+                            "required": ["path"]
+                        }
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "description": "Write full content to a file inside the repository (prefer edit_file for targeted changes)",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string" },
+                                "content": { "type": "string" }
+                            },
+                            "required": ["path", "content"]
+                        }
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "edit_file",
+                        "description": "Replace an exact, unique text block inside a file in the repository (prefer over write_file for targeted edits)",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string" },
+                                "old_text": { "type": "string" },
+                                "new_text": { "type": "string" }
+                            },
+                            "required": ["path", "old_text", "new_text"]
+                        }
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "append_file",
+                        "description": "Append content to a file inside the repository (e.g. PROGRESS.md)",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string" },
+                                "content": { "type": "string" }
+                            },
+                            "required": ["path", "content"]
+                        }
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "list_files",
+                        "description": "List files in a directory inside the repository",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string" }
+                            }
+                        }
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "grep",
+                        "description": "Search file contents in the repository for a pattern (skips .git, target, node_modules, and binary files; bounded output)",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "pattern": { "type": "string" },
+                                "path": { "type": "string" },
+                                "max_results": { "type": "integer" },
+                                "case_insensitive": { "type": "boolean" }
+                            },
+                            "required": ["pattern"]
+                        }
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "find",
+                        "description": "Find files by name or path substring inside the repository (skips .git, target, node_modules; bounded output)",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "query": { "type": "string" },
+                                "path": { "type": "string" },
+                                "max_results": { "type": "integer" }
+                            },
+                            "required": ["query"]
+                        }
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "git_status",
+                        "description": "Run git status --short in the repository",
+                        "parameters": { "type": "object", "properties": {} }
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "git_diff",
+                        "description": "Run git diff --stat in the repository",
+                        "parameters": { "type": "object", "properties": {} }
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "run_cmd",
+                        "description": "Run a shell command inside the repository",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "command": { "type": "string" }
+                            },
+                            "required": ["command"]
+                        }
                     }
                 }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "git_status",
-                "description": "Run git status --short in the repository",
-                "parameters": { "type": "object", "properties": {} }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "git_diff",
-                "description": "Run git diff --stat in the repository",
-                "parameters": { "type": "object", "properties": {} }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "run_cmd",
-                "description": "Run a shell command inside the repository",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "command": { "type": "string" }
-                    },
-                    "required": ["command"]
-                }
-            }
-        }
-    ])
+            ])
+        })
+        .clone()
 }
 
 pub fn safe_resolve_path(repo_dir: &Path, rel: &str) -> Result<PathBuf, FlowError> {
@@ -212,68 +270,242 @@ pub async fn execute_tool_with_pre_exec(
             let rel = args
                 .get("path")
                 .and_then(Value::as_str)
-                .ok_or_else(|| FlowError::Usage("read_file requires 'path'".into()))?;
-            let path = safe_resolve_path(repo_dir, rel)?;
-            let content = fs::read_to_string(&path)?;
+                .ok_or_else(|| FlowError::Usage("read_file requires 'path'".into()))?
+                .to_string();
             let max_chars = args
                 .get("max_chars")
                 .and_then(Value::as_u64)
                 .unwrap_or(12_000) as usize;
-            let out: String = content.chars().take(max_chars).collect();
-            Ok(out)
+            let offset = args
+                .get("offset")
+                .and_then(Value::as_u64)
+                .map(|v| (v as usize).max(1))
+                .unwrap_or(1);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize);
+            let repo = repo_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let path = safe_resolve_path(&repo, &rel)?;
+                let content = fs::read_to_string(&path)?;
+                let all_lines: Vec<&str> = content.lines().collect();
+                let total_lines = all_lines.len();
+                let start_idx = offset.saturating_sub(1);
+                let slice: &[&str] = if start_idx >= total_lines {
+                    &[]
+                } else {
+                    let end_idx = match limit {
+                        Some(lim) => start_idx.saturating_add(lim).min(total_lines),
+                        None => total_lines,
+                    };
+                    &all_lines[start_idx..end_idx]
+                };
+                let header = if slice.is_empty() {
+                    format!("[lines 0-0 of {total_lines}]\n")
+                } else {
+                    let end_line = start_idx + slice.len();
+                    format!("[lines {offset}-{end_line} of {total_lines}]\n")
+                };
+                let body = slice.join("\n");
+                let mut truncated = false;
+                let mut cutoff = body.len();
+                for (char_count, (idx, _)) in body.char_indices().enumerate() {
+                    if char_count == max_chars {
+                        cutoff = idx;
+                        truncated = true;
+                        break;
+                    }
+                }
+                let out = if truncated {
+                    format!("{header}{}\n...[truncated]", &body[..cutoff])
+                } else {
+                    format!("{header}{body}")
+                };
+                Ok(out)
+            })
+            .await
+            .map_err(|e| FlowError::Runner(format!("read_file task join error: {e}")))?
         }
         "write_file" => {
             let rel = args
                 .get("path")
                 .and_then(Value::as_str)
-                .ok_or_else(|| FlowError::Usage("write_file requires 'path'".into()))?;
+                .ok_or_else(|| FlowError::Usage("write_file requires 'path'".into()))?
+                .to_string();
             let content = args
                 .get("content")
                 .and_then(Value::as_str)
-                .ok_or_else(|| FlowError::Usage("write_file requires 'content'".into()))?;
-            let path = safe_resolve_path(repo_dir, rel)?;
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&path, content)?;
-            Ok(format!("wrote {} bytes to {rel}", content.len()))
+                .ok_or_else(|| FlowError::Usage("write_file requires 'content'".into()))?
+                .to_string();
+            let repo = repo_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let path = safe_resolve_path(&repo, &rel)?;
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let len = content.len();
+                fs::write(&path, content)?;
+                Ok(format!("wrote {len} bytes to {rel}"))
+            })
+            .await
+            .map_err(|e| FlowError::Runner(format!("write_file task join error: {e}")))?
         }
-        "append_file" => {
-            use std::io::Write;
+        "edit_file" => {
             let rel = args
                 .get("path")
                 .and_then(Value::as_str)
-                .ok_or_else(|| FlowError::Usage("append_file requires 'path'".into()))?;
+                .ok_or_else(|| FlowError::Usage("edit_file requires 'path'".into()))?
+                .to_string();
+            let old_text = args
+                .get("old_text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FlowError::Usage("edit_file requires 'old_text'".into()))?
+                .to_string();
+            let new_text = args
+                .get("new_text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FlowError::Usage("edit_file requires 'new_text'".into()))?
+                .to_string();
+            if old_text.is_empty() {
+                return Err(FlowError::Usage(
+                    "edit_file requires non-empty 'old_text'".into(),
+                ));
+            }
+            let repo = repo_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let path = safe_resolve_path(&repo, &rel)?;
+                let content = fs::read_to_string(&path)?;
+                let count = content.matches(&old_text).count();
+                if count == 0 {
+                    return Err(FlowError::Usage(format!(
+                        "edit_file: old_text not found in {rel}"
+                    )));
+                }
+                if count > 1 {
+                    return Err(FlowError::Usage(format!(
+                        "edit_file: old_text matched {count} times in {rel}; provide more context so the match is unique"
+                    )));
+                }
+                let updated = content.replacen(&old_text, &new_text, 1);
+                fs::write(&path, updated)?;
+                Ok(format!("edited {rel} (replaced 1 occurrence)"))
+            })
+            .await
+            .map_err(|e| FlowError::Runner(format!("edit_file task join error: {e}")))?
+        }
+        "append_file" => {
+            let rel = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FlowError::Usage("append_file requires 'path'".into()))?
+                .to_string();
             let content = args
                 .get("content")
                 .and_then(Value::as_str)
-                .ok_or_else(|| FlowError::Usage("append_file requires 'content'".into()))?;
-            let path = safe_resolve_path(repo_dir, rel)?;
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let mut file = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)?;
-            file.write_all(content.as_bytes())?;
-            Ok(format!("appended {} bytes to {rel}", content.len()))
+                .ok_or_else(|| FlowError::Usage("append_file requires 'content'".into()))?
+                .to_string();
+            let repo = repo_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                use std::io::Write;
+                let path = safe_resolve_path(&repo, &rel)?;
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut file = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)?;
+                file.write_all(content.as_bytes())?;
+                Ok(format!("appended {} bytes to {rel}", content.len()))
+            })
+            .await
+            .map_err(|e| FlowError::Runner(format!("append_file task join error: {e}")))?
         }
         "list_files" => {
-            let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
-            let path = safe_resolve_path(repo_dir, rel)?;
-            let mut entries = Vec::new();
-            for entry in fs::read_dir(&path)? {
-                let entry = entry?;
-                let name = entry.file_name().to_string_lossy().to_string();
-                let suffix = if entry.path().is_dir() { "/" } else { "" };
-                entries.push(format!("{name}{suffix}"));
-            }
-            entries.sort();
-            Ok(entries.join("\n"))
+            let rel = args
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or(".")
+                .to_string();
+            let repo = repo_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let path = safe_resolve_path(&repo, &rel)?;
+                let mut entries = Vec::new();
+                for entry in fs::read_dir(&path)? {
+                    let entry = entry?;
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let suffix = if entry.path().is_dir() { "/" } else { "" };
+                    entries.push(format!("{name}{suffix}"));
+                }
+                entries.sort();
+                Ok(entries.join("\n"))
+            })
+            .await
+            .map_err(|e| FlowError::Runner(format!("list_files task join error: {e}")))?
         }
-        "git_status" => run_git(repo_dir, &["status", "--short"]),
-        "git_diff" => run_git(repo_dir, &["diff", "--stat"]),
+        "grep" => {
+            let pattern = args
+                .get("pattern")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FlowError::Usage("grep requires 'pattern'".into()))?
+                .to_string();
+            if pattern.is_empty() {
+                return Err(FlowError::Usage("grep requires non-empty 'pattern'".into()));
+            }
+            let rel = args
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or(".")
+                .to_string();
+            let max_results = args
+                .get("max_results")
+                .and_then(Value::as_u64)
+                .unwrap_or(50)
+                .clamp(1, 500) as usize;
+            let case_insensitive = args
+                .get("case_insensitive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let repo = repo_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let target = safe_resolve_path(&repo, &rel)?;
+                let root = fs::canonicalize(&repo)?;
+                run_grep(&root, &target, &pattern, max_results, case_insensitive)
+            })
+            .await
+            .map_err(|e| FlowError::Runner(format!("grep task join error: {e}")))?
+        }
+        "find" => {
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FlowError::Usage("find requires 'query'".into()))?
+                .to_string();
+            if query.is_empty() {
+                return Err(FlowError::Usage("find requires non-empty 'query'".into()));
+            }
+            let rel = args
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or(".")
+                .to_string();
+            let max_results = args
+                .get("max_results")
+                .and_then(Value::as_u64)
+                .unwrap_or(100)
+                .clamp(1, 500) as usize;
+            let repo = repo_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let target = safe_resolve_path(&repo, &rel)?;
+                let root = fs::canonicalize(&repo)?;
+                run_find(&root, &target, &query, max_results)
+            })
+            .await
+            .map_err(|e| FlowError::Runner(format!("find task join error: {e}")))?
+        }
+        "git_status" => run_git_async(repo_dir, &["status", "--short"]).await,
+        "git_diff" => run_git_async(repo_dir, &["diff", "--stat"]).await,
         "run_cmd" => {
             let cmd = args
                 .get("command")
@@ -371,17 +603,197 @@ pub(crate) async fn run_cmd_bounded_raw(
     Ok((status, stdout, stderr))
 }
 
-fn run_git(repo_dir: &Path, args: &[&str]) -> Result<String, FlowError> {
-    let out = Command::new("git")
+const SEARCH_OUTPUT_CHAR_CAP: usize = 12_000;
+const GREP_LINE_CHAR_CAP: usize = 240;
+
+fn should_skip_walk_dir(name: &str) -> bool {
+    matches!(name, ".git" | "target" | "node_modules")
+}
+
+fn is_binary_bytes(bytes: &[u8]) -> bool {
+    bytes.iter().take(8192).any(|&b| b == 0)
+}
+
+fn collect_walk_files(target: &Path, out: &mut Vec<PathBuf>) {
+    if target.is_file() {
+        out.push(target.to_path_buf());
+        return;
+    }
+    let mut stack = vec![target.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .filter(|e| {
+                let name = e.file_name();
+                let name_str = name.to_string_lossy();
+                if e.path().is_dir() {
+                    !should_skip_walk_dir(&name_str)
+                } else {
+                    true
+                }
+            })
+            .map(|e| e.path())
+            .collect();
+        children.sort();
+        for child in children.into_iter().rev() {
+            if child.is_dir() {
+                stack.push(child);
+            } else if child.is_file() {
+                out.push(child);
+            }
+        }
+    }
+}
+
+fn run_grep(
+    repo_root: &Path,
+    target: &Path,
+    pattern: &str,
+    max_results: usize,
+    case_insensitive: bool,
+) -> Result<String, FlowError> {
+    let needle = if case_insensitive {
+        pattern.to_lowercase()
+    } else {
+        pattern.to_string()
+    };
+    let mut files = Vec::new();
+    collect_walk_files(target, &mut files);
+    files.sort();
+
+    let mut matches = Vec::new();
+    let mut total_chars = 0usize;
+    let mut truncated = false;
+
+    'outer: for file in files {
+        let Ok(bytes) = fs::read(&file) else {
+            continue;
+        };
+        if is_binary_bytes(&bytes) {
+            continue;
+        }
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        let rel = file
+            .strip_prefix(repo_root)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+
+        for (idx, line) in text.lines().enumerate() {
+            let hit = if case_insensitive {
+                line.to_lowercase().contains(&needle)
+            } else {
+                line.contains(&needle)
+            };
+            if !hit {
+                continue;
+            }
+            let snippet: String = line.chars().take(GREP_LINE_CHAR_CAP).collect();
+            let entry = format!("{rel}:{}: {snippet}", idx + 1);
+            if total_chars + entry.len() + 1 > SEARCH_OUTPUT_CHAR_CAP {
+                truncated = true;
+                break 'outer;
+            }
+            total_chars += entry.len() + 1;
+            matches.push(entry);
+            if matches.len() >= max_results {
+                truncated = true;
+                break 'outer;
+            }
+        }
+    }
+
+    if matches.is_empty() {
+        return Ok("no matches".to_string());
+    }
+    let mut out = matches.join("\n");
+    if truncated {
+        out.push_str("\n...[truncated]");
+    }
+    Ok(out)
+}
+
+fn run_find(
+    repo_root: &Path,
+    target: &Path,
+    query: &str,
+    max_results: usize,
+) -> Result<String, FlowError> {
+    let needle = query.to_lowercase();
+    let mut files = Vec::new();
+    collect_walk_files(target, &mut files);
+    files.sort();
+
+    let mut matches = Vec::new();
+    let mut total_chars = 0usize;
+    let mut truncated = false;
+
+    for file in files {
+        let rel = file
+            .strip_prefix(repo_root)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !rel.to_lowercase().contains(&needle) {
+            continue;
+        }
+        if total_chars + rel.len() + 1 > SEARCH_OUTPUT_CHAR_CAP {
+            truncated = true;
+            break;
+        }
+        total_chars += rel.len() + 1;
+        matches.push(rel);
+        if matches.len() >= max_results {
+            truncated = true;
+            break;
+        }
+    }
+
+    if matches.is_empty() {
+        return Ok("no matches".to_string());
+    }
+    let mut out = matches.join("\n");
+    if truncated {
+        out.push_str("\n...[truncated]");
+    }
+    Ok(out)
+}
+
+async fn run_git_async(repo_dir: &Path, args: &[&str]) -> Result<String, FlowError> {
+    let mut child = tokio::process::Command::new("git")
         .args(args)
         .current_dir(repo_dir)
-        .output()?;
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    if out.status.success() {
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+
+    let stdout_fut = drain_limited(child.stdout.take(), RUN_CMD_OUTPUT_CAP);
+    let stderr_fut = drain_limited(child.stderr.take(), RUN_CMD_OUTPUT_CAP);
+    let wait_fut = child.wait();
+
+    let joined = async { (stdout_fut.await, stderr_fut.await, wait_fut.await) };
+    let (stdout, stderr, status) = tokio::time::timeout(RUN_CMD_TIMEOUT, joined)
+        .await
+        .map_err(|_| {
+            FlowError::Runner(format!(
+                "git {:?} timed out after {}s",
+                args,
+                RUN_CMD_TIMEOUT.as_secs()
+            ))
+        })?;
+    let status = status?;
+    let stdout = String::from_utf8_lossy(&stdout).to_string();
+    let stderr = String::from_utf8_lossy(&stderr).to_string();
+    if status.success() {
         Ok(stdout)
     } else {
-        Ok(format!("exit={}: {stderr}", out.status.code().unwrap_or(1)))
+        Ok(format!("exit={}: {stderr}", status.code().unwrap_or(1)))
     }
 }
 
@@ -479,5 +891,129 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         assert!(safe_resolve_path(dir.path(), "../escape").is_err());
         assert!(safe_resolve_path(dir.path(), "/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn tool_definitions_json_is_cached_and_contains_new_tools() {
+        let a = tool_definitions_json();
+        let b = tool_definitions_json();
+        assert_eq!(a, b);
+        let names: Vec<&str> = a
+            .as_array()
+            .expect("array")
+            .iter()
+            .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+            .collect();
+        for expected in [
+            "read_file",
+            "edit_file",
+            "grep",
+            "find",
+            "write_file",
+            "run_cmd",
+        ] {
+            assert!(names.contains(&expected), "missing tool {expected}");
+        }
+    }
+
+    #[test]
+    fn read_file_supports_offset_limit_and_reports_total_lines() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("sample.txt"),
+            "line1\nline2\nline3\nline4\nline5\n",
+        )
+        .expect("write");
+
+        let out = execute_tool(
+            dir.path(),
+            "read_file",
+            &json!({ "path": "sample.txt", "offset": 2, "limit": 2 }),
+        )
+        .expect("read_file");
+        assert!(out.starts_with("[lines 2-3 of 5]\n"), "got: {out}");
+        assert!(out.contains("line2\nline3"));
+        assert!(!out.contains("line1"));
+        assert!(!out.contains("line4"));
+
+        let past_end = execute_tool(
+            dir.path(),
+            "read_file",
+            &json!({ "path": "sample.txt", "offset": 10 }),
+        )
+        .expect("read_file past end");
+        assert_eq!(past_end, "[lines 0-0 of 5]\n");
+    }
+
+    #[test]
+    fn edit_file_replaces_unique_match_and_rejects_missing_or_ambiguous() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("a.txt"), "alpha\nbeta\ngamma\ndup\ndup\n").expect("write");
+
+        let ok = execute_tool(
+            dir.path(),
+            "edit_file",
+            &json!({ "path": "a.txt", "old_text": "beta", "new_text": "BETA" }),
+        )
+        .expect("edit_file ok");
+        assert!(ok.contains("replaced 1 occurrence"), "got: {ok}");
+        assert!(fs::read_to_string(dir.path().join("a.txt"))
+            .unwrap()
+            .contains("BETA"));
+
+        let missing = execute_tool(
+            dir.path(),
+            "edit_file",
+            &json!({ "path": "a.txt", "old_text": "nonexistent", "new_text": "x" }),
+        )
+        .expect_err("missing should fail");
+        assert!(missing.to_string().contains("not found"), "got: {missing}");
+
+        let dup = execute_tool(
+            dir.path(),
+            "edit_file",
+            &json!({ "path": "a.txt", "old_text": "dup", "new_text": "x" }),
+        )
+        .expect_err("duplicate should fail");
+        assert!(dup.to_string().contains("matched 2 times"), "got: {dup}");
+
+        let escape = execute_tool(
+            dir.path(),
+            "edit_file",
+            &json!({ "path": "../escape.txt", "old_text": "a", "new_text": "b" }),
+        )
+        .expect_err("traversal should fail");
+        assert!(matches!(escape, FlowError::PolicyDenied(_)));
+    }
+
+    #[test]
+    fn grep_and_find_skip_ignored_dirs_and_binary_files() {
+        let dir = tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+        fs::create_dir_all(dir.path().join(".git")).expect("mkdir .git");
+        fs::create_dir_all(dir.path().join("target")).expect("mkdir target");
+        fs::create_dir_all(dir.path().join("node_modules")).expect("mkdir node_modules");
+
+        fs::write(dir.path().join("src/main.rs"), "fn hello() {}\n// Needle\n")
+            .expect("write main");
+        fs::write(dir.path().join("src/bin.dat"), b"Needle\x00binary").expect("write bin");
+        fs::write(dir.path().join(".git/config"), "Needle\n").expect("write git");
+        fs::write(dir.path().join("target/out.txt"), "Needle\n").expect("write target");
+        fs::write(dir.path().join("node_modules/pkg.js"), "Needle\n").expect("write nm");
+
+        let grep_out = execute_tool(
+            dir.path(),
+            "grep",
+            &json!({ "pattern": "needle", "case_insensitive": true }),
+        )
+        .expect("grep");
+        assert_eq!(grep_out, "src/main.rs:2: // Needle");
+
+        let find_out = execute_tool(dir.path(), "find", &json!({ "query": "main" })).expect("find");
+        assert_eq!(find_out, "src/main.rs");
+
+        let find_skip =
+            execute_tool(dir.path(), "find", &json!({ "query": "pkg" })).expect("find skip");
+        assert_eq!(find_skip, "no matches");
     }
 }

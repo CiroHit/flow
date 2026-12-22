@@ -110,6 +110,140 @@ async fn run_step_verify_reports_success_and_failure_without_gate() {
 }
 
 #[tokio::test]
+async fn run_step_verify_preserves_output_beyond_1500_chars_for_diagnostics() {
+    let dir = tempdir().expect("tempdir");
+    // Emit an error marker near the top followed by >2000 chars of trailing noise.
+    let cmd = "echo 'error[E0308]: mismatched types at top'; i=0; while [ $i -lt 120 ]; do echo \"trailing noise line number $i padding padding\"; i=$((i+1)); done; exit 1";
+    let (ok, err) = run_step_verify(dir.path(), cmd, None).await;
+    assert!(!ok);
+    assert!(
+        err.len() > 1500,
+        "expected full bounded output, got len={}",
+        err.len()
+    );
+    assert!(
+        err.contains("error[E0308]: mismatched types at top"),
+        "expected leading error preserved, got len={}",
+        err.len()
+    );
+    let compact = flow::engine::verify_extract::extract_verify_diagnostics(&err, Some("cargo"));
+    assert!(compact.contains("error[E0308]: mismatched types at top"));
+}
+
+#[tokio::test]
+async fn plan_phase_uses_readonly_tool_access_and_tail_goal() {
+    use flow::runners::ToolAccess;
+
+    #[derive(Clone)]
+    struct InspectPlanRunner {
+        seen_access: Arc<Mutex<Option<ToolAccess>>>,
+        seen_prompt: Arc<Mutex<String>>,
+    }
+
+    impl PhaseRunner for InspectPlanRunner {
+        fn name(&self) -> &str {
+            "inspect-plan"
+        }
+
+        fn run<'a>(
+            &'a self,
+            req: PhaseRequest,
+            _events: mpsc::Sender<RunEvent>,
+        ) -> BoxFuture<'a, Result<PhaseResult, FlowError>> {
+            Box::pin(async move {
+                *self.seen_access.lock().expect("lock") = Some(req.tool_access);
+                *self.seen_prompt.lock().expect("lock") = req.prompt;
+                fs::write(req.repo_dir.join("PLAN.md"), "- [ ] **T1**: Only task\n")?;
+                Ok(PhaseResult {
+                    exit_code: 0,
+                    output_text: "ok".into(),
+                })
+            })
+        }
+    }
+
+    let dir = tempdir().expect("tempdir");
+    init_git_repo(dir.path());
+    let seen_access = Arc::new(Mutex::new(None));
+    let seen_prompt = Arc::new(Mutex::new(String::new()));
+    let runner = InspectPlanRunner {
+        seen_access: Arc::clone(&seen_access),
+        seen_prompt: Arc::clone(&seen_prompt),
+    };
+    let mut opts = usage_runner_opts(dir.path());
+    opts.mode = WorkflowMode::PlanAndLoop;
+    opts.plan_only = true;
+    opts.goal = Some("UNIQUE_TAIL_GOAL_MARKER".into());
+    let router = flow::engine::router_from_single(Arc::new(runner));
+    let outcome = flow::engine::run_workflow_with_router(
+        opts,
+        flow::engine::ContextOptions::default(),
+        &router,
+    )
+    .await
+    .expect("plan only");
+    assert_eq!(outcome, WorkflowOutcome::PlanOnly { remaining: 1 });
+    assert_eq!(
+        *seen_access.lock().expect("lock"),
+        Some(ToolAccess::ReadOnly)
+    );
+    let prompt = seen_prompt.lock().expect("lock").clone();
+    let files_pos = prompt
+        .find("## Repository Files")
+        .expect("repo files section");
+    let goal_pos = prompt.find("UNIQUE_TAIL_GOAL_MARKER").expect("goal marker");
+    assert!(
+        goal_pos > files_pos,
+        "goal should appear after Repository Files"
+    );
+}
+
+#[tokio::test]
+async fn workflow_records_distinct_phase_rows_and_timings_in_reused_store() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("runs.db");
+    let store = flow::store::RunStore::open(&db_path).expect("open store");
+    let run = store
+        .create_run(
+            "proj",
+            &dir.path().display().to_string(),
+            Some("g"),
+            "plan_and_loop",
+            "running",
+        )
+        .expect("create run");
+
+    let runner = UsageTrackingRunner::new();
+    let ctx = flow::engine::ContextOptions {
+        run_id: Some(run.id.clone()),
+        db_path: Some(db_path),
+        store: Some(store.clone()),
+        profile_name: Some("test-profile".into()),
+        ..Default::default()
+    };
+    let mut opts = usage_runner_opts(dir.path());
+    opts.mode = WorkflowMode::PlanAndLoop;
+    opts.max_steps = 1;
+    let router = flow::engine::router_from_single(Arc::new(runner));
+    let outcome = flow::engine::run_workflow_with_router(opts, ctx, &router)
+        .await
+        .expect("run");
+    assert_eq!(
+        outcome,
+        WorkflowOutcome::Completed {
+            steps_run: 1,
+            remaining: 2
+        }
+    );
+
+    let phases = store.list_phases(&run.id).expect("list phases");
+    let names: Vec<&str> = phases.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, vec!["plan", "step", "handoff"]);
+    assert_eq!(phases[0].prompt_tokens, 10);
+    assert_eq!(phases[1].completion_tokens, 2);
+}
+
+#[tokio::test]
 async fn full_cycle_completes_all_steps_and_skips_llm_handoff() {
     let dir = tempdir().expect("tempdir");
     let runner = MockRunner::new(None);
@@ -174,8 +308,11 @@ async fn stall_guard_triggers_handoff_and_returns_stalled() {
     assert!(matches!(err, FlowError::Stalled));
     assert_eq!(
         runner.recorded_calls(),
-        vec![PhaseKind::Step, PhaseKind::Step, PhaseKind::Handoff]
+        vec![PhaseKind::Step, PhaseKind::Step]
     );
+    let progress = fs::read_to_string(dir.path().join("PROGRESS.md")).expect("PROGRESS.md");
+    assert!(progress.contains("## HANDOFF"));
+    assert!(progress.contains("- **Remaining tasks**: 1"));
 }
 
 #[tokio::test]
@@ -212,8 +349,12 @@ async fn max_steps_pauses_cleanly_with_remaining_tasks_and_handoff() {
     );
     assert_eq!(
         runner.recorded_calls(),
-        vec![PhaseKind::Step, PhaseKind::Step, PhaseKind::Handoff]
+        vec![PhaseKind::Step, PhaseKind::Step]
     );
+    let progress = fs::read_to_string(dir.path().join("PROGRESS.md")).expect("PROGRESS.md");
+    assert!(progress.contains("## HANDOFF"));
+    assert!(progress.contains("max_steps=2"));
+    assert!(progress.contains("- **Remaining tasks**: 2"));
 }
 
 #[tokio::test]
@@ -433,12 +574,9 @@ async fn handoff_usage_is_accumulated_into_totals() {
             remaining: 1
         }
     );
-    assert_eq!(
-        runner.recorded_calls(),
-        vec![PhaseKind::Step, PhaseKind::Handoff]
-    );
+    assert_eq!(runner.recorded_calls(), vec![PhaseKind::Step]);
     let u = totals.lock().expect("lock");
-    // Step (0,0,2,0) + Handoff (0,0,0,3).
+    // Step (0,0,2,0); deterministic handoff skips LLM session.
     assert_eq!(
         (
             u.prompt_tokens,
@@ -446,8 +584,10 @@ async fn handoff_usage_is_accumulated_into_totals() {
             u.completion_tokens,
             u.reasoning_tokens
         ),
-        (0, 0, 2, 3)
+        (0, 0, 2, 0)
     );
+    let progress = fs::read_to_string(dir.path().join("PROGRESS.md")).expect("PROGRESS.md");
+    assert!(progress.contains("## HANDOFF"));
 }
 
 #[tokio::test]

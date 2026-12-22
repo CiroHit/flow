@@ -49,16 +49,28 @@ pub fn tick_task_line(plan_raw: &str, task: &PlanTask) -> String {
     joined
 }
 
+/// Tick `task` inside `plan_raw`, persist to `plan_path`, and return the updated
+/// `(raw, PlanDocument)` so callers do not have to re-read `PLAN.md`.
+pub fn tick_task_in_doc(
+    plan_path: &Path,
+    plan_raw: &str,
+    task: Option<&PlanTask>,
+) -> Result<(String, PlanDocument), FlowError> {
+    let ticked = match task {
+        Some(t) => tick_task_line(plan_raw, t),
+        None => plan_raw.replacen("- [ ] ", "- [x] ", 1),
+    };
+    std::fs::write(plan_path, &ticked)?;
+    let doc = parse_plan(&ticked);
+    Ok((ticked, doc))
+}
+
 /// Tick `task` (or the first unchecked task when `task` is `None`) in `plan_path`
 /// and return the updated remaining unchecked task count.
 pub fn tick_task_in_file(plan_path: &Path, task: Option<&PlanTask>) -> Result<usize, FlowError> {
     let raw = std::fs::read_to_string(plan_path)?;
-    let ticked = match task {
-        Some(t) => tick_task_line(&raw, t),
-        None => raw.replacen("- [ ] ", "- [x] ", 1),
-    };
-    std::fs::write(plan_path, &ticked)?;
-    Ok(parse_plan(&ticked).count_remaining())
+    let (_, doc) = tick_task_in_doc(plan_path, &raw, task)?;
+    Ok(doc.count_remaining())
 }
 
 /// Archive `PLAN.md` in `repo_dir` to `dest_path` if it exists.
@@ -94,8 +106,14 @@ pub fn ensure_progress_initialized(repo_dir: &Path, goal: &str, doc: &PlanDocume
     let _ = std::fs::write(&progress_path, body);
 }
 
-/// Append an auto-verified task completion entry to `PROGRESS.md` and update `Next task:`.
-pub fn append_progress_entry(repo_dir: &Path, task: Option<&PlanTask>, verify_cmd: &str) {
+/// Append an auto-verified task completion entry to `PROGRESS.md` and update `Next task:`
+/// using an already-known `next_label`, avoiding a redundant `PLAN.md` read.
+pub fn append_progress_entry_with_next(
+    repo_dir: &Path,
+    task: Option<&PlanTask>,
+    verify_cmd: &str,
+    next_label: &str,
+) {
     let progress_path = repo_dir.join("PROGRESS.md");
     let label = task_label(task);
     let entry = format!(
@@ -109,27 +127,34 @@ pub fn append_progress_entry(repo_dir: &Path, task: Option<&PlanTask>, verify_cm
     {
         let _ = f.write_all(entry.as_bytes());
     }
-    if let Ok(plan_raw) = std::fs::read_to_string(repo_dir.join("PLAN.md")) {
-        let next_label = parse_plan(&plan_raw)
-            .next_task()
-            .and_then(|t| t.id.as_deref().map(str::to_string))
-            .unwrap_or_else(|| "done".to_string());
-        if let Ok(progress_raw) = std::fs::read_to_string(&progress_path) {
-            let updated: String = progress_raw
-                .lines()
-                .map(|line| {
-                    if line.starts_with("Next task:") {
-                        format!("Next task: {next_label}")
-                    } else {
-                        line.to_string()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-                + "\n";
-            let _ = std::fs::write(&progress_path, updated);
-        }
+    if let Ok(progress_raw) = std::fs::read_to_string(&progress_path) {
+        let updated: String = progress_raw
+            .lines()
+            .map(|line| {
+                if line.starts_with("Next task:") {
+                    format!("Next task: {next_label}")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let _ = std::fs::write(&progress_path, updated);
     }
+}
+
+/// Append an auto-verified task completion entry to `PROGRESS.md` and update `Next task:`.
+pub fn append_progress_entry(repo_dir: &Path, task: Option<&PlanTask>, verify_cmd: &str) {
+    let next_label = std::fs::read_to_string(repo_dir.join("PLAN.md"))
+        .ok()
+        .and_then(|raw| {
+            parse_plan(&raw)
+                .next_task()
+                .and_then(|t| t.id.as_deref().map(str::to_string))
+        })
+        .unwrap_or_else(|| "done".to_string());
+    append_progress_entry_with_next(repo_dir, task, verify_cmd, &next_label);
 }
 
 /// Append a guardrail diagnostic note to `PROGRESS.md`.

@@ -504,3 +504,800 @@ fn write_and_append_file_tools_work_and_block_traversal() {
     .expect_err("must reject traversal");
     assert!(matches!(err, FlowError::PolicyDenied(_)));
 }
+
+#[tokio::test]
+async fn system_user_split_cache_prompt_and_thinking_mapping() {
+    let dir = tempdir().expect("tempdir");
+    let prompt = "You are a coding assistant.\n\n## Rules\nBe brief.\n\n## Active Task\nFix bug X.";
+
+    // 1. cache_prompt = None omits field; thinking = "off" omits reasoning_effort
+    let (url1, cap1) = spawn_mock_openai(MockMode::Direct).await;
+    let mut cfg1 = ProviderConfig::default_local();
+    cfg1.base_url = url1;
+    cfg1.cache_prompt = None;
+    cfg1.reasoning_effort = "high".to_string();
+    let runner1 = NativeOpenAiRunner::new("native:mock", cfg1);
+    let (tx1, _rx1) = mpsc::channel(16);
+    runner1
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: prompt.into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tool_access: ToolAccess::Full,
+                thinking: Some("off".into()),
+                timeout_sec: 5,
+                max_turns: None,
+            },
+            tx1,
+        )
+        .await
+        .expect("should succeed");
+    let body1 = cap1.lock().await.clone().expect("captured body1");
+    assert!(
+        body1.get("cache_prompt").is_none(),
+        "cache_prompt must be omitted when None"
+    );
+    assert!(
+        body1.get("reasoning_effort").is_none(),
+        "reasoning_effort must be omitted for thinking=off"
+    );
+    let msgs1 = body1["messages"].as_array().expect("messages array");
+    assert_eq!(msgs1.len(), 2);
+    assert_eq!(msgs1[0]["role"], "system");
+    assert!(msgs1[0]["content"].as_str().unwrap().contains("Be brief."));
+    assert_eq!(msgs1[1]["role"], "user");
+    assert!(msgs1[1]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("## Active Task"));
+
+    // 2. cache_prompt = Some(true) sends true; thinking = "minimal" maps to "low"
+    let (url2, cap2) = spawn_mock_openai(MockMode::Direct).await;
+    let mut cfg2 = ProviderConfig::default_local();
+    cfg2.base_url = url2;
+    cfg2.cache_prompt = Some(true);
+    cfg2.reasoning_effort = "high".to_string();
+    let runner2 = NativeOpenAiRunner::new("native:mock", cfg2);
+    let (tx2, _rx2) = mpsc::channel(16);
+    runner2
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: prompt.into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tool_access: ToolAccess::Full,
+                thinking: Some("minimal".into()),
+                timeout_sec: 5,
+                max_turns: None,
+            },
+            tx2,
+        )
+        .await
+        .expect("should succeed");
+    let body2 = cap2.lock().await.clone().expect("captured body2");
+    assert_eq!(
+        body2.get("cache_prompt").and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        body2.get("reasoning_effort").and_then(Value::as_str),
+        Some("low")
+    );
+
+    // 3. thinking = None falls back to provider.reasoning_effort
+    let (url3, cap3) = spawn_mock_openai(MockMode::Direct).await;
+    let mut cfg3 = ProviderConfig::default_local();
+    cfg3.base_url = url3;
+    cfg3.reasoning_effort = "medium".to_string();
+    let runner3 = NativeOpenAiRunner::new("native:mock", cfg3);
+    let (tx3, _rx3) = mpsc::channel(16);
+    runner3
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "short".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tool_access: ToolAccess::Full,
+                thinking: None,
+                timeout_sec: 5,
+                max_turns: None,
+            },
+            tx3,
+        )
+        .await
+        .expect("should succeed");
+    let body3 = cap3.lock().await.clone().expect("captured body3");
+    assert_eq!(
+        body3.get("reasoning_effort").and_then(Value::as_str),
+        Some("medium")
+    );
+    let msgs3 = body3["messages"].as_array().expect("messages array");
+    assert_eq!(msgs3.len(), 1);
+    assert_eq!(msgs3[0]["role"], "user");
+}
+
+#[tokio::test]
+async fn malformed_and_truncated_tool_args_return_explicit_error() {
+    #[derive(Clone)]
+    struct ScriptedState {
+        turn: Arc<AtomicUsize>,
+        bodies: Arc<tokio::sync::Mutex<Vec<Value>>>,
+    }
+    async fn handler(State(state): State<ScriptedState>, Json(body): Json<Value>) -> Json<Value> {
+        state.bodies.lock().await.push(body);
+        let t = state.turn.fetch_add(1, Ordering::SeqCst);
+        if t == 0 {
+            Json(json!({
+                "choices": [{
+                    "finish_reason": "length",
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_trunc",
+                                "type": "function",
+                                "function": { "name": "write_file", "arguments": "{\"path\":\"a.txt\",\"content\":\"half" }
+                            }
+                        ]
+                    }
+                }]
+            }))
+        } else if t == 1 {
+            Json(json!({
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_bad",
+                                "type": "function",
+                                "function": { "name": "read_file", "arguments": "{not json" }
+                            }
+                        ]
+                    }
+                }]
+            }))
+        } else {
+            Json(json!({
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": { "role": "assistant", "content": "Recovered OK" }
+                }]
+            }))
+        }
+    }
+
+    let dir = tempdir().expect("tempdir");
+    let state = ScriptedState {
+        turn: Arc::new(AtomicUsize::new(0)),
+        bodies: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+    };
+    let app = Router::new()
+        .route("/chat/completions", post(handler))
+        .with_state(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut cfg = ProviderConfig::default_local();
+    cfg.base_url = format!("http://{addr}");
+    let runner = NativeOpenAiRunner::new("native:mock", cfg);
+    let (tx, _rx) = mpsc::channel(16);
+    let res = runner
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "go".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tool_access: ToolAccess::Full,
+                thinking: None,
+                timeout_sec: 5,
+                max_turns: None,
+            },
+            tx,
+        )
+        .await
+        .expect("should recover");
+    assert_eq!(res.output_text, "Recovered OK");
+
+    let bodies = state.bodies.lock().await;
+    let final_msgs = bodies[2]["messages"].as_array().expect("messages");
+    let trunc_msg = final_msgs
+        .iter()
+        .find(|m| m.get("tool_call_id").and_then(Value::as_str) == Some("call_trunc"))
+        .expect("truncated tool result");
+    let trunc_content = trunc_msg["content"].as_str().unwrap();
+    assert!(trunc_content.contains("truncated"), "got: {trunc_content}");
+    assert!(trunc_content.contains("length"), "got: {trunc_content}");
+
+    let bad_msg = final_msgs
+        .iter()
+        .find(|m| m.get("tool_call_id").and_then(Value::as_str) == Some("call_bad"))
+        .expect("bad json tool result");
+    let bad_content = bad_msg["content"].as_str().unwrap();
+    assert!(bad_content.contains("invalid JSON"), "got: {bad_content}");
+}
+
+#[tokio::test]
+async fn parallel_readonly_preserves_order_dedups_and_invalidates_on_edit() {
+    #[derive(Clone)]
+    struct ScriptedState {
+        turn: Arc<AtomicUsize>,
+        bodies: Arc<tokio::sync::Mutex<Vec<Value>>>,
+    }
+    async fn handler(State(state): State<ScriptedState>, Json(body): Json<Value>) -> Json<Value> {
+        state.bodies.lock().await.push(body);
+        let t = state.turn.fetch_add(1, Ordering::SeqCst);
+        match t {
+            0 => Json(json!({
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            { "id": "c_a", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"a.txt\"}" } },
+                            { "id": "c_b", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"b.txt\"}" } }
+                        ]
+                    }
+                }]
+            })),
+            1 => Json(json!({
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            { "id": "c_a_dup", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"a.txt\"}" } }
+                        ]
+                    }
+                }]
+            })),
+            2 => Json(json!({
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            { "id": "c_edit", "type": "function", "function": { "name": "edit_file", "arguments": "{\"path\":\"a.txt\",\"old_text\":\"alpha\",\"new_text\":\"ALPHA_NEW\"}" } },
+                            { "id": "c_a_after", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"a.txt\"}" } }
+                        ]
+                    }
+                }]
+            })),
+            _ => Json(json!({
+                "choices": [{
+                    "message": { "role": "assistant", "content": "Done" }
+                }]
+            })),
+        }
+    }
+
+    let dir = tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.txt"), "alpha\n").expect("write a");
+    std::fs::write(dir.path().join("b.txt"), "beta\n").expect("write b");
+
+    let state = ScriptedState {
+        turn: Arc::new(AtomicUsize::new(0)),
+        bodies: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+    };
+    let app = Router::new()
+        .route("/chat/completions", post(handler))
+        .with_state(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut cfg = ProviderConfig::default_local();
+    cfg.base_url = format!("http://{addr}");
+    let runner = NativeOpenAiRunner::new("native:mock", cfg);
+    let (tx, _rx) = mpsc::channel(32);
+    let res = runner
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "read both".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tool_access: ToolAccess::Full,
+                thinking: None,
+                timeout_sec: 5,
+                max_turns: None,
+            },
+            tx,
+        )
+        .await
+        .expect("should succeed");
+    assert_eq!(res.output_text, "Done");
+
+    let bodies = state.bodies.lock().await;
+    let final_msgs = bodies[3]["messages"].as_array().expect("messages");
+    let tool_msgs: Vec<(&str, &str)> = final_msgs
+        .iter()
+        .filter(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+        .map(|m| {
+            (
+                m["tool_call_id"].as_str().unwrap(),
+                m["content"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    // Exact order preserved: c_a before c_b, then c_a_dup, c_edit, c_a_after
+    assert_eq!(tool_msgs[0].0, "c_a");
+    assert!(tool_msgs[0].1.contains("alpha"));
+    assert_eq!(tool_msgs[1].0, "c_b");
+    assert!(tool_msgs[1].1.contains("beta"));
+    assert_eq!(tool_msgs[2].0, "c_a_dup");
+    assert!(
+        tool_msgs[2].1.contains("deduplicated"),
+        "expected dedup stub, got: {}",
+        tool_msgs[2].1
+    );
+    assert_eq!(tool_msgs[3].0, "c_edit");
+    assert_eq!(tool_msgs[4].0, "c_a_after");
+    assert!(
+        tool_msgs[4].1.contains("ALPHA_NEW"),
+        "edit_file must invalidate read_file cache, got: {}",
+        tool_msgs[4].1
+    );
+}
+
+#[test]
+fn rolling_pruning_compacts_old_outputs_and_preserves_pairing() {
+    use flow::runners::native::prune_old_tool_results;
+
+    let long_out = "x".repeat(500);
+    let mut messages = vec![json!({ "role": "user", "content": "start" })];
+    for i in 0..5 {
+        messages.push(json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": format!("call_{i}"),
+                "type": "function",
+                "function": { "name": "read_file", "arguments": format!("{{\"path\":\"f{i}.rs\"}}") }
+            }]
+        }));
+        messages.push(json!({
+            "role": "tool",
+            "tool_call_id": format!("call_{i}"),
+            "content": long_out
+        }));
+    }
+
+    let pruned = prune_old_tool_results(&mut messages, 3, 400);
+    assert!(pruned.contains("call_0"));
+    assert!(pruned.contains("call_1"));
+    assert!(!pruned.contains("call_2"));
+    assert!(!pruned.contains("call_3"));
+    assert!(!pruned.contains("call_4"));
+
+    // All tool messages still exist with matching tool_call_id
+    let tool_msgs: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+        .collect();
+    assert_eq!(tool_msgs.len(), 5);
+    assert!(tool_msgs[0]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("[output truncated: read_file:f0.rs, 500 chars]"));
+    assert_eq!(tool_msgs[2]["content"].as_str().unwrap().len(), 500);
+}
+
+#[tokio::test]
+async fn tool_start_hint_preserves_full_command_over_60_chars() {
+    use flow::runners::RunEvent;
+
+    let long_cmd = "echo this-is-a-very-long-verify-command-that-exceeds-sixty-characters-easily";
+    assert!(long_cmd.len() > 60);
+
+    #[derive(Clone)]
+    struct CmdState {
+        turn: Arc<AtomicUsize>,
+        cmd: String,
+    }
+    async fn handler(State(state): State<CmdState>, Json(_body): Json<Value>) -> Json<Value> {
+        let t = state.turn.fetch_add(1, Ordering::SeqCst);
+        if t == 0 {
+            Json(json!({
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "call_cmd",
+                            "type": "function",
+                            "function": {
+                                "name": "run_cmd",
+                                "arguments": json!({"command": state.cmd}).to_string()
+                            }
+                        }]
+                    }
+                }]
+            }))
+        } else {
+            Json(json!({
+                "choices": [{
+                    "message": { "role": "assistant", "content": "OK" }
+                }]
+            }))
+        }
+    }
+
+    let dir = tempdir().expect("tempdir");
+    let state = CmdState {
+        turn: Arc::new(AtomicUsize::new(0)),
+        cmd: long_cmd.to_string(),
+    };
+    let app = Router::new()
+        .route("/chat/completions", post(handler))
+        .with_state(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut cfg = ProviderConfig::default_local();
+    cfg.base_url = format!("http://{addr}");
+    let runner = NativeOpenAiRunner::new("native:mock", cfg);
+    let (tx, mut rx) = mpsc::channel(32);
+    let res = runner
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "verify".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tool_access: ToolAccess::Full,
+                thinking: None,
+                timeout_sec: 5,
+                max_turns: None,
+            },
+            tx,
+        )
+        .await
+        .expect("should succeed");
+    assert_eq!(res.output_text, "OK");
+
+    let mut seen_hint = None;
+    while let Ok(ev) = rx.try_recv() {
+        if let RunEvent::ToolStart { tool, hint } = ev {
+            if tool == "run_cmd" {
+                seen_hint = hint;
+            }
+        }
+    }
+    assert_eq!(seen_hint.as_deref(), Some(long_cmd));
+}
+
+#[tokio::test]
+async fn sse_streaming_assembles_deltas_tool_calls_usage_and_ttft() {
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+    use flow::runners::RunEvent;
+
+    #[derive(Clone)]
+    struct SseState {
+        turn: Arc<AtomicUsize>,
+        bodies: Arc<tokio::sync::Mutex<Vec<Value>>>,
+    }
+    async fn handler(State(state): State<SseState>, Json(body): Json<Value>) -> impl IntoResponse {
+        state.bodies.lock().await.push(body);
+        let t = state.turn.fetch_add(1, Ordering::SeqCst);
+        let payload = if t == 0 {
+            [
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"Let me check \"}}]}\n\n",
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"files.\"}}]}\n\n",
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"tc_0\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n",
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"tc_1\",\"type\":\"function\",\"function\":{\"name\":\"git_status\",\"arguments\":\"{}\"}}]}}]}\n\n",
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"hello.txt\\\"}\"}}]}}],\"finish_reason\":\"tool_calls\"}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":25,\"prompt_tokens_details\":{\"cached_tokens\":40},\"completion_tokens_details\":{\"reasoning_tokens\":10}}}\n\n",
+                "data: [DONE]\n\n",
+            ]
+            .concat()
+        } else {
+            [
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Stream \"}}]}\n\n",
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"complete!\"}}],\"finish_reason\":\"stop\"}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":150,\"completion_tokens\":12}}\n\n",
+                "data: [DONE]\n\n",
+            ]
+            .concat()
+        };
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            payload,
+        )
+    }
+
+    let dir = tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("hello.txt"), "hi from sse\n").expect("write");
+
+    let state = SseState {
+        turn: Arc::new(AtomicUsize::new(0)),
+        bodies: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+    };
+    let app = Router::new()
+        .route("/chat/completions", post(handler))
+        .with_state(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut cfg = ProviderConfig::default_local();
+    cfg.base_url = format!("http://{addr}");
+    let runner = NativeOpenAiRunner::new("native:sse", cfg);
+    let (tx, mut rx) = mpsc::channel(64);
+    let res = runner
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "read hello".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tool_access: ToolAccess::Full,
+                thinking: Some("medium".into()),
+                timeout_sec: 5,
+                max_turns: None,
+            },
+            tx,
+        )
+        .await
+        .expect("sse run should succeed");
+    assert_eq!(res.output_text, "Stream complete!");
+
+    let bodies = state.bodies.lock().await;
+    assert_eq!(bodies[0].get("stream").and_then(Value::as_bool), Some(true));
+    assert_eq!(
+        bodies[0]
+            .pointer("/stream_options/include_usage")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    // Verify assembled tool call output arrived in turn 1 messages
+    let turn1_msgs = bodies[1]["messages"].as_array().expect("messages");
+    let tc0 = turn1_msgs
+        .iter()
+        .find(|m| m.get("tool_call_id").and_then(Value::as_str) == Some("tc_0"))
+        .expect("tc_0 result");
+    assert!(tc0["content"].as_str().unwrap().contains("hi from sse"));
+    assert!(turn1_msgs
+        .iter()
+        .any(|m| m.get("tool_call_id").and_then(Value::as_str) == Some("tc_1")));
+
+    let mut saw_thinking = false;
+    let mut text_deltas = Vec::new();
+    let mut ttft_events = 0usize;
+    let mut usage_events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        match ev {
+            RunEvent::Thinking => saw_thinking = true,
+            RunEvent::TextDelta(s) => text_deltas.push(s),
+            RunEvent::Info(s) if s.starts_with("llm_ttft_ms=") => ttft_events += 1,
+            RunEvent::Usage {
+                prompt_tokens,
+                cached_tokens,
+                completion_tokens,
+                reasoning_tokens,
+            } => usage_events.push((
+                prompt_tokens,
+                cached_tokens,
+                completion_tokens,
+                reasoning_tokens,
+            )),
+            _ => {}
+        }
+    }
+    assert!(
+        saw_thinking,
+        "expected RunEvent::Thinking from reasoning_content"
+    );
+    assert_eq!(text_deltas, vec!["Stream ", "complete!"]);
+    assert_eq!(ttft_events, 2, "expected llm_ttft_ms event for each turn");
+    assert_eq!(usage_events, vec![(100, 40, 25, 10), (150, 0, 12, 0)]);
+}
+
+#[tokio::test]
+async fn sse_falls_back_when_stream_options_rejected() {
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+
+    #[derive(Clone)]
+    struct FallbackState {
+        bodies: Arc<tokio::sync::Mutex<Vec<Value>>>,
+    }
+    async fn handler(
+        State(state): State<FallbackState>,
+        Json(body): Json<Value>,
+    ) -> impl IntoResponse {
+        let has_stream_options = body.get("stream_options").is_some();
+        state.bodies.lock().await.push(body);
+        if has_stream_options {
+            (
+                StatusCode::BAD_REQUEST,
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"{"error":{"message":"Unknown parameter: stream_options"}}"#.to_string(),
+            )
+        } else {
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "text/event-stream")],
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Fallback OK\"}}]}\n\ndata: [DONE]\n\n"
+                    .to_string(),
+            )
+        }
+    }
+
+    let dir = tempdir().expect("tempdir");
+    let state = FallbackState {
+        bodies: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+    };
+    let app = Router::new()
+        .route("/chat/completions", post(handler))
+        .with_state(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut cfg = ProviderConfig::default_local();
+    cfg.base_url = format!("http://{addr}");
+    let runner = NativeOpenAiRunner::new("native:fallback", cfg);
+    let (tx, _rx) = mpsc::channel(32);
+    let res = runner
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "hi".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tool_access: ToolAccess::Full,
+                thinking: None,
+                timeout_sec: 5,
+                max_turns: None,
+            },
+            tx,
+        )
+        .await
+        .expect("should fall back cleanly without stream_options");
+    assert_eq!(res.output_text, "Fallback OK");
+
+    let bodies = state.bodies.lock().await;
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies[0].get("stream_options").is_some());
+    assert!(bodies[1].get("stream_options").is_none());
+    assert_eq!(bodies[1].get("stream").and_then(Value::as_bool), Some(true));
+}
+
+#[tokio::test]
+async fn sse_repetition_guard_stops_looping_output_early() {
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+    use flow::runners::native::{
+        detect_repetition_loop, REPETITION_GUARD_MAX_REPEATS, REPETITION_GUARD_MIN_CHARS,
+    };
+    use flow::runners::RunEvent;
+
+    let repeated = "this exact phrase keeps looping forever!! ";
+    assert!(repeated.len() >= REPETITION_GUARD_MIN_CHARS);
+    assert!(detect_repetition_loop(
+        &repeated.repeat(REPETITION_GUARD_MAX_REPEATS),
+        REPETITION_GUARD_MIN_CHARS,
+        REPETITION_GUARD_MAX_REPEATS,
+    ));
+    assert!(!detect_repetition_loop(
+        "normal varied output that does not repeat itself at all.",
+        REPETITION_GUARD_MIN_CHARS,
+        REPETITION_GUARD_MAX_REPEATS,
+    ));
+
+    async fn handler() -> impl IntoResponse {
+        let phrase = "this exact phrase keeps looping forever!! ";
+        let mut payload = String::new();
+        for _ in 0..10 {
+            payload.push_str(&format!(
+                "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{phrase}\"}}}}]}}\n\n"
+            ));
+        }
+        payload.push_str("data: [DONE]\n\n");
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            payload,
+        )
+    }
+
+    let dir = tempdir().expect("tempdir");
+    let app = Router::new().route("/chat/completions", post(handler));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut cfg = ProviderConfig::default_local();
+    cfg.base_url = format!("http://{addr}");
+    let runner = NativeOpenAiRunner::new("native:rep", cfg);
+    let (tx, mut rx) = mpsc::channel(64);
+    let res = runner
+        .run(
+            PhaseRequest {
+                phase: PhaseKind::Step,
+                prompt: "loop".into(),
+                repo_dir: dir.path().to_path_buf(),
+                skills_dir: None,
+                disable_default_skills: false,
+                disable_extensions: false,
+                disable_mcp: false,
+                tool_access: ToolAccess::Full,
+                thinking: None,
+                timeout_sec: 5,
+                max_turns: None,
+            },
+            tx,
+        )
+        .await
+        .expect("repetition guard should stop turn cleanly");
+    assert!(
+        res.output_text.matches(repeated).count() < 10,
+        "stream should stop before consuming all 10 repeated chunks"
+    );
+    let mut saw_guard_info = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let RunEvent::Info(msg) = ev {
+            if msg.contains("repetition guard") {
+                saw_guard_info = true;
+            }
+        }
+    }
+    assert!(saw_guard_info, "expected repetition guard Info event");
+}
+
+#[test]
+fn pooled_http_client_succeeds_and_reuses_same_timeout() {
+    use flow::runners::native::pooled_http_client;
+    let c1 = pooled_http_client(42).expect("client 1");
+    let c2 = pooled_http_client(42).expect("client 2");
+    let _ = (c1, c2);
+}

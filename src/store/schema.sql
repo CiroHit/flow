@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS runs (
     stream INTEGER,
     max_turns INTEGER,
     time_budget_seconds INTEGER,
+    token_budget INTEGER,
     token_budget_seconds INTEGER
 );
 
@@ -31,8 +32,17 @@ CREATE TABLE IF NOT EXISTS phases (
     completion_tokens INTEGER NOT NULL DEFAULT 0,
     reasoning_tokens INTEGER NOT NULL DEFAULT 0,
     repair_iterations INTEGER NOT NULL DEFAULT 0,
+    pack_ms INTEGER NOT NULL DEFAULT 0,
+    llm_ttft_ms INTEGER NOT NULL DEFAULT 0,
+    llm_total_ms INTEGER NOT NULL DEFAULT 0,
+    tools_ms INTEGER NOT NULL DEFAULT 0,
+    verify_ms INTEGER NOT NULL DEFAULT 0,
+    git_ms INTEGER NOT NULL DEFAULT 0,
+    human_wait_ms INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY(run_id) REFERENCES runs(id)
 );
+
+CREATE INDEX IF NOT EXISTS idx_phases_run_id ON phases(run_id);
 
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

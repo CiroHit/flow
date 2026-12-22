@@ -1,9 +1,122 @@
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use chrono::Local;
 
 use crate::error::FlowError;
+
+pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(60);
+const GIT_OUTPUT_CAP: usize = 256 * 1024;
+
+pub(crate) async fn run_git_async(
+    repo_dir: &Path,
+    args: &[&str],
+) -> Result<(bool, String, String), FlowError> {
+    let mut child = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| FlowError::Integration("git", format!("failed to invoke git: {e}")))?;
+
+    let stdout_fut = crate::runners::tools::drain_limited(child.stdout.take(), GIT_OUTPUT_CAP);
+    let stderr_fut = crate::runners::tools::drain_limited(child.stderr.take(), GIT_OUTPUT_CAP);
+    let wait_fut = child.wait();
+
+    let joined = async { (stdout_fut.await, stderr_fut.await, wait_fut.await) };
+    let (stdout, stderr, status) =
+        tokio::time::timeout(GIT_TIMEOUT, joined)
+            .await
+            .map_err(|_| {
+                FlowError::Integration(
+                    "git",
+                    format!("git {:?} timed out after {}s", args, GIT_TIMEOUT.as_secs()),
+                )
+            })?;
+    let status = status
+        .map_err(|e| FlowError::Integration("git", format!("failed to wait for git: {e}")))?;
+
+    Ok((
+        status.success(),
+        String::from_utf8_lossy(&stdout).trim().to_string(),
+        String::from_utf8_lossy(&stderr).trim().to_string(),
+    ))
+}
+
+pub async fn is_git_repo_async(repo_dir: &Path) -> bool {
+    run_git_async(repo_dir, &["rev-parse", "--is-inside-work-tree"])
+        .await
+        .is_ok_and(|(ok, out, _)| ok && out == "true")
+}
+
+pub async fn current_branch_async(repo_dir: &Path) -> Result<Option<String>, FlowError> {
+    if !is_git_repo_async(repo_dir).await {
+        return Ok(None);
+    }
+    let (ok, out, err) = run_git_async(repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+    if !ok || out.is_empty() || out == "HEAD" {
+        if !ok && !err.is_empty() {
+            return Err(FlowError::Integration("git", err));
+        }
+        return Ok(None);
+    }
+    Ok(Some(out))
+}
+
+pub async fn head_sha_async(repo_dir: &Path) -> Option<String> {
+    run_git_async(repo_dir, &["rev-parse", "HEAD"])
+        .await
+        .ok()
+        .filter(|(ok, out, _)| *ok && !out.is_empty())
+        .map(|(_, out, _)| out)
+}
+
+pub async fn status_snapshot_async(
+    repo_dir: &Path,
+    is_repo: bool,
+) -> Result<GitStatusSnapshot, FlowError> {
+    if !is_repo {
+        return Ok(GitStatusSnapshot::clean());
+    }
+    let (ok, out, err) = run_git_async(repo_dir, &["status", "--porcelain"]).await?;
+    if !ok {
+        return Err(FlowError::Integration("git", err));
+    }
+    Ok(parse_status_porcelain(&out))
+}
+
+pub async fn has_dirty_code_changes_async(repo_dir: &Path) -> Result<bool, FlowError> {
+    Ok(
+        status_snapshot_async(repo_dir, is_git_repo_async(repo_dir).await)
+            .await?
+            .has_code_changes,
+    )
+}
+
+fn parse_status_porcelain(out: &str) -> GitStatusSnapshot {
+    let mut paths = Vec::new();
+    let mut has_code_changes = false;
+    for line in out.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let path = line.get(3..).unwrap_or("").trim();
+        if !path.is_empty() {
+            paths.push(path.to_string());
+            if path != "PLAN.md" && path != "PROGRESS.md" {
+                has_code_changes = true;
+            }
+        }
+    }
+    GitStatusSnapshot {
+        has_code_changes,
+        paths,
+    }
+}
 
 fn run_git(repo_dir: &Path, args: &[&str]) -> Result<(bool, String, String), FlowError> {
     let out = Command::new("git")
@@ -99,25 +212,44 @@ pub fn ensure_workflow_branch(
     Ok(Some(target))
 }
 
-pub fn has_dirty_code_changes(repo_dir: &Path) -> Result<bool, FlowError> {
-    if !is_git_repo(repo_dir) {
-        return Ok(false);
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitStatusSnapshot {
+    pub has_code_changes: bool,
+    pub paths: Vec<String>,
+}
+
+impl GitStatusSnapshot {
+    pub fn clean() -> Self {
+        Self::default()
+    }
+
+    pub fn has_plan_or_progress(&self) -> bool {
+        self.paths
+            .iter()
+            .any(|p| p == "PLAN.md" || p == "PROGRESS.md")
+    }
+}
+
+pub fn head_sha(repo_dir: &Path) -> Option<String> {
+    run_git(repo_dir, &["rev-parse", "HEAD"])
+        .ok()
+        .filter(|(ok, out, _)| *ok && !out.is_empty())
+        .map(|(_, out, _)| out)
+}
+
+pub fn status_snapshot(repo_dir: &Path, is_repo: bool) -> Result<GitStatusSnapshot, FlowError> {
+    if !is_repo {
+        return Ok(GitStatusSnapshot::clean());
     }
     let (ok, out, err) = run_git(repo_dir, &["status", "--porcelain"])?;
     if !ok {
         return Err(FlowError::Integration("git", err));
     }
-    for line in out.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let path = line.get(3..).unwrap_or("").trim();
-        if path != "PLAN.md" && path != "PROGRESS.md" {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(parse_status_porcelain(&out))
+}
+
+pub fn has_dirty_code_changes(repo_dir: &Path) -> Result<bool, FlowError> {
+    Ok(status_snapshot(repo_dir, is_git_repo(repo_dir))?.has_code_changes)
 }
 
 pub fn commit_code_changes(repo_dir: &Path, message: &str) -> Result<Option<String>, FlowError> {
@@ -129,7 +261,17 @@ pub fn commit_code_changes_opts(
     message: &str,
     no_verify: bool,
 ) -> Result<Option<String>, FlowError> {
-    if !has_dirty_code_changes(repo_dir)? {
+    let snapshot = status_snapshot(repo_dir, is_git_repo(repo_dir))?;
+    commit_code_changes_with_snapshot(repo_dir, message, no_verify, &snapshot)
+}
+
+pub fn commit_code_changes_with_snapshot(
+    repo_dir: &Path,
+    message: &str,
+    no_verify: bool,
+    snapshot: &GitStatusSnapshot,
+) -> Result<Option<String>, FlowError> {
+    if !snapshot.has_code_changes {
         return Ok(None);
     }
     let (ok, _, err) = run_git(repo_dir, &["add", "-A"])?;
@@ -139,7 +281,9 @@ pub fn commit_code_changes_opts(
             format!("git add failed: {err}"),
         ));
     }
-    let _ = run_git(repo_dir, &["reset", "-q", "--", "PLAN.md", "PROGRESS.md"]);
+    if snapshot.has_plan_or_progress() {
+        let _ = run_git(repo_dir, &["reset", "-q", "--", "PLAN.md", "PROGRESS.md"]);
+    }
 
     let (nothing_staged, _, _) = run_git(repo_dir, &["diff", "--cached", "--quiet"])?;
     if nothing_staged {

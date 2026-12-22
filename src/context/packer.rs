@@ -22,31 +22,54 @@ pub struct PackedContext {
     pub warnings: Vec<String>,
 }
 
+pub fn chars_to_tokens(chars: usize) -> usize {
+    chars.div_ceil(4)
+}
+
 pub fn estimate_tokens(text: &str) -> usize {
-    let chars = text.chars().count();
-    if chars == 0 {
-        0
-    } else {
-        ((chars as f64) / 3.5).ceil() as usize
-    }
+    chars_to_tokens(text.chars().count())
 }
 
 const MAX_CHARS_PER_FILE: usize = 8_000;
 
+fn split_extra_context(extra: &str) -> (Option<&str>, Option<&str>) {
+    let trimmed = extra.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    if trimmed.starts_with("Previous attempt ") {
+        return (None, Some(trimmed));
+    }
+    if let Some(idx) = trimmed.find("\n\nPrevious attempt ") {
+        let static_part = trimmed[..idx].trim_end();
+        let dynamic_part = trimmed[idx + 2..].trim_start();
+        let s = if static_part.is_empty() {
+            None
+        } else {
+            Some(static_part)
+        };
+        let d = if dynamic_part.is_empty() {
+            None
+        } else {
+            Some(dynamic_part)
+        };
+        return (s, d);
+    }
+    (Some(trimmed), None)
+}
+
 pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
     let mut warnings = Vec::new();
-    let mut sections = Vec::new();
-    sections.push(req.base_prompt.trim_end().to_string());
+    let mut prefix_sections = Vec::new();
+    prefix_sections.push(req.base_prompt.trim_end().to_string());
 
-    if let Some(task) = req.task {
-        sections.push(format!("## Active Task\n{}", task.raw_line.trim()));
-        if task.files.len() > req.max_files_per_step {
-            warnings.push(format!(
-                "task references {} files, exceeding max_files_per_step ({})",
-                task.files.len(),
-                req.max_files_per_step
-            ));
-        }
+    let mut dynamic_sections = Vec::new();
+    let (static_extra, dynamic_extra) = req
+        .extra_context
+        .map(split_extra_context)
+        .unwrap_or((None, None));
+    if let Some(extra) = static_extra {
+        prefix_sections.push(extra.to_string());
     }
 
     let progress_path = req.repo_dir.join("PROGRESS.md");
@@ -56,18 +79,33 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
             let start = lines.len().saturating_sub(req.progress_tail_lines);
             let tail = lines[start..].join("\n");
             if !tail.trim().is_empty() {
-                sections.push(format!("## PROGRESS.md (recent)\n{tail}"));
+                dynamic_sections.push(format!("## PROGRESS.md (recent)\n{tail}"));
             }
         }
     }
 
-    if let Some(extra) = req.extra_context {
-        if !extra.trim().is_empty() {
-            sections.push(extra.trim().to_string());
+    if let Some(task) = req.task {
+        dynamic_sections.push(format!("## Active Task\n{}", task.raw_line.trim()));
+        if task.files.len() > req.max_files_per_step {
+            warnings.push(format!(
+                "task references {} files, exceeding max_files_per_step ({})",
+                task.files.len(),
+                req.max_files_per_step
+            ));
         }
     }
 
-    let mut assembled = sections.join("\n\n");
+    if let Some(fb) = dynamic_extra {
+        dynamic_sections.push(fb.to_string());
+    }
+
+    let mut assembled = prefix_sections.join("\n\n");
+    let mut total_chars = assembled.chars().count();
+    let tail_joined = dynamic_sections.join("\n\n");
+    if !tail_joined.is_empty() {
+        // Reserve space for the "\n\n" separator and the dynamic tail upfront.
+        total_chars += 2 + tail_joined.chars().count();
+    }
 
     if let Some(task) = req.task {
         let focus_terms = extract_focus_terms(&task.raw_line);
@@ -80,6 +118,8 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
                 candidate_files.push(extra_ref);
             }
         }
+        candidate_files.sort();
+        candidate_files.dedup();
         let mut packed_count = 0usize;
         let limit = req.max_files_per_step.max(1);
         for raw_rel in &candidate_files {
@@ -98,14 +138,14 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
             let Ok(content) = fs::read_to_string(&full) else {
                 continue;
             };
-            let current_tokens = estimate_tokens(&assembled);
+            let current_tokens = chars_to_tokens(total_chars);
             if current_tokens >= req.max_prompt_tokens {
                 warnings.push(format!("token budget reached before packing {rel}"));
                 break;
             }
             let remaining_tokens = req.max_prompt_tokens.saturating_sub(current_tokens + 35);
             let char_cap = req.max_chars_per_file.unwrap_or(MAX_CHARS_PER_FILE);
-            let max_chars = ((remaining_tokens as f64 * 3.5) as usize).min(char_cap);
+            let max_chars = remaining_tokens.saturating_mul(4).min(char_cap);
             if max_chars < 80 {
                 warnings.push(format!("insufficient remaining budget for {rel}"));
                 break;
@@ -129,12 +169,20 @@ pub fn pack_context(req: &PackRequest<'_>) -> PackedContext {
             } else {
                 format!("## File: {rel} (complete, {total_lines} lines — do not re-read)")
             };
-            assembled.push_str(&format!("\n\n{header}\n```\n{slice}\n```"));
+            let block = format!("\n\n{header}\n```\n{slice}\n```");
+            total_chars += block.chars().count();
+            assembled.push_str(&block);
             packed_count += 1;
         }
     }
 
-    let estimated_tokens = estimate_tokens(&assembled);
+    if !tail_joined.is_empty() {
+        assembled.push_str("\n\n");
+        assembled.push_str(&tail_joined);
+    }
+
+    let estimated_tokens = chars_to_tokens(total_chars);
+    debug_assert_eq!(estimated_tokens, estimate_tokens(&assembled));
     PackedContext {
         prompt: assembled,
         estimated_tokens,
@@ -321,21 +369,21 @@ fn file_rank(path: &str, goal_lc: &str) -> u8 {
     const GENERIC_STEMS: [&str; 10] = [
         "index", "main", "test", "tests", "readme", "config", "utils", "types", "setup", "mod",
     ];
-    const LOW_VALUE_DIRS: [&str; 14] = [
-        "docs/",
-        "doc/",
-        "experiments/",
-        "results/",
-        "lessonlearned/",
-        "examples/",
-        "fixtures/",
-        "vendor/",
-        "node_modules/",
-        "dist/",
-        "build/",
-        "target/",
-        ".github/",
-        ".gitea/",
+    const LOW_VALUE_DIRS: &[&str] = &[
+        "/docs/",
+        "/doc/",
+        "/experiments/",
+        "/results/",
+        "/lessonlearned/",
+        "/examples/",
+        "/fixtures/",
+        "/vendor/",
+        "/node_modules/",
+        "/dist/",
+        "/build/",
+        "/target/",
+        "/.github/",
+        "/.gitea/",
     ];
     const CODE_EXTS: [&str; 16] = [
         "rs", "ts", "tsx", "js", "jsx", "mjs", "py", "go", "java", "kt", "swift", "c", "cpp", "h",
@@ -352,7 +400,7 @@ fn file_rank(path: &str, goal_lc: &str) -> u8 {
     }
     if LOW_VALUE_DIRS
         .iter()
-        .any(|d| lc.starts_with(d) || lc.contains(&format!("/{d}")))
+        .any(|d| lc.starts_with(&d[1..]) || lc.contains(d))
     {
         return 4;
     }
@@ -375,17 +423,33 @@ fn file_rank(path: &str, goal_lc: &str) -> u8 {
 }
 
 fn slice_to_char_budget(content: &str, max_chars: usize) -> (String, bool) {
-    let total = content.chars().count();
-    if total <= max_chars {
+    if content.len() <= max_chars {
         return (content.to_string(), false);
     }
     let head_len = max_chars / 2;
     let tail_len = max_chars.saturating_sub(head_len + 32);
-    let head: String = content.chars().take(head_len).collect();
-    let tail: String = content
-        .chars()
-        .skip(total.saturating_sub(tail_len))
-        .collect();
+    let mut head_end = content.len();
+    let mut total = 0usize;
+    let mut tail_ring = vec![0usize; tail_len];
+    for (idx, _) in content.char_indices() {
+        if total == head_len {
+            head_end = idx;
+        }
+        if tail_len > 0 {
+            tail_ring[total % tail_len] = idx;
+        }
+        total += 1;
+    }
+    if total <= max_chars {
+        return (content.to_string(), false);
+    }
+    let head = &content[..head_end];
+    let tail = if tail_len == 0 {
+        ""
+    } else {
+        let tail_start = tail_ring[(total - tail_len) % tail_len];
+        &content[tail_start..]
+    };
     (
         format!("{head}\n[... truncated for token budget ...]\n{tail}"),
         true,

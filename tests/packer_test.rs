@@ -166,6 +166,7 @@ fn ranks_source_before_docs_and_surfaces_files_named_in_the_goal() {
     let files = vec![
         "benchmarks/README.md",
         "docs/guide.md",
+        "pkg/docs/nested.md",
         "experiments/run1/data.csv",
         "tests/test_scheduler.py",
         "lhb/agent.py",
@@ -181,7 +182,97 @@ fn ranks_source_before_docs_and_surfaces_files_named_in_the_goal() {
     assert_eq!(ranked[2], "tests/test_scheduler.py");
     assert!(pos("tests/test_scheduler.py") < pos("pyproject.toml"));
     assert!(pos("pyproject.toml") < pos("docs/guide.md"));
+    assert!(pos("pyproject.toml") < pos("pkg/docs/nested.md"));
     assert!(pos("benchmarks/README.md") < pos("docs/guide.md"));
     assert!(pos("lhb/agent.py") < pos("experiments/run1/data.csv"));
     assert_eq!(ranked.len(), files.len());
+}
+
+#[test]
+fn truncates_multibyte_utf8_files_cleanly_in_single_pass() {
+    let dir = tempdir().expect("tempdir");
+    fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    let content = format!("{}{}{}", "α".repeat(500), "β".repeat(500), "ω".repeat(500));
+    fs::write(dir.path().join("src/utf8.txt"), &content).expect("write");
+
+    let plan = parse_plan("- [ ] **T1**: Check utf8 | Files: `src/utf8.txt` | Verify: `true`\n");
+    let task = plan.next_task().expect("task");
+    let packed = pack_context(&PackRequest {
+        base_prompt: "Execute.",
+        repo_dir: dir.path(),
+        task: Some(task),
+        progress_tail_lines: 5,
+        max_prompt_tokens: 4000,
+        max_files_per_step: 3,
+        max_chars_per_file: Some(200),
+        extra_context: None,
+    });
+
+    assert!(packed.prompt.contains("truncated for token budget"));
+    assert!(packed.prompt.contains("α"));
+    assert!(packed.prompt.contains("ω"));
+    assert_eq!(estimate_tokens(&packed.prompt), packed.estimated_tokens);
+}
+
+#[test]
+fn packs_static_prefix_and_sorted_files_before_dynamic_tail() {
+    let dir = tempdir().expect("tempdir");
+    fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    fs::write(dir.path().join("src/zeta.rs"), "pub fn zeta() {}\n").expect("write zeta");
+    fs::write(dir.path().join("src/alpha.rs"), "pub fn alpha() {}\n").expect("write alpha");
+    fs::write(dir.path().join("PROGRESS.md"), "earlier\nNext task: T1\n").expect("write progress");
+
+    let plan = parse_plan(
+        "- [ ] **T1**: Update files | Files: `src/zeta.rs`, `src/alpha.rs` | Verify: `cargo test`\n",
+    );
+    let task = plan.next_task().expect("task");
+
+    let extra = "### Context Invariants for Task Files\n- **`src/**`**: keep minimal.\n\nPrevious attempt failed Verify `cargo test`:\n```\nboom\n```";
+    let packed = pack_context(&PackRequest {
+        base_prompt: "STATIC BASE PROMPT",
+        repo_dir: dir.path(),
+        task: Some(task),
+        progress_tail_lines: 10,
+        max_prompt_tokens: 4000,
+        max_files_per_step: 3,
+        max_chars_per_file: None,
+        extra_context: Some(extra),
+    });
+
+    let p = &packed.prompt;
+    let base_pos = p.find("STATIC BASE PROMPT").unwrap();
+    let rules_pos = p.find("### Context Invariants for Task Files").unwrap();
+    let alpha_pos = p.find("## File: src/alpha.rs").unwrap();
+    let zeta_pos = p.find("## File: src/zeta.rs").unwrap();
+    let progress_pos = p.find("## PROGRESS.md (recent)").unwrap();
+    let task_pos = p.find("## Active Task").unwrap();
+    let feedback_pos = p.find("Previous attempt failed Verify").unwrap();
+
+    assert!(base_pos < rules_pos);
+    assert!(rules_pos < alpha_pos);
+    assert!(
+        alpha_pos < zeta_pos,
+        "files must be emitted in sorted order"
+    );
+    assert!(zeta_pos < progress_pos);
+    assert!(progress_pos < task_pos);
+    assert!(task_pos < feedback_pos);
+    assert_eq!(estimate_tokens(p), packed.estimated_tokens);
+}
+
+#[test]
+fn prompt_templates_keep_goal_placeholder_at_tail() {
+    for name in ["plan", "analyze", "craft_questions"] {
+        let tpl = flow::prompts::load_prompt_from(name, None).expect("prompt should load");
+        let trimmed = tpl.trim_end();
+        assert!(
+            trimmed.ends_with("$@"),
+            "prompt '{name}' must place $@ at the tail for prefix-cache stability"
+        );
+        assert_eq!(
+            trimmed.matches("$@").count(),
+            1,
+            "prompt '{name}' should contain exactly one $@ placeholder"
+        );
+    }
 }
