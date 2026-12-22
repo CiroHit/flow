@@ -122,3 +122,20 @@ pub fn sanitize_crafted_goal(raw: &str) -> String {
     }
     s
 }
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_crafted_goal;
+
+    #[test]
+    fn sanitize_strips_flow_prefix_quotes_and_fences() {
+        assert_eq!(
+            sanitize_crafted_goal("```bash\nflow \"Add CSV export in RecipesClient\"\n```"),
+            "Add CSV export in RecipesClient"
+        );
+        assert_eq!(
+            sanitize_crafted_goal("Add unit tests\nin tests/recipes.test.ts"),
+            "Add unit tests in tests/recipes.test.ts"
+        );
+    }
+}
