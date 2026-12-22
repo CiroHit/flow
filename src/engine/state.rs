@@ -22,6 +22,7 @@ pub struct RunControlState {
     pub cached_tokens: u64,
     pub completion_tokens: u64,
     pub reasoning_tokens: u64,
+    pub llm_ttft_ms: u64,
     pub last_bash_ok_cmd: Option<String>,
     pub edited_after_bash: bool,
     /// Bash command hint seen at ToolStart, not yet confirmed by ToolEnd.
@@ -49,10 +50,14 @@ impl RunControlState {
                 *completion_tokens,
                 *reasoning_tokens,
             ),
-            RunEvent::Thinking
-            | RunEvent::TextDelta(_)
-            | RunEvent::Error(_)
-            | RunEvent::Info(_) => {}
+            RunEvent::Info(msg) => {
+                if let Some(raw) = msg.strip_prefix("llm_ttft_ms=") {
+                    if let Ok(ms) = raw.trim().parse::<u64>() {
+                        self.llm_ttft_ms += ms;
+                    }
+                }
+            }
+            RunEvent::Thinking | RunEvent::TextDelta(_) | RunEvent::Error(_) => {}
         }
     }
 
@@ -104,11 +109,15 @@ mod tests {
         s.on_turn_start();
         s.on_usage(10, 4, 6, 2);
         s.on_usage(5, 1, 3, 1);
+        s.on_event(&RunEvent::Info("llm_ttft_ms=142".into()));
+        s.on_event(&RunEvent::Info("llm_ttft_ms=58".into()));
+        s.on_event(&RunEvent::Info("unrelated info".into()));
         assert_eq!(s.turns, 2);
         assert_eq!(s.prompt_tokens, 15);
         assert_eq!(s.cached_tokens, 5);
         assert_eq!(s.completion_tokens, 9);
         assert_eq!(s.reasoning_tokens, 3);
+        assert_eq!(s.llm_ttft_ms, 200);
     }
 
     #[test]

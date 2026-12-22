@@ -75,8 +75,14 @@ impl PhaseRunner for PiDevAdapter {
             if req.disable_mcp {
                 cmd.arg("--no-mcp");
             }
-            if req.tool_access.is_read_only() {
-                cmd.arg("--tools").arg("read");
+            match req.tool_access {
+                crate::runners::ToolAccess::ReadOnly => {
+                    cmd.arg("--tools").arg("read");
+                }
+                crate::runners::ToolAccess::PlanOnly => {
+                    cmd.arg("--tools").arg("read,write");
+                }
+                crate::runners::ToolAccess::Full => {}
             }
             if let Some(thinking) = &req.thinking {
                 cmd.arg("--thinking").arg(thinking);

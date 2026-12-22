@@ -185,7 +185,7 @@ async fn plan_phase_uses_readonly_tool_access_and_tail_goal() {
     assert_eq!(outcome, WorkflowOutcome::PlanOnly { remaining: 1 });
     assert_eq!(
         *seen_access.lock().expect("lock"),
-        Some(ToolAccess::ReadOnly)
+        Some(ToolAccess::PlanOnly)
     );
     let prompt = seen_prompt.lock().expect("lock").clone();
     let files_pos = prompt

@@ -344,6 +344,7 @@ async fn run_plan_phase(
     )
     .await?;
     timings.llm_total_ms += llm_started.elapsed().as_millis() as u64;
+    timings.llm_ttft_ms += stats.llm_ttft_ms;
     record_usage(ctx_opts, &stats);
     let mut total_stats = stats;
     if !plan_path.is_file() {
@@ -367,6 +368,7 @@ async fn run_plan_phase(
         )
         .await?;
         timings.llm_total_ms += retry_llm_started.elapsed().as_millis() as u64;
+        timings.llm_ttft_ms += retry_stats.llm_ttft_ms;
         record_usage(ctx_opts, &retry_stats);
         total_stats.prompt_tokens += retry_stats.prompt_tokens;
         total_stats.cached_tokens += retry_stats.cached_tokens;
@@ -679,6 +681,7 @@ async fn run_loop_and_handoff(
         )
         .await?;
         step_timings.llm_total_ms += llm_started.elapsed().as_millis() as u64;
+        step_timings.llm_ttft_ms += stats.llm_ttft_ms;
         drop(staged_dir);
         let step_elapsed = step_started.elapsed();
         prev_step_elapsed = Some(step_elapsed);
@@ -1135,6 +1138,7 @@ async fn run_complete_phase(
                         )
                         .await?;
                         complete_timings.llm_total_ms += llm_started.elapsed().as_millis() as u64;
+                        complete_timings.llm_ttft_ms += repair_stats.llm_ttft_ms;
                         record_usage(ctx_opts, &repair_stats);
                         total_stats.prompt_tokens += repair_stats.prompt_tokens;
                         total_stats.cached_tokens += repair_stats.cached_tokens;
@@ -1169,6 +1173,7 @@ async fn run_complete_phase(
         )
         .await?;
         complete_timings.llm_total_ms += llm_started.elapsed().as_millis() as u64;
+        complete_timings.llm_ttft_ms += stats.llm_ttft_ms;
         record_usage(ctx_opts, &stats);
         total_stats = stats;
     }
@@ -1358,7 +1363,7 @@ async fn invoke_phase(
             };
             (t, true, true, ToolAccess::Full)
         }
-        PhaseKind::Plan => (None, true, true, ToolAccess::ReadOnly),
+        PhaseKind::Plan => (None, true, true, ToolAccess::PlanOnly),
         PhaseKind::Handoff => (Some("off".to_string()), true, true, ToolAccess::Full),
         PhaseKind::Triage | PhaseKind::Complete => (None, false, false, ToolAccess::Full),
     };

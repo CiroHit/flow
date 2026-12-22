@@ -1,11 +1,20 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
 use flow::error::FlowError;
 use flow::runners::cli::GenericCliAdapter;
 use flow::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent, ToolAccess};
 use tempfile::tempdir;
 use tokio::sync::mpsc;
+
+/// Configure an adapter to invoke a temporary shell script via `bash <script>`
+/// so parallel tests on Linux never hit `ETXTBSY` (os error 26).
+fn use_script(adapter: &mut GenericCliAdapter, script: &Path) {
+    adapter.binary = PathBuf::from("bash");
+    adapter
+        .args_template
+        .insert(0, script.to_string_lossy().into_owned());
+}
 
 #[tokio::test]
 async fn generic_cli_adapter_captures_output_and_errors_and_timeout() {
@@ -16,12 +25,8 @@ async fn generic_cli_adapter_captures_output_and_errors_and_timeout() {
         "#!/usr/bin/env bash\necho \"ARG1=$1\"\necho \"ARG2=$2\"\necho \"warn stderr\" >&2\n",
     )
     .expect("write");
-    let mut perms = fs::metadata(&ok_script).expect("meta").permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&ok_script, perms).expect("chmod");
-
     let mut adapter = GenericCliAdapter::codex();
-    adapter.binary = ok_script;
+    use_script(&mut adapter, &ok_script);
 
     let (tx, mut rx) = mpsc::channel(16);
     let res = adapter
@@ -58,12 +63,8 @@ async fn generic_cli_adapter_captures_output_and_errors_and_timeout() {
     // Timeout test
     let slow_script = dir.path().join("slow.sh");
     fs::write(&slow_script, "#!/usr/bin/env bash\nsleep 1\n").expect("write");
-    let mut perms2 = fs::metadata(&slow_script).expect("meta").permissions();
-    perms2.set_mode(0o755);
-    fs::set_permissions(&slow_script, perms2).expect("chmod");
-
     let mut slow_adapter = GenericCliAdapter::opencode();
-    slow_adapter.binary = slow_script;
+    use_script(&mut slow_adapter, &slow_script);
     let (tx2, _rx2) = mpsc::channel(8);
     let err = slow_adapter
         .run_with_timeout(
@@ -88,16 +89,13 @@ async fn generic_cli_adapter_captures_output_and_errors_and_timeout() {
     assert!(matches!(err, FlowError::Runner(m) if m.contains("timed out")));
 }
 
-fn write_echo_script(dir: &std::path::Path) -> std::path::PathBuf {
+fn write_echo_script(dir: &Path) -> PathBuf {
     let script = dir.join("echo-args.sh");
     fs::write(
         &script,
         "#!/usr/bin/env bash\nfor a in \"$@\"; do echo \"ARG=$a\"; done\n",
     )
     .expect("write");
-    let mut perms = fs::metadata(&script).expect("meta").permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&script, perms).expect("chmod");
     script
 }
 
@@ -107,7 +105,7 @@ async fn generic_cli_adapter_omits_skip_permissions_in_readonly_allowlist_mode()
     let script = write_echo_script(dir.path());
 
     let mut adapter = GenericCliAdapter::agy();
-    adapter.binary = script;
+    use_script(&mut adapter, &script);
 
     let (tx, _rx) = mpsc::channel(16);
     let res = adapter
@@ -145,7 +143,7 @@ async fn generic_cli_adapter_skip_permissions_requires_explicit_opt_in() {
 
     // Default: opt-out — even in full-access mode the flag is never passed.
     let mut adapter = GenericCliAdapter::agy();
-    adapter.binary = script.clone();
+    use_script(&mut adapter, &script);
 
     let (tx, _rx) = mpsc::channel(16);
     let res = adapter
@@ -175,7 +173,7 @@ async fn generic_cli_adapter_skip_permissions_requires_explicit_opt_in() {
 
     // Explicit opt-in: the flag is passed in full-access mode.
     let mut opt_in = GenericCliAdapter::agy().with_allow_skip_permissions(true);
-    opt_in.binary = script;
+    use_script(&mut opt_in, &script);
 
     let (tx, _rx) = mpsc::channel(16);
     let res = opt_in
@@ -209,7 +207,7 @@ async fn generic_cli_adapter_reports_unsupported_params() {
     let script = write_echo_script(dir.path());
 
     let mut adapter = GenericCliAdapter::agy();
-    adapter.binary = script;
+    use_script(&mut adapter, &script);
 
     let (tx, mut rx) = mpsc::channel(16);
     adapter
@@ -257,12 +255,8 @@ async fn generic_cli_adapter_captures_usage_from_stderr_and_multiline_stdout() {
         "#!/usr/bin/env bash\necho 'hello'\necho '{\"usage\":{\"input_tokens\":120,\"output_tokens\":30,\"reasoning_tokens\":10,\"cached_tokens\":40}}' >&2\n",
     )
     .expect("write");
-    let mut perms = fs::metadata(&stderr_script).expect("meta").permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&stderr_script, perms).expect("chmod");
-
     let mut adapter = GenericCliAdapter::opencode();
-    adapter.binary = stderr_script;
+    use_script(&mut adapter, &stderr_script);
     let (tx, mut rx) = mpsc::channel(16);
     adapter
         .run(
@@ -307,12 +301,8 @@ async fn generic_cli_adapter_captures_usage_from_stderr_and_multiline_stdout() {
         "#!/usr/bin/env bash\ncat <<'EOF'\n{\n  \"stats\": {\n    \"input_tokens\": 250,\n    \"output_tokens\": 45,\n    \"cached_tokens\": 100\n  }\n}\nEOF\n",
     )
     .expect("write");
-    let mut perms2 = fs::metadata(&multi_script).expect("meta").permissions();
-    perms2.set_mode(0o755);
-    fs::set_permissions(&multi_script, perms2).expect("chmod");
-
     let mut adapter2 = GenericCliAdapter::agy();
-    adapter2.binary = multi_script;
+    use_script(&mut adapter2, &multi_script);
     let (tx2, mut rx2) = mpsc::channel(16);
     adapter2
         .run(

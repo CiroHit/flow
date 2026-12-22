@@ -1070,6 +1070,27 @@ impl PhaseRunner for NativeOpenAiRunner {
                         }
                     };
 
+                    if req.tool_access.is_plan_only() && name == "write_file" {
+                        let target = parsed_args
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .trim_start_matches("./");
+                        if target != "PLAN.md" {
+                            planned.push(PlannedCall::Immediate {
+                                id,
+                                name,
+                                hint: Some(target.to_string()),
+                                output: format!(
+                                    "ERROR: in plan mode write_file is restricted to PLAN.md (attempted '{target}')"
+                                ),
+                                is_err: true,
+                            });
+                            continue;
+                        }
+                    }
+
                     // Preserve full untruncated command/path hint for verify matching (PERF-11).
                     let hint = ["command", "path"]
                         .iter()
@@ -1322,18 +1343,18 @@ fn read_only_tool_names() -> &'static [&'static str] {
 
 /// Returns true when `name` is permitted by the given [`ToolAccess`] contract.
 pub fn tool_allowed(access: ToolAccess, name: &str) -> bool {
-    if !access.is_read_only() {
-        return true;
+    match access {
+        ToolAccess::Full => true,
+        ToolAccess::ReadOnly => read_only_tool_names().contains(&name),
+        ToolAccess::PlanOnly => read_only_tool_names().contains(&name) || name == "write_file",
     }
-    read_only_tool_names().contains(&name)
 }
 
 /// Filters a tool schema array down to the tool names permitted by [`ToolAccess`].
 pub fn filter_tool_definitions(defs: Value, access: ToolAccess) -> Value {
-    if !access.is_read_only() {
+    if matches!(access, ToolAccess::Full) {
         return defs;
     }
-    let allowed_names = read_only_tool_names();
     let items = defs.as_array().cloned().unwrap_or_default();
     Value::Array(
         items
@@ -1341,7 +1362,7 @@ pub fn filter_tool_definitions(defs: Value, access: ToolAccess) -> Value {
             .filter(|tool| {
                 tool.pointer("/function/name")
                     .and_then(Value::as_str)
-                    .map(|n| allowed_names.contains(&n))
+                    .map(|n| tool_allowed(access, n))
                     .unwrap_or(true)
             })
             .collect(),
@@ -1407,6 +1428,24 @@ mod native_runner_test {
         assert!(!tool_allowed(ToolAccess::ReadOnly, "edit_file"));
         assert!(!tool_allowed(ToolAccess::ReadOnly, "append_file"));
         assert!(!tool_allowed(ToolAccess::ReadOnly, "run_cmd"));
+    }
+
+    #[test]
+    fn plan_only_access_allows_readonly_and_write_file_only() {
+        assert!(tool_allowed(ToolAccess::PlanOnly, "read_file"));
+        assert!(tool_allowed(ToolAccess::PlanOnly, "list_files"));
+        assert!(tool_allowed(ToolAccess::PlanOnly, "grep"));
+        assert!(tool_allowed(ToolAccess::PlanOnly, "find"));
+        assert!(tool_allowed(ToolAccess::PlanOnly, "git_status"));
+        assert!(tool_allowed(ToolAccess::PlanOnly, "git_diff"));
+        assert!(tool_allowed(ToolAccess::PlanOnly, "write_file"));
+
+        assert!(!tool_allowed(ToolAccess::PlanOnly, "edit_file"));
+        assert!(!tool_allowed(ToolAccess::PlanOnly, "append_file"));
+        assert!(!tool_allowed(ToolAccess::PlanOnly, "run_cmd"));
+
+        let filtered = filter_tool_definitions(tool_definitions_json(), ToolAccess::PlanOnly);
+        assert_eq!(filtered.as_array().unwrap().len(), 7);
     }
 
     #[test]

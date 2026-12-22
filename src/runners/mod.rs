@@ -44,12 +44,19 @@ pub enum ToolAccess {
     Full,
     /// Read-only tool access (no mutations, no shell side effects).
     ReadOnly,
+    /// Planning tool access: read-only tools plus writing `PLAN.md` only.
+    PlanOnly,
 }
 
 impl ToolAccess {
     /// Returns `true` when the phase grants only read-only tool access.
     pub fn is_read_only(&self) -> bool {
         matches!(self, ToolAccess::ReadOnly)
+    }
+
+    /// Returns `true` when the phase grants read-only tools plus writing `PLAN.md`.
+    pub fn is_plan_only(&self) -> bool {
+        matches!(self, ToolAccess::PlanOnly)
     }
 }
 
