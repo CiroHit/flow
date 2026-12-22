@@ -317,7 +317,7 @@ async fn run_plan_phase(
     {
         prompt.push_str(&format!("\n\n## Context Layer\n{ctx_layer}"));
     }
-    if let Some(file_map) = repo_file_map(&opts.repo_dir, 120, goal).await {
+    if let Some(file_map) = repo_file_map(&opts.repo_dir, 120).await {
         prompt.push_str(&format!("\n\n## Repository Files\n{file_map}"));
     }
     if let Some(tail) = goal_tail {
@@ -1446,7 +1446,7 @@ async fn invoke_phase(
     res.map(|_| stats)
 }
 
-async fn repo_file_map(repo_dir: &Path, limit: usize, goal: &str) -> Option<String> {
+async fn repo_file_map(repo_dir: &Path, limit: usize) -> Option<String> {
     let mut child = tokio::process::Command::new("git")
         .arg("-C")
         .arg(repo_dir)
@@ -1475,11 +1475,15 @@ async fn repo_file_map(repo_dir: &Path, limit: usize, goal: &str) -> Option<Stri
     if files.is_empty() {
         return None;
     }
-    let ranked = crate::context::packer::rank_repo_files(&files, goal);
-    let shown: Vec<&str> = ranked.iter().copied().take(limit).collect();
+    // Deterministic alphabetical order (no goal-based ranking) so the PLAN
+    // prompt keeps a stable prefix for KV cache reuse across runs.
+    let total = files.len();
+    let mut sorted: Vec<&str> = files;
+    sorted.sort_unstable();
+    let shown: Vec<&str> = sorted.iter().copied().take(limit).collect();
     let mut text = shown.join("\n");
-    if files.len() > limit {
-        text.push_str(&format!("\n... ({} more files)", files.len() - limit));
+    if total > limit {
+        text.push_str(&format!("\n... ({} more files)", total - limit));
     }
     Some(text)
 }
