@@ -1,7 +1,7 @@
-use pi_flow::config::{Config, ProjectConfig, ResolvedConfig};
-use pi_flow::engine::router::PhaseRouter;
-use pi_flow::error::FlowError;
-use pi_flow::runners::PhaseKind;
+use flow::config::{Config, ProjectConfig, ResolvedConfig};
+use flow::engine::router::PhaseRouter;
+use flow::error::FlowError;
+use flow::runners::PhaseKind;
 
 #[test]
 fn routes_phases_to_configured_runners() {
@@ -123,7 +123,7 @@ fn profile_override_under_workflow_replaces_workflow_routing() {
         project_name: "my-app".into(),
     };
 
-    pi_flow::config::apply_profile_override(&mut resolved, Some("local-fast".into()))
+    flow::config::apply_profile_override(&mut resolved, Some("local-fast".into()))
         .expect("override");
 
     assert!(resolved.active_workflow.is_none());
@@ -141,19 +141,19 @@ fn profile_override_under_workflow_replaces_workflow_routing() {
 fn native_runner_receives_project_turn_cap_and_engine_check_stays_aligned() {
     let mut project = ProjectConfig::default();
     assert_eq!(
-        pi_flow::config::effective_max_turns_per_step(&project),
-        pi_flow::runners::native::DEFAULT_MAX_TOOL_TURNS
+        flow::config::effective_max_turns_per_step(&project),
+        flow::runners::native::DEFAULT_MAX_TOOL_TURNS
     );
 
     // Below default: project cap wins.
     project.max_turns_per_step = Some(7);
-    assert_eq!(pi_flow::config::effective_max_turns_per_step(&project), 7);
+    assert_eq!(flow::config::effective_max_turns_per_step(&project), 7);
 
     // Above the safety cap: clamped so runner stop and handoff stop stay aligned.
     project.max_turns_per_step = Some(usize::MAX);
     assert_eq!(
-        pi_flow::config::effective_max_turns_per_step(&project),
-        pi_flow::runners::native::MAX_TOOL_TURNS_SAFETY_CAP
+        flow::config::effective_max_turns_per_step(&project),
+        flow::runners::native::MAX_TOOL_TURNS_SAFETY_CAP
     );
 
     // Router construction with an explicit project cap still resolves native runners.
@@ -185,7 +185,7 @@ fn cli_workflow_override_routes_all_phases_to_workflow_profiles() {
         project_name: "my-app".into(),
     };
 
-    pi_flow::config::apply_workflow_override(&mut resolved, Some("agy".into()))
+    flow::config::apply_workflow_override(&mut resolved, Some("agy".into()))
         .expect("cli workflow override");
 
     // Default `agy` workflow: plan..handoff -> agy, complete -> local-fast.
@@ -203,7 +203,7 @@ fn cli_workflow_override_routes_all_phases_to_workflow_profiles() {
     assert_eq!(resolved.active_profile_name, "agy");
 
     // Unknown workflow on the CLI override fails clearly.
-    let err = pi_flow::config::apply_workflow_override(&mut resolved, Some("nope".into()))
+    let err = flow::config::apply_workflow_override(&mut resolved, Some("nope".into()))
         .expect_err("unknown workflow");
     assert!(err.to_string().contains("nope"));
 }
@@ -228,7 +228,7 @@ fn cli_phase_profile_overrides_route_plan_and_step_independently() {
     assert_eq!(router.for_phase(PhaseKind::Plan).name(), "agy");
 
     // `--plan-profile local-fast` rewires only the plan phase.
-    pi_flow::config::apply_phase_profile_overrides(&mut resolved, Some("local-fast".into()), None)
+    flow::config::apply_phase_profile_overrides(&mut resolved, Some("local-fast".into()), None)
         .expect("plan profile override");
     let router = PhaseRouter::from_config(&resolved).expect("router after plan override");
     assert_eq!(router.for_phase(PhaseKind::Plan).name(), "native:local");
@@ -245,7 +245,7 @@ fn cli_phase_profile_overrides_route_plan_and_step_independently() {
         project: ProjectConfig::default(),
         project_name: "my-app".into(),
     };
-    pi_flow::config::apply_phase_profile_overrides(&mut resolved, None, Some("agy".into()))
+    flow::config::apply_phase_profile_overrides(&mut resolved, None, Some("agy".into()))
         .expect("step profile override");
 
     let router = PhaseRouter::from_config(&resolved).expect("router after step override");
@@ -277,7 +277,7 @@ fn cli_phase_profile_overrides_without_workflow_route_plan_and_step_independentl
         project_name: "my-app".into(),
     };
 
-    pi_flow::config::apply_phase_profile_overrides(
+    flow::config::apply_phase_profile_overrides(
         &mut resolved,
         Some("agy".into()),
         Some("opencode-step".into()),
