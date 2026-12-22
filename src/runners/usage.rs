@@ -346,7 +346,8 @@ mod tests {
                 reasoning_tokens: 40,
             })
         );
-        let flat = r#"{"input_tokens":50,"output_tokens":15,"reasoning_tokens":5,"cached_tokens":10}"#;
+        let flat =
+            r#"{"input_tokens":50,"output_tokens":15,"reasoning_tokens":5,"cached_tokens":10}"#;
         assert_eq!(
             adapter.parse_usage_line(flat),
             Some(RunEvent::Usage {

@@ -169,7 +169,9 @@ impl RunStore {
                     "CREATE INDEX IF NOT EXISTS idx_phases_run_id ON phases(run_id)",
                     [],
                 )
-                .map_err(|e| FlowError::Config(format!("failed to create idx_phases_run_id: {e}")))?;
+                .map_err(|e| {
+                    FlowError::Config(format!("failed to create idx_phases_run_id: {e}"))
+                })?;
             }
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(|e| FlowError::Config(format!("failed to set user_version: {e}")))?;
@@ -506,7 +508,10 @@ impl RunStore {
         Ok(parts.join(" "))
     }
 
-    pub fn list_runs_with_summaries(&self, limit: usize) -> Result<Vec<RunHistoryEntry>, FlowError> {
+    pub fn list_runs_with_summaries(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<RunHistoryEntry>, FlowError> {
         let conn = self.lock_conn()?;
         let mut stmt = conn
             .prepare(
@@ -566,10 +571,7 @@ impl RunStore {
         let mut rows = stmt.query(params![limit as i64]).map_err(map_sql)?;
         while let Some(row) = rows.next().map_err(map_sql)? {
             let run_id: String = row.get(0).map_err(map_sql)?;
-            let is_new = entries
-                .last()
-                .map(|e| e.run.id != run_id)
-                .unwrap_or(true);
+            let is_new = entries.last().map(|e| e.run.id != run_id).unwrap_or(true);
 
             if is_new {
                 if let Some(last) = entries.last_mut() {

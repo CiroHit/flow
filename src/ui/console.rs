@@ -342,7 +342,10 @@ mod tests {
         assert!(!bash_matches_verify("cargo test | tail -5", "cargo test"));
 
         let short = "cargo test";
-        assert!(matches!(truncate_display_hint(short, 120), Cow::Borrowed("cargo test")));
+        assert!(matches!(
+            truncate_display_hint(short, 120),
+            Cow::Borrowed("cargo test")
+        ));
         let long_cmd = "cargo test --workspace --all-targets -- --nocapture --test-threads=1 && cargo clippy --all-targets -- -D warnings && echo done";
         assert!(long_cmd.len() > 120);
         let truncated = truncate_display_hint(long_cmd, 120);

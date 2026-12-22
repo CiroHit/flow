@@ -6,8 +6,7 @@ use std::process::Command;
 use flow::integrations::deploy::{execute_complete_pipeline_with_cache, run_git_push_with_tags};
 use flow::integrations::git::{
     commit_code_changes, commit_code_changes_opts, current_branch, ensure_workflow_branch,
-    has_dirty_code_changes, head_sha, last_commit_subjects, merge_workflow_branch,
-    status_snapshot,
+    has_dirty_code_changes, head_sha, last_commit_subjects, merge_workflow_branch, status_snapshot,
 };
 use tempfile::tempdir;
 
@@ -234,5 +233,8 @@ async fn complete_skips_verify_gate_on_clean_unchanged_head() {
     )
     .await
     .expect("run verify");
-    assert!(marker.exists(), "verify gate should have run on different HEAD");
+    assert!(
+        marker.exists(),
+        "verify gate should have run on different HEAD"
+    );
 }

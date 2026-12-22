@@ -538,14 +538,23 @@ async fn system_user_split_cache_prompt_and_thinking_mapping() {
         .await
         .expect("should succeed");
     let body1 = cap1.lock().await.clone().expect("captured body1");
-    assert!(body1.get("cache_prompt").is_none(), "cache_prompt must be omitted when None");
-    assert!(body1.get("reasoning_effort").is_none(), "reasoning_effort must be omitted for thinking=off");
+    assert!(
+        body1.get("cache_prompt").is_none(),
+        "cache_prompt must be omitted when None"
+    );
+    assert!(
+        body1.get("reasoning_effort").is_none(),
+        "reasoning_effort must be omitted for thinking=off"
+    );
     let msgs1 = body1["messages"].as_array().expect("messages array");
     assert_eq!(msgs1.len(), 2);
     assert_eq!(msgs1[0]["role"], "system");
     assert!(msgs1[0]["content"].as_str().unwrap().contains("Be brief."));
     assert_eq!(msgs1[1]["role"], "user");
-    assert!(msgs1[1]["content"].as_str().unwrap().starts_with("## Active Task"));
+    assert!(msgs1[1]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("## Active Task"));
 
     // 2. cache_prompt = Some(true) sends true; thinking = "minimal" maps to "low"
     let (url2, cap2) = spawn_mock_openai(MockMode::Direct).await;
@@ -575,8 +584,14 @@ async fn system_user_split_cache_prompt_and_thinking_mapping() {
         .await
         .expect("should succeed");
     let body2 = cap2.lock().await.clone().expect("captured body2");
-    assert_eq!(body2.get("cache_prompt").and_then(Value::as_bool), Some(true));
-    assert_eq!(body2.get("reasoning_effort").and_then(Value::as_str), Some("low"));
+    assert_eq!(
+        body2.get("cache_prompt").and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        body2.get("reasoning_effort").and_then(Value::as_str),
+        Some("low")
+    );
 
     // 3. thinking = None falls back to provider.reasoning_effort
     let (url3, cap3) = spawn_mock_openai(MockMode::Direct).await;
@@ -605,7 +620,10 @@ async fn system_user_split_cache_prompt_and_thinking_mapping() {
         .await
         .expect("should succeed");
     let body3 = cap3.lock().await.clone().expect("captured body3");
-    assert_eq!(body3.get("reasoning_effort").and_then(Value::as_str), Some("medium"));
+    assert_eq!(
+        body3.get("reasoning_effort").and_then(Value::as_str),
+        Some("medium")
+    );
     let msgs3 = body3["messages"].as_array().expect("messages array");
     assert_eq!(msgs3.len(), 1);
     assert_eq!(msgs3[0]["role"], "user");
@@ -618,10 +636,7 @@ async fn malformed_and_truncated_tool_args_return_explicit_error() {
         turn: Arc<AtomicUsize>,
         bodies: Arc<tokio::sync::Mutex<Vec<Value>>>,
     }
-    async fn handler(
-        State(state): State<ScriptedState>,
-        Json(body): Json<Value>,
-    ) -> Json<Value> {
+    async fn handler(State(state): State<ScriptedState>, Json(body): Json<Value>) -> Json<Value> {
         state.bodies.lock().await.push(body);
         let t = state.turn.fetch_add(1, Ordering::SeqCst);
         if t == 0 {
@@ -732,10 +747,7 @@ async fn parallel_readonly_preserves_order_dedups_and_invalidates_on_edit() {
         turn: Arc<AtomicUsize>,
         bodies: Arc<tokio::sync::Mutex<Vec<Value>>>,
     }
-    async fn handler(
-        State(state): State<ScriptedState>,
-        Json(body): Json<Value>,
-    ) -> Json<Value> {
+    async fn handler(State(state): State<ScriptedState>, Json(body): Json<Value>) -> Json<Value> {
         state.bodies.lock().await.push(body);
         let t = state.turn.fetch_add(1, Ordering::SeqCst);
         match t {
@@ -1000,10 +1012,7 @@ async fn sse_streaming_assembles_deltas_tool_calls_usage_and_ttft() {
         turn: Arc<AtomicUsize>,
         bodies: Arc<tokio::sync::Mutex<Vec<Value>>>,
     }
-    async fn handler(
-        State(state): State<SseState>,
-        Json(body): Json<Value>,
-    ) -> impl IntoResponse {
+    async fn handler(State(state): State<SseState>, Json(body): Json<Value>) -> impl IntoResponse {
         state.bodies.lock().await.push(body);
         let t = state.turn.fetch_add(1, Ordering::SeqCst);
         let payload = if t == 0 {
@@ -1107,11 +1116,19 @@ async fn sse_streaming_assembles_deltas_tool_calls_usage_and_ttft() {
                 cached_tokens,
                 completion_tokens,
                 reasoning_tokens,
-            } => usage_events.push((prompt_tokens, cached_tokens, completion_tokens, reasoning_tokens)),
+            } => usage_events.push((
+                prompt_tokens,
+                cached_tokens,
+                completion_tokens,
+                reasoning_tokens,
+            )),
             _ => {}
         }
     }
-    assert!(saw_thinking, "expected RunEvent::Thinking from reasoning_content");
+    assert!(
+        saw_thinking,
+        "expected RunEvent::Thinking from reasoning_content"
+    );
     assert_eq!(text_deltas, vec!["Stream ", "complete!"]);
     assert_eq!(ttft_events, 2, "expected llm_ttft_ms event for each turn");
     assert_eq!(usage_events, vec![(100, 40, 25, 10), (150, 0, 12, 0)]);

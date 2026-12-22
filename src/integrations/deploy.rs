@@ -225,9 +225,12 @@ pub async fn execute_complete_pipeline_with_cache(
                     color::tool("> [archive] archiving spec to docs/specs/")
                 );
                 let repo = repo_dir.to_path_buf();
-                let archived = tokio::task::spawn_blocking(move || archive_plan_to_spec(&repo, false))
-                    .await
-                    .map_err(|e| FlowError::Runner(format!("archive task join error: {e}")))??;
+                let archived =
+                    tokio::task::spawn_blocking(move || archive_plan_to_spec(&repo, false))
+                        .await
+                        .map_err(|e| {
+                            FlowError::Runner(format!("archive task join error: {e}"))
+                        })??;
                 if let Some(spec_path) = archived {
                     let rel = spec_path
                         .strip_prefix(repo_dir)
@@ -354,7 +357,10 @@ pub async fn execute_complete_pipeline_with_cache(
                                 follow_tags = true;
                                 println!(
                                     "{}",
-                                    color::tool(&format!("> [version] {} ({reason})", level.as_str()))
+                                    color::tool(&format!(
+                                        "> [version] {} ({reason})",
+                                        level.as_str()
+                                    ))
                                 );
                                 println!(
                                     "{}",

@@ -191,9 +191,7 @@ async fn plan_phase_uses_readonly_tool_access_and_tail_goal() {
     let files_pos = prompt
         .find("## Repository Files")
         .expect("repo files section");
-    let goal_pos = prompt
-        .find("UNIQUE_TAIL_GOAL_MARKER")
-        .expect("goal marker");
+    let goal_pos = prompt.find("UNIQUE_TAIL_GOAL_MARKER").expect("goal marker");
     assert!(
         goal_pos > files_pos,
         "goal should appear after Repository Files"

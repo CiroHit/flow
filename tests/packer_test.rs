@@ -192,12 +192,7 @@ fn ranks_source_before_docs_and_surfaces_files_named_in_the_goal() {
 fn truncates_multibyte_utf8_files_cleanly_in_single_pass() {
     let dir = tempdir().expect("tempdir");
     fs::create_dir_all(dir.path().join("src")).expect("mkdir");
-    let content = format!(
-        "{}{}{}",
-        "α".repeat(500),
-        "β".repeat(500),
-        "ω".repeat(500)
-    );
+    let content = format!("{}{}{}", "α".repeat(500), "β".repeat(500), "ω".repeat(500));
     fs::write(dir.path().join("src/utf8.txt"), &content).expect("write");
 
     let plan = parse_plan("- [ ] **T1**: Check utf8 | Files: `src/utf8.txt` | Verify: `true`\n");
@@ -225,11 +220,7 @@ fn packs_static_prefix_and_sorted_files_before_dynamic_tail() {
     fs::create_dir_all(dir.path().join("src")).expect("mkdir");
     fs::write(dir.path().join("src/zeta.rs"), "pub fn zeta() {}\n").expect("write zeta");
     fs::write(dir.path().join("src/alpha.rs"), "pub fn alpha() {}\n").expect("write alpha");
-    fs::write(
-        dir.path().join("PROGRESS.md"),
-        "earlier\nNext task: T1\n",
-    )
-    .expect("write progress");
+    fs::write(dir.path().join("PROGRESS.md"), "earlier\nNext task: T1\n").expect("write progress");
 
     let plan = parse_plan(
         "- [ ] **T1**: Update files | Files: `src/zeta.rs`, `src/alpha.rs` | Verify: `cargo test`\n",
@@ -259,7 +250,10 @@ fn packs_static_prefix_and_sorted_files_before_dynamic_tail() {
 
     assert!(base_pos < rules_pos);
     assert!(rules_pos < alpha_pos);
-    assert!(alpha_pos < zeta_pos, "files must be emitted in sorted order");
+    assert!(
+        alpha_pos < zeta_pos,
+        "files must be emitted in sorted order"
+    );
     assert!(zeta_pos < progress_pos);
     assert!(progress_pos < task_pos);
     assert!(task_pos < feedback_pos);

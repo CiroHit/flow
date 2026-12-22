@@ -211,7 +211,13 @@ fn store_phase_timings_accumulate() {
     let store = RunStore::open(&db_path).expect("open");
 
     let run = store
-        .create_run("timing-app", "/tmp/timing", Some("Measure"), "full", "running")
+        .create_run(
+            "timing-app",
+            "/tmp/timing",
+            Some("Measure"),
+            "full",
+            "running",
+        )
         .expect("create run");
     let phase_id = store
         .record_phase_start(&run.id, "step", "native")
@@ -268,7 +274,13 @@ fn store_list_runs_with_summaries_matches_single_run_and_handles_empty() {
         .create_run("empty-app", "/tmp/empty", None, "plan", "completed")
         .expect("create empty run");
     let run_rich = store
-        .create_run("rich-app", "/tmp/rich", Some("Ship it"), "full", "completed")
+        .create_run(
+            "rich-app",
+            "/tmp/rich",
+            Some("Ship it"),
+            "full",
+            "completed",
+        )
         .expect("create rich run");
 
     let p_plan = store
@@ -311,7 +323,11 @@ fn store_list_runs_with_summaries_matches_single_run_and_handles_empty() {
 
     for entry in &entries {
         let expected = store.phase_summary(&entry.run.id).expect("phase_summary");
-        assert_eq!(entry.phase_summary, expected, "mismatch for {}", entry.run.id);
+        assert_eq!(
+            entry.phase_summary, expected,
+            "mismatch for {}",
+            entry.run.id
+        );
     }
 
     let empty_entry = entries
@@ -326,5 +342,7 @@ fn store_list_runs_with_summaries_matches_single_run_and_handles_empty() {
         .expect("rich entry");
     assert!(rich_entry.phase_summary.contains("plan:1"));
     assert!(rich_entry.phase_summary.contains("step:1/2"));
-    assert!(rich_entry.phase_summary.contains("t=pack:12ms,llm:340ms,verify:90ms"));
+    assert!(rich_entry
+        .phase_summary
+        .contains("t=pack:12ms,llm:340ms,verify:90ms"));
 }

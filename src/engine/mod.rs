@@ -176,7 +176,13 @@ pub async fn run_workflow_with_router(
     }
 
     if opts.mode == WorkflowMode::CompleteOnly {
-        run_complete_phase(&opts, &ctx_opts, router.for_phase(PhaseKind::Complete), None).await?;
+        run_complete_phase(
+            &opts,
+            &ctx_opts,
+            router.for_phase(PhaseKind::Complete),
+            None,
+        )
+        .await?;
         return Ok(WorkflowOutcome::CompletedWithDeploy { steps_run: 0 });
     }
 
@@ -1387,10 +1393,9 @@ async fn repo_file_map(repo_dir: &Path, limit: usize, goal: &str) -> Option<Stri
         .ok()?;
     let stdout_fut = crate::runners::tools::drain_limited(child.stdout.take(), 256 * 1024);
     let wait_fut = child.wait();
-    let (stdout, status) = tokio::time::timeout(
-        Duration::from_secs(15),
-        async { (stdout_fut.await, wait_fut.await) },
-    )
+    let (stdout, status) = tokio::time::timeout(Duration::from_secs(15), async {
+        (stdout_fut.await, wait_fut.await)
+    })
     .await
     .ok()?;
     if !status.ok()?.success() {

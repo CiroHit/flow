@@ -281,7 +281,10 @@ pub async fn execute_tool_with_pre_exec(
                 .and_then(Value::as_u64)
                 .map(|v| (v as usize).max(1))
                 .unwrap_or(1);
-            let limit = args.get("limit").and_then(Value::as_u64).map(|v| v as usize);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize);
             let repo = repo_dir.to_path_buf();
             tokio::task::spawn_blocking(move || {
                 let path = safe_resolve_path(&repo, &rel)?;
@@ -306,15 +309,13 @@ pub async fn execute_tool_with_pre_exec(
                 };
                 let body = slice.join("\n");
                 let mut truncated = false;
-                let mut char_count = 0usize;
                 let mut cutoff = body.len();
-                for (idx, _) in body.char_indices() {
+                for (char_count, (idx, _)) in body.char_indices().enumerate() {
                     if char_count == max_chars {
                         cutoff = idx;
                         truncated = true;
                         break;
                     }
-                    char_count += 1;
                 }
                 let out = if truncated {
                     format!("{header}{}\n...[truncated]", &body[..cutoff])
@@ -450,9 +451,7 @@ pub async fn execute_tool_with_pre_exec(
                 .ok_or_else(|| FlowError::Usage("grep requires 'pattern'".into()))?
                 .to_string();
             if pattern.is_empty() {
-                return Err(FlowError::Usage(
-                    "grep requires non-empty 'pattern'".into(),
-                ));
+                return Err(FlowError::Usage("grep requires non-empty 'pattern'".into()));
             }
             let rel = args
                 .get("path")
@@ -905,7 +904,14 @@ mod tests {
             .iter()
             .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
             .collect();
-        for expected in ["read_file", "edit_file", "grep", "find", "write_file", "run_cmd"] {
+        for expected in [
+            "read_file",
+            "edit_file",
+            "grep",
+            "find",
+            "write_file",
+            "run_cmd",
+        ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
     }
@@ -942,11 +948,7 @@ mod tests {
     #[test]
     fn edit_file_replaces_unique_match_and_rejects_missing_or_ambiguous() {
         let dir = tempdir().expect("tempdir");
-        fs::write(
-            dir.path().join("a.txt"),
-            "alpha\nbeta\ngamma\ndup\ndup\n",
-        )
-        .expect("write");
+        fs::write(dir.path().join("a.txt"), "alpha\nbeta\ngamma\ndup\ndup\n").expect("write");
 
         let ok = execute_tool(
             dir.path(),
@@ -1007,12 +1009,11 @@ mod tests {
         .expect("grep");
         assert_eq!(grep_out, "src/main.rs:2: // Needle");
 
-        let find_out = execute_tool(dir.path(), "find", &json!({ "query": "main" }))
-            .expect("find");
+        let find_out = execute_tool(dir.path(), "find", &json!({ "query": "main" })).expect("find");
         assert_eq!(find_out, "src/main.rs");
 
-        let find_skip = execute_tool(dir.path(), "find", &json!({ "query": "pkg" }))
-            .expect("find skip");
+        let find_skip =
+            execute_tool(dir.path(), "find", &json!({ "query": "pkg" })).expect("find skip");
         assert_eq!(find_skip, "no matches");
     }
 }

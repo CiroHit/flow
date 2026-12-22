@@ -369,7 +369,7 @@ fn file_rank(path: &str, goal_lc: &str) -> u8 {
     const GENERIC_STEMS: [&str; 10] = [
         "index", "main", "test", "tests", "readme", "config", "utils", "types", "setup", "mod",
     ];
-    const LOW_VALUE_DIRS: &'static [&'static str] = &[
+    const LOW_VALUE_DIRS: &[&str] = &[
         "/docs/",
         "/doc/",
         "/experiments/",

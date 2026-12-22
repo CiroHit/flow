@@ -73,7 +73,13 @@ async fn run_hook_with_timeout(hook: &HookConfig, timeout: Option<Duration>) -> 
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
-            return failure_outcome(hook, None, false, format!("spawn failed: {e}"), String::new())
+            return failure_outcome(
+                hook,
+                None,
+                false,
+                format!("spawn failed: {e}"),
+                String::new(),
+            )
         }
     };
 
@@ -114,7 +120,13 @@ async fn run_hook_with_timeout(hook: &HookConfig, timeout: Option<Duration>) -> 
     let status = match status {
         Ok(status) => status,
         Err(e) => {
-            return failure_outcome(hook, None, false, format!("wait failed: {e}"), String::new())
+            return failure_outcome(
+                hook,
+                None,
+                false,
+                format!("wait failed: {e}"),
+                String::new(),
+            )
         }
     };
 

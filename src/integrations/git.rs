@@ -28,14 +28,15 @@ pub(crate) async fn run_git_async(
     let wait_fut = child.wait();
 
     let joined = async { (stdout_fut.await, stderr_fut.await, wait_fut.await) };
-    let (stdout, stderr, status) = tokio::time::timeout(GIT_TIMEOUT, joined)
-        .await
-        .map_err(|_| {
-            FlowError::Integration(
-                "git",
-                format!("git {:?} timed out after {}s", args, GIT_TIMEOUT.as_secs()),
-            )
-        })?;
+    let (stdout, stderr, status) =
+        tokio::time::timeout(GIT_TIMEOUT, joined)
+            .await
+            .map_err(|_| {
+                FlowError::Integration(
+                    "git",
+                    format!("git {:?} timed out after {}s", args, GIT_TIMEOUT.as_secs()),
+                )
+            })?;
     let status = status
         .map_err(|e| FlowError::Integration("git", format!("failed to wait for git: {e}")))?;
 
@@ -89,9 +90,11 @@ pub async fn status_snapshot_async(
 }
 
 pub async fn has_dirty_code_changes_async(repo_dir: &Path) -> Result<bool, FlowError> {
-    Ok(status_snapshot_async(repo_dir, is_git_repo_async(repo_dir).await)
-        .await?
-        .has_code_changes)
+    Ok(
+        status_snapshot_async(repo_dir, is_git_repo_async(repo_dir).await)
+            .await?
+            .has_code_changes,
+    )
 }
 
 fn parse_status_porcelain(out: &str) -> GitStatusSnapshot {

@@ -215,7 +215,11 @@ async fn consume_sse_stream_bytes(
         let chunk = match next_chunk {
             Ok(Some(bytes)) => bytes,
             Ok(None) => break,
-            Err(e) => return Err(FlowError::Runner(format!("provider stream read error: {e}"))),
+            Err(e) => {
+                return Err(FlowError::Runner(format!(
+                    "provider stream read error: {e}"
+                )))
+            }
         };
 
         byte_buf.extend_from_slice(&chunk);
@@ -691,7 +695,8 @@ pub fn prune_old_tool_results(
         let char_len = content.chars().count();
         if char_len > max_chars {
             let label = &old_calls[&id];
-            msg["content"] = Value::String(format!("[output truncated: {label}, {char_len} chars]"));
+            msg["content"] =
+                Value::String(format!("[output truncated: {label}, {char_len} chars]"));
             pruned_ids.insert(id);
         }
     }
@@ -843,7 +848,9 @@ impl NativeOpenAiRunner {
                         return parse_non_stream_json_turn(&val, ttft);
                     }
                     let txt = resp.text().await.unwrap_or_default();
-                    if *use_streaming && *send_stream_options && error_mentions_stream_options(status, &txt)
+                    if *use_streaming
+                        && *send_stream_options
+                        && error_mentions_stream_options(status, &txt)
                     {
                         *send_stream_options = false;
                         continue;
@@ -1025,10 +1032,7 @@ impl PhaseRunner for NativeOpenAiRunner {
                         continue;
                     }
 
-                    let raw_args = func
-                        .get("arguments")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
+                    let raw_args = func.get("arguments").and_then(Value::as_str).unwrap_or("");
                     let parsed_args = if raw_args.trim().is_empty() {
                         if finish_reason == "length" {
                             planned.push(PlannedCall::Immediate {
@@ -1136,8 +1140,9 @@ impl PhaseRunner for NativeOpenAiRunner {
                                 }
                             }
                             let batch = &planned[batch_start..i];
-                            let mut batch_outputs: Vec<Option<(String, String, bool, Option<ReadFileCacheKey>)>> =
-                                vec![None; batch.len()];
+                            type BatchOutput =
+                                Option<(String, String, bool, Option<ReadFileCacheKey>)>;
+                            let mut batch_outputs: Vec<BatchOutput> = vec![None; batch.len()];
                             let mut join_set = JoinSet::new();
 
                             for (offset, call) in batch.iter().enumerate() {
