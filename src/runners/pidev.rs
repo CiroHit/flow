@@ -58,7 +58,8 @@ impl PhaseRunner for PiDevAdapter {
                 .current_dir(&req.repo_dir)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
 
             if let Some(model) = &self.model {
                 cmd.arg("--model").arg(model);

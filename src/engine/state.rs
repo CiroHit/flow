@@ -30,6 +30,9 @@ pub struct RunControlState {
     pub tools_ms: u64,
     pub last_bash_ok_cmd: Option<String>,
     pub edited_after_bash: bool,
+    /// Non-empty when an engine-level guardrail (turn cap or tool-loop breaker)
+    /// aborted the runner early.
+    pub abort_reason: Option<String>,
     /// Bash command hint seen at ToolStart, not yet confirmed by ToolEnd.
     pending_bash_cmd: Option<String>,
     /// Set at TurnStart; consumed by the first Thinking/TextDelta/ToolStart.
@@ -38,7 +41,19 @@ pub struct RunControlState {
     turn_ttft_measured: bool,
     /// ToolStart timestamps per tool name, awaiting ToolEnd.
     tool_started_at: HashMap<String, Instant>,
+    /// Recent non-edit tool invocations `(tool, normalized_hint)` since the last edit/write,
+    /// used to detect repetitive tool-call loops across any runner.
+    recent_non_edit_tools: Vec<(String, String)>,
 }
+
+/// Maximum number of non-edit tool calls kept in the sliding window for loop detection.
+const TOOL_LOOP_WINDOW: usize = 24;
+/// Consecutive identical single-tool calls (without edits) that trip the breaker.
+const SINGLE_TOOL_LOOP_REPEATS: usize = 4;
+/// Consecutive identical multi-tool cycles (period 2..=6, without edits) that trip the breaker.
+const CYCLE_TOOL_LOOP_REPEATS: usize = 3;
+/// Maximum cycle length checked by the tool-loop breaker.
+const MAX_TOOL_LOOP_PERIOD: usize = 6;
 
 impl RunControlState {
     pub fn on_turn_start(&mut self) {
@@ -93,11 +108,77 @@ impl RunControlState {
         self.record_ttft();
         self.tool_started_at
             .insert(tool.to_string(), Instant::now());
-        if is_shell_tool(tool) {
-            self.pending_bash_cmd = hint.map(String::from);
-        } else if is_edit_tool(tool) && self.last_bash_ok_cmd.is_some() {
-            self.edited_after_bash = true;
+        if is_edit_tool(tool) {
+            self.recent_non_edit_tools.clear();
+            if self.last_bash_ok_cmd.is_some() {
+                self.edited_after_bash = true;
+            }
+        } else {
+            let norm_hint = hint
+                .map(|h| h.split_whitespace().collect::<Vec<_>>().join(" "))
+                .unwrap_or_default();
+            self.recent_non_edit_tools
+                .push((tool.to_string(), norm_hint));
+            if self.recent_non_edit_tools.len() > TOOL_LOOP_WINDOW {
+                let excess = self.recent_non_edit_tools.len() - TOOL_LOOP_WINDOW;
+                self.recent_non_edit_tools.drain(..excess);
+            }
+            if is_shell_tool(tool) {
+                self.pending_bash_cmd = hint.map(String::from);
+            }
         }
+    }
+
+    /// Detects repetitive non-edit tool-call loops at the tail of `recent_non_edit_tools`:
+    /// - Period 1: the exact same `(tool, hint)` repeated `SINGLE_TOOL_LOOP_REPEATS` times.
+    /// - Period 2..=6: the exact same sequence repeated `CYCLE_TOOL_LOOP_REPEATS` times.
+    pub fn detect_tool_loop(&self) -> Option<String> {
+        let n = self.recent_non_edit_tools.len();
+        if n >= SINGLE_TOOL_LOOP_REPEATS {
+            let last = &self.recent_non_edit_tools[n - 1];
+            if self.recent_non_edit_tools[n - SINGLE_TOOL_LOOP_REPEATS..n]
+                .iter()
+                .all(|item| item == last)
+            {
+                return Some(format!(
+                    "tool-call loop detected: '{}' repeated {}x without edits",
+                    last.0, SINGLE_TOOL_LOOP_REPEATS
+                ));
+            }
+        }
+        let max_period = MAX_TOOL_LOOP_PERIOD.min(n / CYCLE_TOOL_LOOP_REPEATS);
+        for period in 2..=max_period {
+            let tail = &self.recent_non_edit_tools[n - period..n];
+            let mut all_match = true;
+            for r in 1..CYCLE_TOOL_LOOP_REPEATS {
+                let start = n - period * (r + 1);
+                if &self.recent_non_edit_tools[start..start + period] != tail {
+                    all_match = false;
+                    break;
+                }
+            }
+            if all_match {
+                let seq: Vec<&str> = tail.iter().map(|(t, _)| t.as_str()).collect();
+                return Some(format!(
+                    "tool-call loop detected: [{}] repeated {}x without edits",
+                    seq.join(" -> "),
+                    CYCLE_TOOL_LOOP_REPEATS
+                ));
+            }
+        }
+        None
+    }
+
+    /// Returns an abort reason when either the live turn cap is exceeded or a
+    /// non-edit tool-call loop is detected.
+    pub fn check_abort(&self, max_turns: usize) -> Option<String> {
+        if self.turns > max_turns {
+            return Some(format!(
+                "live turn cap exceeded ({} > {max_turns})",
+                self.turns
+            ));
+        }
+        self.detect_tool_loop()
     }
 
     pub fn on_tool_end(&mut self, tool: &str, is_error: bool) {
@@ -337,5 +418,51 @@ mod tests {
             assert_eq!(s.last_bash_ok_cmd, None);
             assert!(!is_already_verified(&s, "cargo test"));
         }
+    }
+
+    #[test]
+    fn detects_repeated_single_tool_and_multi_tool_cycles_and_resets_on_edit() {
+        // Period-1 loop: 3 identical reads are allowed; 4th trips breaker.
+        let mut s = RunControlState::default();
+        for _ in 0..3 {
+            s.on_tool_start("read", Some("src/engine/mod.rs"));
+            assert!(s.detect_tool_loop().is_none());
+        }
+        s.on_tool_start("read", Some("src/engine/mod.rs"));
+        assert!(s
+            .detect_tool_loop()
+            .as_deref()
+            .is_some_and(|m| m.contains("read")));
+
+        // An edit resets the window cleanly.
+        s.on_tool_start("edit", Some("src/engine/mod.rs"));
+        assert!(s.detect_tool_loop().is_none());
+
+        // Multi-tool cycle: [read, read, read, bash] repeated 3x trips breaker.
+        let mut s2 = RunControlState::default();
+        for cycle in 0..3 {
+            for _ in 0..3 {
+                s2.on_tool_start("read", Some("src/engine/mod.rs"));
+            }
+            s2.on_tool_start("bash", Some("cargo check --lib"));
+            if cycle < 2 {
+                assert!(s2.detect_tool_loop().is_none());
+            }
+        }
+        assert!(s2
+            .detect_tool_loop()
+            .as_deref()
+            .is_some_and(|m| m.contains("read -> read -> read -> bash")));
+
+        // Live turn cap check.
+        let mut s3 = RunControlState::default();
+        s3.on_turn_start();
+        s3.on_turn_start();
+        assert!(s3.check_abort(2).is_none());
+        s3.on_turn_start();
+        assert!(s3
+            .check_abort(2)
+            .as_deref()
+            .is_some_and(|m| m.contains("live turn cap exceeded")));
     }
 }

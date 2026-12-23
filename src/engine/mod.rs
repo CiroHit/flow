@@ -705,6 +705,12 @@ async fn run_loop_and_handoff(
                 stats.tool_calls
             ))
         );
+        if let Some(reason) = &stats.abort_reason {
+            eprintln!(
+                "{}",
+                color::warn(&format!("Step {i} stopped early by guardrail: {reason}"))
+            );
+        }
 
         let max_turns = effective_max_turns_per_step(&ctx_opts.project_config);
         let exceeded_turn_cap = stats.turns > max_turns;
@@ -1410,12 +1416,29 @@ async fn invoke_phase(
 ) -> Result<RunControlState, FlowError> {
     let (tx, mut rx) = mpsc::channel::<RunEvent>(512);
     let (ui_tx, ui_rx) = mpsc::channel::<RunEvent>(512);
+    let (abort_tx, abort_rx) = tokio::sync::oneshot::channel::<String>();
+    let effective_turn_cap = crate::runners::native::resolve_max_tool_turns(max_turns);
     let ui_task = spawn_console_renderer(ui_rx);
     let state_task = tokio::spawn(async move {
         let mut state = RunControlState::default();
+        let mut abort_tx = Some(abort_tx);
         while let Some(ev) = rx.recv().await {
             state.on_event(&ev);
             let _ = ui_tx.send(ev).await;
+            if abort_tx.is_some() {
+                if let Some(reason) = state.check_abort(effective_turn_cap) {
+                    state.abort_reason = Some(reason.clone());
+                    let _ = ui_tx
+                        .send(RunEvent::Info(format!(
+                            "guardrail triggered: {reason}; stopping runner early"
+                        )))
+                        .await;
+                    if let Some(sender) = abort_tx.take() {
+                        let _ = sender.send(reason);
+                    }
+                    break;
+                }
+            }
         }
         state
     });
@@ -1445,10 +1468,20 @@ async fn invoke_phase(
         timeout_sec: opts.timeout_sec,
         max_turns,
     };
-    let res = runner.run(req, tx).await;
-    let stats = state_task.await.unwrap_or_default();
+    let aborted = tokio::select! {
+        res = runner.run(req, tx) => {
+            let stats = state_task.await.unwrap_or_default();
+            let _ = ui_task.await;
+            return res.map(|_| stats);
+        }
+        Ok(reason) = abort_rx => reason,
+    };
+    let mut stats = state_task.await.unwrap_or_default();
     let _ = ui_task.await;
-    res.map(|_| stats)
+    if stats.abort_reason.is_none() {
+        stats.abort_reason = Some(aborted);
+    }
+    Ok(stats)
 }
 
 async fn repo_file_map(repo_dir: &Path, limit: usize) -> Option<String> {

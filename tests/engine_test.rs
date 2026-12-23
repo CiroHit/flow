@@ -865,3 +865,84 @@ async fn dirty_tree_for_pending_task_skips_reconcile_commit() {
         "pending task file should remain in working tree"
     );
 }
+
+#[tokio::test]
+async fn circuit_breaker_aborts_infinite_tool_loop_and_auto_verifies() {
+    struct LoopingRunner;
+
+    impl PhaseRunner for LoopingRunner {
+        fn name(&self) -> &str {
+            "looping-mock"
+        }
+
+        fn run<'a>(
+            &'a self,
+            req: PhaseRequest,
+            events: mpsc::Sender<RunEvent>,
+        ) -> BoxFuture<'a, Result<PhaseResult, FlowError>> {
+            Box::pin(async move {
+                // Simulate an agent that already wrote the expected file, then gets
+                // stuck repeating read -> bash forever without exiting.
+                std::fs::write(req.repo_dir.join("done.txt"), "ok\n").expect("write done.txt");
+                loop {
+                    let _ = events.send(RunEvent::TurnStart).await;
+                    let _ = events
+                        .send(RunEvent::ToolStart {
+                            tool: "read".into(),
+                            hint: Some("src/engine/mod.rs".into()),
+                        })
+                        .await;
+                    let _ = events
+                        .send(RunEvent::ToolEnd {
+                            tool: "read".into(),
+                            is_error: false,
+                        })
+                        .await;
+                    let _ = events
+                        .send(RunEvent::ToolStart {
+                            tool: "bash".into(),
+                            hint: Some("test -f done.txt".into()),
+                        })
+                        .await;
+                    let _ = events
+                        .send(RunEvent::ToolEnd {
+                            tool: "bash".into(),
+                            is_error: false,
+                        })
+                        .await;
+                    tokio::task::yield_now().await;
+                }
+            })
+        }
+    }
+
+    let dir = tempdir().expect("tempdir");
+    fs::write(
+        dir.path().join("PLAN.md"),
+        "# Plan\n\n- [ ] **T1**: Create done.txt | Files: `done.txt` | Verify: `test -f done.txt`\n",
+    )
+    .expect("write PLAN.md");
+
+    let mut opts = usage_runner_opts(dir.path());
+    opts.max_steps = 1;
+    let router = flow::engine::router_from_single(Arc::new(LoopingRunner));
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        flow::engine::run_workflow_with_router(
+            opts,
+            flow::engine::ContextOptions::default(),
+            &router,
+        ),
+    )
+    .await
+    .expect("circuit breaker must stop infinite loop promptly")
+    .expect("step should complete via verify after guardrail stop");
+
+    assert_eq!(
+        outcome,
+        WorkflowOutcome::Completed {
+            steps_run: 1,
+            remaining: 0,
+        }
+    );
+}
