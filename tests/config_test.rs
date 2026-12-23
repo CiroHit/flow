@@ -263,10 +263,10 @@ fn upgrade_global_config_preserves_custom_providers_and_profiles() {
     fs::write(
         &cfg_path,
         r#"
-[providers.parmenide]
+[providers.custom]
 type = "openai-compat"
-base_url = "http://192.168.1.106:8002/v1"
-model = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+base_url = "http://127.0.0.1:8002/v1"
+model = "local-model"
 context_window = 131072
 max_prompt_tokens = 28000
 
@@ -281,10 +281,10 @@ max_files_per_step = 3
     assert!(notes.iter().any(|n| n.contains("agy")));
 
     let resolved = load_resolved_config(Some(&cfg_path), dir.path()).expect("reload");
-    assert!(resolved.global.providers.contains_key("parmenide"));
+    assert!(resolved.global.providers.contains_key("custom"));
     assert_eq!(
-        resolved.global.providers["parmenide"].base_url,
-        "http://192.168.1.106:8002/v1"
+        resolved.global.providers["custom"].base_url,
+        "http://127.0.0.1:8002/v1"
     );
     assert!(resolved.global.profiles.contains_key("agy"));
     assert!(resolved.global.workflows.contains_key("local"));
