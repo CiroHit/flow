@@ -7,8 +7,10 @@ use flow::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent, ToolAccess};
 use tempfile::tempdir;
 use tokio::sync::mpsc;
 
-/// Write an executable script atomically (write -> sync_all -> chmod -> rename)
-/// to avoid Linux ETXTBSY ("Text file busy") races under parallel test execution.
+/// Serializes mock-script creation + spawn within this test binary so parallel
+/// threads can never trigger Linux ETXTBSY ("Text file busy") across fork/exec.
+static SCRIPT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn write_exec_script(path: &std::path::Path, content: &str) {
     use std::io::Write;
     let tmp = path.with_extension("tmp");
@@ -24,6 +26,7 @@ fn write_exec_script(path: &std::path::Path, content: &str) {
 
 #[tokio::test]
 async fn streams_ndjson_events_and_handles_non_json_lines() {
+    let _guard = SCRIPT_TEST_LOCK.lock().await;
     let dir = tempdir().expect("tempdir");
     let script = dir.path().join("mock-pi.sh");
     let dir_path = dir.path().display().to_string();
@@ -87,6 +90,7 @@ echo '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","d
 
 #[tokio::test]
 async fn propagates_nonzero_exit_code_and_error_event() {
+    let _guard = SCRIPT_TEST_LOCK.lock().await;
     let dir = tempdir().expect("tempdir");
     let script = dir.path().join("mock-pi-fail.sh");
     write_exec_script(
@@ -132,6 +136,7 @@ exit 7
 
 #[tokio::test]
 async fn pidev_adapter_passes_tools_allowlist_flag() {
+    let _guard = SCRIPT_TEST_LOCK.lock().await;
     let dir = tempdir().expect("tempdir");
     let args_file = dir.path().join("args.txt");
     let script = dir.path().join("pi-mock");
@@ -180,6 +185,7 @@ echo '{{"type":"agent_end","messages":[]}}'
 
 #[tokio::test]
 async fn pidev_adapter_emits_single_normalized_usage_event() {
+    let _guard = SCRIPT_TEST_LOCK.lock().await;
     let dir = tempdir().expect("tempdir");
     let script = dir.path().join("pi-usage-mock");
     write_exec_script(
