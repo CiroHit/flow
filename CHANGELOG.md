@@ -2,6 +2,10 @@
 
 All notable changes to `pi-flow` are documented in this file using [Semantic Versioning](https://semver.org/).
 
+## [1.1.2] - 2026-12-23
+
+* test(pidev): write mock scripts atomically to prevent Linux `ETXTBSY` flake
+
 ## [1.1.1] - 2026-12-23
 
 * docs(readme): add flow logo and inline CI/release/license badges
