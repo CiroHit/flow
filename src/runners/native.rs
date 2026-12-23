@@ -1260,12 +1260,10 @@ impl PhaseRunner for NativeOpenAiRunner {
                         }
                     }
 
-                    // Preserve full untruncated command/path hint for verify matching (PERF-11).
-                    let hint = ["command", "path"]
-                        .iter()
-                        .find_map(|k| parsed_args.get(*k).and_then(Value::as_str))
-                        .map(|s| s.replace('\n', " "))
-                        .filter(|s| !s.is_empty());
+                    // Preserve full untruncated command/path hint for verify matching (PERF-11);
+                    // read_file/grep hints include pagination/pattern details so distinct calls
+                    // are not confused by the circuit breaker.
+                    let hint = format_tool_hint(&name, &parsed_args);
 
                     let is_read_only = read_only_tool_names().contains(&name.as_str());
                     let read_key = if name == "read_file" {
@@ -1550,6 +1548,54 @@ pub fn filter_tool_definitions(defs: Value, access: ToolAccess) -> Value {
     )
 }
 
+/// Builds a compact hint for a planned tool call, used by the tool-call loop
+/// circuit breaker to distinguish similar calls.
+///
+/// - `read_file`: includes `offset`/`limit` when present (e.g.
+///   `path (offset=101, limit=100)`) so paginated reads of different line
+///   ranges are distinct while identical re-reads still match.
+/// - `grep`: includes `pattern` alongside `path` (e.g. `pattern @ path`) so
+///   different queries on the same directory do not look identical.
+/// - All other tools (including `run_cmd`): preserves the full untruncated
+///   `command` or `path` hint (newlines replaced by spaces).
+pub fn format_tool_hint(name: &str, args: &Value) -> Option<String> {
+    match name {
+        "read_file" => {
+            let path = args.get("path").and_then(Value::as_str)?;
+            if path.is_empty() {
+                return None;
+            }
+            let mut parts = Vec::new();
+            if let Some(offset) = args.get("offset").and_then(Value::as_u64) {
+                parts.push(format!("offset={offset}"));
+            }
+            if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
+                parts.push(format!("limit={limit}"));
+            }
+            if parts.is_empty() {
+                Some(path.to_string())
+            } else {
+                Some(format!("{} ({})", path, parts.join(", ")))
+            }
+        }
+        "grep" => {
+            let pattern = args.get("pattern").and_then(Value::as_str);
+            let path = args.get("path").and_then(Value::as_str);
+            match (pattern, path) {
+                (Some(p), Some(d)) => Some(format!("{} @ {}", p, d)),
+                (Some(p), None) => Some(p.to_string()),
+                (None, Some(d)) => Some(d.to_string()),
+                (None, None) => None,
+            }
+        }
+        _ => ["command", "path"]
+            .iter()
+            .find_map(|k| args.get(*k).and_then(Value::as_str))
+            .map(|s| s.replace('\n', " "))
+            .filter(|s| !s.is_empty()),
+    }
+}
+
 #[cfg(test)]
 mod native_runner_test {
     use super::*;
@@ -1824,5 +1870,69 @@ mod usage_tests {
         assert!(!should_prune_tool_results(&floor_below, 1_000));
         let floor_above = vec![json!({"role": "user", "content": "x".repeat(20_000)})];
         assert!(should_prune_tool_results(&floor_above, 1_000));
+    }
+
+    #[test]
+    fn format_tool_hint_read_file_pagination_is_distinct() {
+        let a = format_tool_hint(
+            "read_file",
+            &json!({"path": "src/main.rs", "offset": 101, "limit": 100}),
+        );
+        let b = format_tool_hint(
+            "read_file",
+            &json!({"path": "src/main.rs", "offset": 201, "limit": 100}),
+        );
+        assert_eq!(a.as_deref(), Some("src/main.rs (offset=101, limit=100)"));
+        assert_eq!(b.as_deref(), Some("src/main.rs (offset=201, limit=100)"));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn format_tool_hint_read_file_identical_reads_match() {
+        let args = json!({"path": "src/main.rs", "offset": 101, "limit": 100});
+        let a = format_tool_hint("read_file", &args);
+        let b = format_tool_hint("read_file", &args);
+        assert_eq!(a, b);
+        assert_eq!(a.as_deref(), Some("src/main.rs (offset=101, limit=100)"));
+    }
+
+    #[test]
+    fn format_tool_hint_read_file_partial_pagination() {
+        assert_eq!(
+            format_tool_hint("read_file", &json!({"path": "p.rs", "offset": 101})).as_deref(),
+            Some("p.rs (offset=101)")
+        );
+        assert_eq!(
+            format_tool_hint("read_file", &json!({"path": "p.rs", "limit": 100})).as_deref(),
+            Some("p.rs (limit=100)")
+        );
+        assert_eq!(
+            format_tool_hint("read_file", &json!({"path": "p.rs"})).as_deref(),
+            Some("p.rs")
+        );
+    }
+
+    #[test]
+    fn format_tool_hint_grep_distinguishes_patterns() {
+        let a = format_tool_hint("grep", &json!({"pattern": "foo", "path": "src"}));
+        let b = format_tool_hint("grep", &json!({"pattern": "bar", "path": "src"}));
+        assert_eq!(a.as_deref(), Some("foo @ src"));
+        assert_eq!(b.as_deref(), Some("bar @ src"));
+        assert_ne!(a, b);
+        assert_eq!(
+            format_tool_hint("grep", &json!({"pattern": "only"})).as_deref(),
+            Some("only")
+        );
+    }
+
+    #[test]
+    fn format_tool_hint_run_cmd_preserves_full_command() {
+        let hint = format_tool_hint("run_cmd", &json!({"command": "cargo test\n cargo check"}));
+        assert_eq!(hint.as_deref(), Some("cargo test  cargo check"));
+        assert_eq!(
+            format_tool_hint("write_file", &json!({"path": "a/b.md"})).as_deref(),
+            Some("a/b.md")
+        );
+        assert_eq!(format_tool_hint("run_cmd", &json!({})), None);
     }
 }

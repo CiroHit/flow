@@ -744,7 +744,52 @@ async fn run_loop_and_handoff(
         let mut retry_on_verify_failure = false;
         let mut verify_passed_cmd: Option<String> = None;
         if after >= before {
-            if let Some(verify_cmd) = next.and_then(|t| t.verify.as_deref()) {
+            if let Some(reason) = &stats.abort_reason {
+                // Guardrail aborted the step early: never auto-verify or tick
+                // the task done, since the agent did not finish its work.
+                let task_label = next
+                    .and_then(|t| t.id.as_deref())
+                    .unwrap_or_else(|| next.map(|t| t.title.as_str()).unwrap_or("task"))
+                    .to_string();
+                let attempts_used = match &retry_state {
+                    Some((lbl, count)) if lbl == &task_label => *count,
+                    _ => 0,
+                };
+                if attempts_used < MAX_TASK_RETRIES {
+                    let next_attempt = attempts_used + 1;
+                    retry_state = Some((task_label.clone(), next_attempt));
+                    record_phase_repair(ctx_opts, step_phase_id);
+                    last_verify_failure = Some(format!(
+                        "Previous attempt was stopped early by a guardrail: {reason}. Do not repeat the same tool calls; apply the required edits to the repository files instead, then run Verify."
+                    ));
+                    retry_on_verify_failure = true;
+                    eprintln!(
+                        "{}",
+                        color::warn(&format!(
+                            "Retrying task ({next_attempt}/{MAX_TASK_RETRIES}) after guardrail abort with feedback..."
+                        ))
+                    );
+                } else {
+                    eprintln!(
+                        "{}",
+                        color::warn(&format!(
+                            "Step {i} stopped early by guardrail ({reason}) and retries are exhausted; stopping and recording handoff."
+                        ))
+                    );
+                    plan_io::append_progress_diagnostic(
+                        &opts.repo_dir,
+                        next,
+                        &format!(
+                            "Stopped step: guardrail abort after {MAX_TASK_RETRIES} retries: {reason}. Split this task before resuming."
+                        ),
+                    );
+                    handoff_reason = Some(format!("guardrail abort: {reason}"));
+                    stalled = true;
+                    add_timings(&mut loop_timings, &step_timings);
+                    finish_phase_row(ctx_opts, step_phase_id, &stats, &step_timings, "failed", 1);
+                    break;
+                }
+            } else if let Some(verify_cmd) = next.and_then(|t| t.verify.as_deref()) {
                 let already_verified = !stats.edited_after_bash
                     && stats
                         .last_bash_ok_cmd
@@ -841,7 +886,7 @@ async fn run_loop_and_handoff(
                 }
             }
         }
-        if exceeded_turn_cap {
+        if exceeded_turn_cap && stats.abort_reason.is_none() {
             if after < before {
                 eprintln!(
                     "{}",
@@ -881,7 +926,7 @@ async fn run_loop_and_handoff(
             finish_phase_row(ctx_opts, step_phase_id, &stats, &step_timings, "failed", 1);
             continue;
         }
-        if after >= before {
+        if after >= before && stats.abort_reason.is_none() {
             eprintln!(
                 "{}",
                 color::warn(&format!(
