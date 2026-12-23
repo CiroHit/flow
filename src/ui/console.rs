@@ -8,6 +8,10 @@ use tokio::task::JoinHandle;
 use crate::runners::RunEvent;
 use crate::ui::{color, format_turn_banner};
 
+fn is_internal_info_line(line: &str) -> bool {
+    line.starts_with("llm_ttft_ms=")
+}
+
 pub fn bash_matches_verify(bash_cmd: &str, verify_cmd: &str) -> bool {
     let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let b = norm(bash_cmd);
@@ -284,7 +288,9 @@ pub fn spawn_console_renderer(mut rx: mpsc::Receiver<RunEvent>) -> JoinHandle<()
                 }
                 RunEvent::Info(line) => {
                     end_thinking(&mut in_thinking, &mut think_count);
-                    println!("{line}");
+                    if !is_internal_info_line(&line) {
+                        println!("{line}");
+                    }
                 }
                 RunEvent::Usage {
                     prompt_tokens,
@@ -359,5 +365,13 @@ mod tests {
         assert_eq!(truncated.chars().count(), 120);
         assert!(truncated.ends_with("..."));
         assert!(bash_matches_verify(long_cmd, long_cmd));
+    }
+
+    #[test]
+    fn internal_info_lines_are_filtered() {
+        assert!(is_internal_info_line("llm_ttft_ms=123"));
+        assert!(is_internal_info_line("llm_ttft_ms=456 extra"));
+        assert!(!is_internal_info_line("tool started"));
+        assert!(!is_internal_info_line("x llm_ttft_ms=1"));
     }
 }
