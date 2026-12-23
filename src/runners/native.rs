@@ -7,6 +7,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::config::{HookConfig, ProviderConfig};
+use crate::context::packer::chars_to_tokens;
 use crate::error::FlowError;
 use crate::runners::tools::{execute_tool_with_pre_exec, tool_definitions_json};
 use crate::runners::usage::{OpenAiUsageAdapter, UsageAdapter};
@@ -688,6 +689,49 @@ fn tool_call_label(tc: &Value) -> String {
     name.to_string()
 }
 
+/// Estimates the token count of a message list by summing stringified content
+/// and `tool_calls` function-argument characters, then converting via
+/// `chars_to_tokens` (chars / 4, rounded up).
+pub fn estimate_messages_tokens(messages: &[Value]) -> usize {
+    let mut chars = 0usize;
+    for msg in messages {
+        if let Some(content) = msg.get("content") {
+            match content {
+                Value::String(text) => chars += text.chars().count(),
+                Value::Array(parts) => {
+                    for part in parts {
+                        if let Some(text) = part.get("text").and_then(Value::as_str) {
+                            chars += text.chars().count();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
+            for call in calls {
+                if let Some(args) = call
+                    .get("function")
+                    .and_then(|f| f.get("arguments"))
+                    .and_then(Value::as_str)
+                {
+                    chars += args.chars().count();
+                }
+            }
+        }
+    }
+    chars_to_tokens(chars)
+}
+
+/// Returns `true` when pruning old tool results is warranted: the estimated
+/// prompt size exceeds 60% of `max_prompt_tokens`, with a minimum floor of
+/// 4000 tokens. Below the threshold the message list stays append-only to
+/// preserve KV prefix cache hits.
+pub fn should_prune_tool_results(messages: &[Value], max_prompt_tokens: usize) -> bool {
+    let threshold = (max_prompt_tokens * 60 / 100).max(4000);
+    estimate_messages_tokens(messages) > threshold
+}
+
 /// Compacts older tool result payloads beyond the rolling window while preserving
 /// every OpenAI `tool_call` / `tool_result` pair (`role: "tool"` + `tool_call_id`).
 /// Returns the set of `tool_call_id`s whose contents are truncated.
@@ -1051,13 +1095,18 @@ impl PhaseRunner for NativeOpenAiRunner {
             let max_turns = req.max_turns.unwrap_or(self.max_tool_turns);
             for turn in 0..max_turns {
                 if turn > 0 {
-                    let pruned = prune_old_tool_results(
-                        &mut messages,
-                        KEEP_RECENT_TOOL_TURNS,
-                        PRUNE_TOOL_OUTPUT_CHARS,
-                    );
-                    if !pruned.is_empty() {
-                        read_cache.retain(|_, entry| !pruned.contains(&entry.tool_call_id));
+                    // Prune only when the prompt exceeds 60% of the configured
+                    // budget (floor 4000 tokens); otherwise keep messages
+                    // append-only to preserve KV prefix cache hits.
+                    if should_prune_tool_results(&messages, self.provider.max_prompt_tokens) {
+                        let pruned = prune_old_tool_results(
+                            &mut messages,
+                            KEEP_RECENT_TOOL_TURNS,
+                            PRUNE_TOOL_OUTPUT_CHARS,
+                        );
+                        if !pruned.is_empty() {
+                            read_cache.retain(|_, entry| !pruned.contains(&entry.tool_call_id));
+                        }
                     }
                 }
 
@@ -1729,5 +1778,51 @@ mod usage_tests {
             OpenAiUsageAdapter.parse_usage_json(&json!({"usage": {}})),
             None
         );
+    }
+
+    #[test]
+    fn estimate_messages_tokens_empty_is_zero() {
+        assert_eq!(estimate_messages_tokens(&[]), 0);
+    }
+
+    #[test]
+    fn estimate_messages_tokens_counts_content_and_tool_call_args() {
+        let messages = vec![
+            json!({"role": "user", "content": "a".repeat(40)}),
+            json!({
+                "role": "assistant",
+                "content": "b".repeat(20),
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "run_cmd", "arguments": "c".repeat(40)}
+                }]
+            }),
+        ];
+        // 40 + 20 + 40 = 100 chars -> 25 tokens.
+        assert_eq!(estimate_messages_tokens(&messages), 25);
+    }
+
+    #[test]
+    fn should_prune_respects_threshold_and_floor() {
+        // Floor of 4000 tokens: even a large max_prompt_tokens keeps the floor.
+        let small = vec![json!({"role": "user", "content": "x".repeat(100)})];
+        assert!(!should_prune_tool_results(&small, 1_000_000));
+
+        // Below 60% of budget -> no prune.
+        // 10_000 tokens budget -> threshold 6000 tokens -> 24_000 chars.
+        let below = vec![json!({"role": "user", "content": "x".repeat(20_000)})];
+        assert!(!should_prune_tool_results(&below, 10_000));
+
+        // Above 60% of budget -> prune.
+        let above = vec![json!({"role": "user", "content": "x".repeat(30_000)})];
+        assert!(should_prune_tool_results(&above, 10_000));
+
+        // Floor respected: 1000-token budget -> threshold max(600, 4000) = 4000
+        // tokens -> 16_000 chars.
+        let floor_below = vec![json!({"role": "user", "content": "x".repeat(12_000)})];
+        assert!(!should_prune_tool_results(&floor_below, 1_000));
+        let floor_above = vec![json!({"role": "user", "content": "x".repeat(20_000)})];
+        assert!(should_prune_tool_results(&floor_above, 1_000));
     }
 }
