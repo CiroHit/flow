@@ -804,6 +804,179 @@ async fn dirty_tree_reconciles_uncommitted_prior_done_task() {
 }
 
 #[tokio::test]
+async fn pre_exec_hook_sees_flow_hook_cmd_in_verify() {
+    // Test that a pre_exec hook can observe the command being run via
+    // FLOW_HOOK_CMD environment variable. We use run_step_verify with a
+    // hook that echoes the environment variable to a file. The command
+    // should be visible to the hook.
+    let dir = tempdir().expect("tempdir");
+
+    // Create a hook script that checks if FLOW_HOOK_CMD is set and writes it to a file.
+    let hook_script = dir.path().join("test_hook.sh");
+    let output_file = dir.path().join("hook_output.txt");
+    fs::write(
+        &hook_script,
+        format!(
+            r#"#!/bin/sh
+if [ -n "$FLOW_HOOK_CMD" ]; then
+  echo "HOOK_SEES_CMD=$FLOW_HOOK_CMD" > {}
+  exit 0
+else
+  echo "ERROR: FLOW_HOOK_CMD not set" > {}
+  exit 1
+fi
+"#,
+            output_file.display(),
+            output_file.display()
+        ),
+    )
+    .expect("write hook script");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&hook_script).expect("metadata").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&hook_script, perms).expect("chmod");
+    }
+
+    let hook_config = flow::config::HookConfig {
+        command: hook_script.to_string_lossy().to_string(),
+        mode: flow::config::HookMode::Enforce,
+        timeout_sec: 5,
+        max_output_bytes: 1024,
+        fail_open: false,
+    };
+
+    let verify_cmd = "echo 'verify command ran'";
+
+    let (success, _output) = run_step_verify(dir.path(), verify_cmd, Some(&hook_config)).await;
+
+    // The hook should have seen FLOW_HOOK_CMD and exited 0, so verify should succeed.
+    assert!(success, "verify should succeed when hook sees the command");
+
+    // Check that the hook wrote the expected output to the file.
+    let hook_output = fs::read_to_string(&output_file).expect("read hook output");
+    assert!(
+        hook_output.contains("HOOK_SEES_CMD=") && hook_output.contains(verify_cmd),
+        "expected hook to see command, got: {hook_output}"
+    );
+}
+
+#[tokio::test]
+async fn memory_cmd_hook_injects_historical_context_into_plan_prompt() {
+    // Test that a memory_cmd hook's non-empty stdout is injected into the
+    // plan prompt as a "## Historical Context" section before the goal.
+    #[derive(Clone)]
+    struct PromptCapturingRunner {
+        seen_prompt: Arc<Mutex<String>>,
+    }
+
+    impl PhaseRunner for PromptCapturingRunner {
+        fn name(&self) -> &str {
+            "prompt-capturing"
+        }
+
+        fn run<'a>(
+            &'a self,
+            req: PhaseRequest,
+            _events: mpsc::Sender<RunEvent>,
+        ) -> BoxFuture<'a, Result<PhaseResult, FlowError>> {
+            Box::pin(async move {
+                *self.seen_prompt.lock().expect("lock") = req.prompt;
+                fs::write(req.repo_dir.join("PLAN.md"), "- [ ] **T1**: Task one\n")?;
+                Ok(PhaseResult {
+                    exit_code: 0,
+                    output_text: "ok".into(),
+                })
+            })
+        }
+    }
+
+    let dir = tempdir().expect("tempdir");
+
+    // Create a memory_cmd hook that outputs historical context.
+    let memory_script = dir.path().join("memory_cmd.sh");
+    fs::write(
+        &memory_script,
+        r#"#!/bin/sh
+echo "Previous session: worked on feature X"
+echo "Note: tests passing"
+"#,
+    )
+    .expect("write memory script");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&memory_script)
+            .expect("metadata")
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&memory_script, perms).expect("chmod");
+    }
+
+    let hooks_config = flow::config::HooksConfig {
+        memory_cmd: flow::config::HookConfig {
+            command: memory_script.to_string_lossy().to_string(),
+            mode: flow::config::HookMode::Observe,
+            timeout_sec: 5,
+            max_output_bytes: 2048,
+            fail_open: true,
+        },
+        ..Default::default()
+    };
+
+    let seen_prompt = Arc::new(Mutex::new(String::new()));
+    let runner = PromptCapturingRunner {
+        seen_prompt: Arc::clone(&seen_prompt),
+    };
+
+    let ctx_opts = flow::engine::ContextOptions {
+        hooks: hooks_config,
+        ..Default::default()
+    };
+
+    let mut opts = usage_runner_opts(dir.path());
+    opts.mode = WorkflowMode::PlanAndLoop;
+    opts.plan_only = true;
+    opts.goal = Some("Complete feature Y".into());
+
+    let router = flow::engine::router_from_single(Arc::new(runner));
+    let outcome = flow::engine::run_workflow_with_router(opts, ctx_opts, &router)
+        .await
+        .expect("workflow with memory hook");
+
+    assert_eq!(outcome, WorkflowOutcome::PlanOnly { remaining: 1 });
+
+    let prompt = seen_prompt.lock().expect("lock").clone();
+
+    // The prompt should contain the "## Historical Context" section.
+    assert!(
+        prompt.contains("## Historical Context"),
+        "expected Historical Context section, got: {prompt}"
+    );
+
+    // The prompt should contain the memory output.
+    assert!(
+        prompt.contains("Previous session: worked on feature X"),
+        "expected memory output in prompt"
+    );
+    assert!(
+        prompt.contains("Note: tests passing"),
+        "expected memory output in prompt"
+    );
+
+    // The Historical Context should appear before the goal/Requirement section.
+    let hist_pos = prompt.find("## Historical Context").expect("hist section");
+    let goal_pos = prompt.find("Complete feature Y").expect("goal");
+    assert!(
+        hist_pos < goal_pos,
+        "Historical Context should appear before goal"
+    );
+}
+
+#[tokio::test]
 async fn dirty_tree_for_pending_task_skips_reconcile_commit() {
     let dir = tempdir().expect("tempdir");
     init_git_repo(dir.path());

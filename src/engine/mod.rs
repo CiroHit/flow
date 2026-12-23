@@ -20,7 +20,7 @@ use crate::engine::plan::{parse_plan, validate_plan, PlanDocument, PlanTask};
 use crate::engine::router::PhaseRouter;
 use crate::engine::state::RunControlState;
 use crate::error::FlowError;
-use crate::hooks::run_hook;
+use crate::hooks::{run_hook_with_context, HookContext};
 use crate::integrations::deploy::execute_complete_pipeline_with_cache;
 use crate::integrations::git::{
     commit_code_changes_with_snapshot, ensure_workflow_branch, head_sha, is_git_repo,
@@ -320,6 +320,19 @@ async fn run_plan_phase(
     if let Some(file_map) = repo_file_map(&opts.repo_dir, 120).await {
         prompt.push_str(&format!("\n\n## Repository Files\n{file_map}"));
     }
+    // Invoke memory_cmd hook to inject historical context before the goal.
+    let hook_ctx = HookContext {
+        repo_dir: Some(&opts.repo_dir),
+        command: None,
+        goal: Some(goal),
+    };
+    let memory_outcome = run_hook_with_context(&ctx_opts.hooks.memory_cmd, &hook_ctx).await;
+    if memory_outcome.allowed && !memory_outcome.output.trim().is_empty() {
+        prompt.push_str(&format!(
+            "\n\n## Historical Context\n{}",
+            memory_outcome.output.trim()
+        ));
+    }
     if let Some(tail) = goal_tail {
         prompt.push_str(&format!("\n\nRequirement:{tail}").replace("$@", goal));
     } else if prompt.contains("$@") {
@@ -436,7 +449,12 @@ async fn run_plan_phase(
     }
     println!();
 
-    let post_plan = run_hook(&ctx_opts.hooks.post_plan).await;
+    let post_plan_ctx = HookContext {
+        repo_dir: Some(&opts.repo_dir),
+        command: None,
+        goal: Some(goal),
+    };
+    let post_plan = run_hook_with_context(&ctx_opts.hooks.post_plan, &post_plan_ctx).await;
     if !post_plan.allowed {
         finish_phase_row(ctx_opts, phase_id, &total_stats, &timings, "failed", 1);
         return Err(FlowError::PolicyDenied(format!(
@@ -1069,7 +1087,12 @@ async fn run_complete_phase(
     let complete_phase_id = start_phase_row(ctx_opts, "complete");
     let mut complete_timings = PhaseTimings::default();
     let mut total_stats = RunControlState::default();
-    let pre_complete = run_hook(&ctx_opts.hooks.pre_complete).await;
+    let pre_complete_ctx = HookContext {
+        repo_dir: Some(&opts.repo_dir),
+        command: None,
+        goal: opts.goal.as_deref(),
+    };
+    let pre_complete = run_hook_with_context(&ctx_opts.hooks.pre_complete, &pre_complete_ctx).await;
     if !pre_complete.allowed {
         finish_phase_row(
             ctx_opts,
@@ -1550,7 +1573,12 @@ pub async fn run_step_verify(
 ) -> (bool, String) {
     // Gate through the pre_exec hook first when configured.
     if let Some(hook) = pre_exec {
-        let outcome = run_hook(hook).await;
+        let ctx = HookContext {
+            repo_dir: Some(repo_dir),
+            command: Some(cmd),
+            goal: None,
+        };
+        let outcome = run_hook_with_context(hook, &ctx).await;
         if !outcome.allowed {
             return (
                 false,

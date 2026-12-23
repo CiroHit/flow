@@ -5,6 +5,7 @@
 //! output cap, observe/enforce mode and fail-open/fail-closed semantics.
 //! Unconfigured hooks (empty command) are completely silent no-ops.
 
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -40,6 +41,16 @@ impl HookOutcome {
     }
 }
 
+/// Optional context injected into the hook environment and process directory.
+pub struct HookContext<'a> {
+    /// Working directory for the hook process (sets `current_dir`).
+    pub repo_dir: Option<&'a Path>,
+    /// Value for `FLOW_HOOK_CMD` (e.g. the command being verified).
+    pub command: Option<&'a str>,
+    /// Value for `FLOW_HOOK_GOAL` (the workflow goal).
+    pub goal: Option<&'a str>,
+}
+
 /// Execute a hook, returning whether the workflow is allowed to proceed.
 ///
 /// Semantics:
@@ -50,15 +61,36 @@ impl HookOutcome {
 ///   - `enforce` mode with `fail_open = false`: block.
 ///   - `enforce` mode with `fail_open = true`: allow.
 pub async fn run_hook(hook: &HookConfig) -> HookOutcome {
+    run_hook_with_context(
+        hook,
+        &HookContext {
+            repo_dir: None,
+            command: None,
+            goal: None,
+        },
+    )
+    .await
+}
+
+/// Execute a hook with optional context (`repo_dir`, `command`, `goal`).
+///
+/// When `repo_dir` is `Some`, the hook process runs with that working directory.
+/// When `command` or `goal` are `Some`, the corresponding `FLOW_HOOK_CMD` or
+/// `FLOW_HOOK_GOAL` environment variable is injected into the child process.
+pub async fn run_hook_with_context(hook: &HookConfig, ctx: &HookContext<'_>) -> HookOutcome {
     let timeout = if hook.timeout_sec == 0 {
         None
     } else {
         Some(Duration::from_secs(hook.timeout_sec))
     };
-    run_hook_with_timeout(hook, timeout).await
+    run_hook_with_timeout(hook, timeout, ctx).await
 }
 
-async fn run_hook_with_timeout(hook: &HookConfig, timeout: Option<Duration>) -> HookOutcome {
+async fn run_hook_with_timeout(
+    hook: &HookConfig,
+    timeout: Option<Duration>,
+    ctx: &HookContext<'_>,
+) -> HookOutcome {
     if !hook.is_configured() {
         return HookOutcome::silent_allow();
     }
@@ -69,6 +101,16 @@ async fn run_hook_with_timeout(hook: &HookConfig, timeout: Option<Duration>) -> 
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+
+    if let Some(repo_dir) = ctx.repo_dir {
+        cmd.current_dir(repo_dir);
+    }
+    if let Some(command) = ctx.command {
+        cmd.env("FLOW_HOOK_CMD", command);
+    }
+    if let Some(goal) = ctx.goal {
+        cmd.env("FLOW_HOOK_GOAL", goal);
+    }
 
     let mut child = match cmd.spawn() {
         Ok(child) => child,
@@ -310,9 +352,15 @@ mod tests {
     async fn timeout_kills_hook_and_blocks_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
         let script = write_script(&dir, "sleep 1");
+        let ctx = HookContext {
+            repo_dir: None,
+            command: None,
+            goal: None,
+        };
         let out = run_hook_with_timeout(
             &hook(&script, HookMode::Enforce, 1, 1024, false),
             Some(Duration::from_millis(200)),
+            &ctx,
         )
         .await;
         assert!(!out.allowed);
@@ -323,9 +371,15 @@ mod tests {
     async fn timeout_allows_fail_open() {
         let dir = tempfile::tempdir().unwrap();
         let script = write_script(&dir, "sleep 1");
+        let ctx = HookContext {
+            repo_dir: None,
+            command: None,
+            goal: None,
+        };
         let out = run_hook_with_timeout(
             &hook(&script, HookMode::Enforce, 1, 1024, true),
             Some(Duration::from_millis(200)),
+            &ctx,
         )
         .await;
         assert!(out.allowed);
@@ -348,5 +402,52 @@ mod tests {
         let out = run_hook(&hook(&script, HookMode::Observe, 5, 1024, false)).await;
         assert!(out.output.contains("out"));
         assert!(out.output.contains("err"));
+    }
+
+    #[tokio::test]
+    async fn context_injects_env_vars() {
+        let dir = tempfile::tempdir().unwrap();
+        // Script echoes the env vars and pwd; we check output contains them.
+        let script = write_script(
+            &dir,
+            "echo repo=$FLOW_HOOK_REPO; echo cmd=$FLOW_HOOK_CMD; echo goal=$FLOW_HOOK_GOAL; pwd",
+        );
+        // Use canonicalized path to handle potential symlink resolution (e.g., /tmp on macOS).
+        let expected_path = dir.path().canonicalize().unwrap();
+        let ctx = HookContext {
+            repo_dir: Some(dir.path()),
+            command: Some("cargo test"),
+            goal: Some("pass tests"),
+        };
+        let out =
+            run_hook_with_context(&hook(&script, HookMode::Observe, 5, 1024, false), &ctx).await;
+        // Check env vars
+        assert!(out.output.contains("repo="));
+        assert!(out.output.contains("cmd=cargo test"));
+        assert!(out.output.contains("goal=pass tests"));
+        // current_dir should be set (pwd output should match expected_path)
+        assert!(out.output.contains(&expected_path.display().to_string()));
+    }
+
+    #[tokio::test]
+    async fn context_empty_no_env_vars() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = write_script(
+            &dir,
+            "echo repo=$FLOW_HOOK_REPO; echo cmd=$FLOW_HOOK_CMD; echo goal=$FLOW_HOOK_GOAL",
+        );
+        let ctx = HookContext {
+            repo_dir: None,
+            command: None,
+            goal: None,
+        };
+        let out =
+            run_hook_with_context(&hook(&script, HookMode::Observe, 5, 1024, false), &ctx).await;
+        // Env vars should not be present (empty expansion)
+        // We check that they are exactly "repo=" or "cmd=" or "goal=" (not "repo=/some/path")
+        let lines: Vec<&str> = out.output.lines().collect();
+        assert!(lines.contains(&"repo="));
+        assert!(lines.contains(&"cmd="));
+        assert!(lines.contains(&"goal="));
     }
 }

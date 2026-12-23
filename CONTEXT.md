@@ -37,3 +37,6 @@
 - 010 Simplified single-runner profiles, per-phase workflows, and isolated provider resolution.
 - 011 Semantic `ToolAccess` contract and engine-owned `RunControlState`.
 - 012 CLI/Engine structural split, exact plan I/O, and bounded async gates.
+
+<!-- Local dev environment only — remove or comment out for repositories outside this environment -->
+- To publish an HTML report to PicoT, write `.tmp-report-<topic>.html` in the repo root and run `picot-upload .tmp-report-<topic>.html <topic>` (verifies SHA-256 and deletes the local file).
