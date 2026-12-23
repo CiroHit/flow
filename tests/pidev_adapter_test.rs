@@ -7,14 +7,29 @@ use flow::runners::{PhaseKind, PhaseRequest, PhaseRunner, RunEvent, ToolAccess};
 use tempfile::tempdir;
 use tokio::sync::mpsc;
 
+/// Write an executable script atomically (write -> sync_all -> chmod -> rename)
+/// to avoid Linux ETXTBSY ("Text file busy") races under parallel test execution.
+fn write_exec_script(path: &std::path::Path, content: &str) {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let mut f = fs::File::create(&tmp).expect("create temp script");
+    f.write_all(content.as_bytes()).expect("write temp script");
+    f.sync_all().expect("sync temp script");
+    drop(f);
+    let mut perms = fs::metadata(&tmp).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&tmp, perms).expect("chmod");
+    fs::rename(&tmp, path).expect("rename script");
+}
+
 #[tokio::test]
 async fn streams_ndjson_events_and_handles_non_json_lines() {
     let dir = tempdir().expect("tempdir");
     let script = dir.path().join("mock-pi.sh");
     let dir_path = dir.path().display().to_string();
-    fs::write(
+    write_exec_script(
         &script,
-        format!(
+        &format!(
             r#"#!/usr/bin/env bash
 echo '{{"type":"turn_start"}}'
 echo '{{"type":"message_update","assistantMessageEvent":{{"type":"thinking_delta","delta":"..."}}}}'
@@ -25,11 +40,7 @@ echo '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","d
 echo '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","delta":"world"}}}}'
 "#
         ),
-    )
-    .expect("write script");
-    let mut perms = fs::metadata(&script).expect("meta").permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&script, perms).expect("chmod");
+    );
 
     let adapter = PiDevAdapter::new(&script);
     let (tx, mut rx) = mpsc::channel(32);
@@ -78,17 +89,13 @@ echo '{{"type":"message_update","assistantMessageEvent":{{"type":"text_delta","d
 async fn propagates_nonzero_exit_code_and_error_event() {
     let dir = tempdir().expect("tempdir");
     let script = dir.path().join("mock-pi-fail.sh");
-    fs::write(
+    write_exec_script(
         &script,
         r#"#!/usr/bin/env bash
 echo '{"type":"error","message":"boom"}'
 exit 7
 "#,
-    )
-    .expect("write script");
-    let mut perms = fs::metadata(&script).expect("meta").permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&script, perms).expect("chmod");
+    );
 
     let adapter = PiDevAdapter::new(&script);
     let (tx, mut rx) = mpsc::channel(16);
@@ -128,20 +135,16 @@ async fn pidev_adapter_passes_tools_allowlist_flag() {
     let dir = tempdir().expect("tempdir");
     let args_file = dir.path().join("args.txt");
     let script = dir.path().join("pi-mock");
-    fs::write(
+    write_exec_script(
         &script,
-        format!(
+        &format!(
             r#"#!/usr/bin/env bash
 printf '%s\n' "$@" > "{}"
 echo '{{"type":"agent_end","messages":[]}}'
 "#,
             args_file.display()
         ),
-    )
-    .expect("write script");
-    let mut perms = fs::metadata(&script).expect("meta").permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&script, perms).expect("chmod");
+    );
 
     let adapter = PiDevAdapter::new(&script);
     let (tx, _rx) = mpsc::channel(16);
@@ -179,18 +182,14 @@ echo '{{"type":"agent_end","messages":[]}}'
 async fn pidev_adapter_emits_single_normalized_usage_event() {
     let dir = tempdir().expect("tempdir");
     let script = dir.path().join("pi-usage-mock");
-    fs::write(
+    write_exec_script(
         &script,
         r#"#!/usr/bin/env bash
 echo '{"type":"message_end","usage":{"input":100,"output":10,"cacheRead":50}}'
 echo '{"type":"turn_end","usage":{"input":100,"output":10,"cacheRead":50}}'
 echo '{"type":"agent_end","usage":{"input":12400,"output":620,"cacheRead":9800,"thinkingTokens":210}}'
 "#,
-    )
-    .expect("write script");
-    let mut perms = fs::metadata(&script).expect("meta").permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&script, perms).expect("chmod");
+    );
 
     let adapter = PiDevAdapter::new(&script);
     let (tx, mut rx) = mpsc::channel(16);
