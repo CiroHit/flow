@@ -20,7 +20,7 @@ use crate::engine::plan::{parse_plan, validate_plan, PlanDocument, PlanTask};
 use crate::engine::router::PhaseRouter;
 use crate::engine::state::RunControlState;
 use crate::error::FlowError;
-use crate::hooks::run_hook;
+use crate::hooks::{run_hook, run_hook_with_context, HookContext};
 use crate::integrations::deploy::execute_complete_pipeline_with_cache;
 use crate::integrations::git::{
     commit_code_changes_with_snapshot, ensure_workflow_branch, head_sha, is_git_repo,
@@ -1517,7 +1517,12 @@ pub async fn run_step_verify(
 ) -> (bool, String) {
     // Gate through the pre_exec hook first when configured.
     if let Some(hook) = pre_exec {
-        let outcome = run_hook(hook).await;
+        let ctx = HookContext {
+            repo_dir: Some(repo_dir),
+            command: Some(cmd),
+            goal: None,
+        };
+        let outcome = run_hook_with_context(hook, &ctx).await;
         if !outcome.allowed {
             return (
                 false,

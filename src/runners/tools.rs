@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use crate::config::HookConfig;
 use crate::error::FlowError;
-use crate::hooks::run_hook;
+use crate::hooks::{run_hook_with_context, HookContext};
 
 /// Return the native tool schemas in a deterministic, stable order.
 ///
@@ -512,7 +512,12 @@ pub async fn execute_tool_with_pre_exec(
                 .and_then(Value::as_str)
                 .ok_or_else(|| FlowError::Usage("run_cmd requires 'command'".into()))?;
             if let Some(hook) = pre_exec {
-                let outcome = run_hook(hook).await;
+                let ctx = HookContext {
+                    repo_dir: Some(repo_dir),
+                    command: Some(cmd),
+                    goal: None,
+                };
+                let outcome = run_hook_with_context(hook, &ctx).await;
                 if !outcome.allowed {
                     return Err(FlowError::Runner(format!(
                         "run_cmd blocked by pre_exec hook: {}",
