@@ -2,14 +2,7 @@
   <img src="docs/assets/flow-logo.webp" alt="flow logo" width="160" />
 </p>
 
-# flow
-
-<p align="center">
-  <a href="https://github.com/gi4nks/flow/actions/workflows/ci.yml"><img src="https://github.com/gi4nks/flow/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/gi4nks/flow/actions/workflows/release.yml"><img src="https://github.com/gi4nks/flow/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
-  <a href="https://github.com/gi4nks/flow/releases/latest"><img src="https://img.shields.io/github/v/release/gi4nks/flow" alt="Latest release" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
-</p>
+# flow [![CI](https://github.com/gi4nks/flow/actions/workflows/ci.yml/badge.svg)](https://github.com/gi4nks/flow/actions/workflows/ci.yml) [![Release](https://github.com/gi4nks/flow/actions/workflows/release.yml/badge.svg)](https://github.com/gi4nks/flow/actions/workflows/release.yml) [![Latest release](https://img.shields.io/github/v/release/gi4nks/flow)](https://github.com/gi4nks/flow/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Deterministic Rust orchestrator (`CLI`) for asynchronous AI coding workflows (`PLAN -> STEP LOOP -> COMPLETE`).
 
