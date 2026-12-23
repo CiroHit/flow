@@ -328,7 +328,10 @@ async fn run_plan_phase(
     };
     let memory_outcome = run_hook_with_context(&ctx_opts.hooks.memory_cmd, &hook_ctx).await;
     if memory_outcome.allowed && !memory_outcome.output.trim().is_empty() {
-        prompt.push_str(&format!("\n\n## Historical Context\n{}", memory_outcome.output.trim()));
+        prompt.push_str(&format!(
+            "\n\n## Historical Context\n{}",
+            memory_outcome.output.trim()
+        ));
     }
     if let Some(tail) = goal_tail {
         prompt.push_str(&format!("\n\nRequirement:{tail}").replace("$@", goal));

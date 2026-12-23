@@ -854,7 +854,7 @@ fi
 
     // The hook should have seen FLOW_HOOK_CMD and exited 0, so verify should succeed.
     assert!(success, "verify should succeed when hook sees the command");
-    
+
     // Check that the hook wrote the expected output to the file.
     let hook_output = fs::read_to_string(&output_file).expect("read hook output");
     assert!(
@@ -909,18 +909,22 @@ echo "Note: tests passing"
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&memory_script).expect("metadata").permissions();
+        let mut perms = fs::metadata(&memory_script)
+            .expect("metadata")
+            .permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&memory_script, perms).expect("chmod");
     }
 
-    let mut hooks_config = flow::config::HooksConfig::default();
-    hooks_config.memory_cmd = flow::config::HookConfig {
-        command: memory_script.to_string_lossy().to_string(),
-        mode: flow::config::HookMode::Observe,
-        timeout_sec: 5,
-        max_output_bytes: 2048,
-        fail_open: true,
+    let hooks_config = flow::config::HooksConfig {
+        memory_cmd: flow::config::HookConfig {
+            command: memory_script.to_string_lossy().to_string(),
+            mode: flow::config::HookMode::Observe,
+            timeout_sec: 5,
+            max_output_bytes: 2048,
+            fail_open: true,
+        },
+        ..Default::default()
     };
 
     let seen_prompt = Arc::new(Mutex::new(String::new()));

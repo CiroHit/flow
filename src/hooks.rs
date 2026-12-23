@@ -61,11 +61,14 @@ pub struct HookContext<'a> {
 ///   - `enforce` mode with `fail_open = false`: block.
 ///   - `enforce` mode with `fail_open = true`: allow.
 pub async fn run_hook(hook: &HookConfig) -> HookOutcome {
-    run_hook_with_context(hook, &HookContext {
-        repo_dir: None,
-        command: None,
-        goal: None,
-    })
+    run_hook_with_context(
+        hook,
+        &HookContext {
+            repo_dir: None,
+            command: None,
+            goal: None,
+        },
+    )
     .await
 }
 
@@ -416,8 +419,8 @@ mod tests {
             command: Some("cargo test"),
             goal: Some("pass tests"),
         };
-        let out = run_hook_with_context(&hook(&script, HookMode::Observe, 5, 1024, false), &ctx)
-            .await;
+        let out =
+            run_hook_with_context(&hook(&script, HookMode::Observe, 5, 1024, false), &ctx).await;
         // Check env vars
         assert!(out.output.contains("repo="));
         assert!(out.output.contains("cmd=cargo test"));
@@ -429,14 +432,17 @@ mod tests {
     #[tokio::test]
     async fn context_empty_no_env_vars() {
         let dir = tempfile::tempdir().unwrap();
-        let script = write_script(&dir, "echo repo=$FLOW_HOOK_REPO; echo cmd=$FLOW_HOOK_CMD; echo goal=$FLOW_HOOK_GOAL");
+        let script = write_script(
+            &dir,
+            "echo repo=$FLOW_HOOK_REPO; echo cmd=$FLOW_HOOK_CMD; echo goal=$FLOW_HOOK_GOAL",
+        );
         let ctx = HookContext {
             repo_dir: None,
             command: None,
             goal: None,
         };
-        let out = run_hook_with_context(&hook(&script, HookMode::Observe, 5, 1024, false), &ctx)
-            .await;
+        let out =
+            run_hook_with_context(&hook(&script, HookMode::Observe, 5, 1024, false), &ctx).await;
         // Env vars should not be present (empty expansion)
         // We check that they are exactly "repo=" or "cmd=" or "goal=" (not "repo=/some/path")
         let lines: Vec<&str> = out.output.lines().collect();
