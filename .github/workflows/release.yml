@@ -11,48 +11,48 @@ permissions:
 
 jobs:
   build:
-    name: Build ${{ matrix.target }}
+    name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            archive: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            archive: tar.gz
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            archive: tar.gz
+          - name: linux-x86_64
+            os: ubuntu-latest
+            targets: x86_64-unknown-linux-gnu
+          - name: macos-universal
+            os: macos-latest
+            targets: "aarch64-apple-darwin x86_64-apple-darwin"
 
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: ${{ matrix.name }}
 
-      - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }}
-
-      - name: Package binary
+      - name: Build and package release binaries
         run: |
           BIN_NAME="flow"
           OUT_DIR="dist"
-          ASSET_NAME="flow-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz"
           mkdir -p "${OUT_DIR}"
-          tar -czf "${OUT_DIR}/${ASSET_NAME}" -C "target/${{ matrix.target }}/release" "${BIN_NAME}"
-          shasum -a 256 "${OUT_DIR}/${ASSET_NAME}" > "${OUT_DIR}/${ASSET_NAME}.sha256"
+          for TARGET in ${{ matrix.targets }}; do
+            echo "::group::Building ${TARGET}"
+            cargo build --release --locked --target "${TARGET}"
+            ASSET_NAME="flow-${GITHUB_REF_NAME}-${TARGET}.tar.gz"
+            tar -czf "${OUT_DIR}/${ASSET_NAME}" -C "target/${TARGET}/release" "${BIN_NAME}"
+            shasum -a 256 "${OUT_DIR}/${ASSET_NAME}" > "${OUT_DIR}/${ASSET_NAME}.sha256"
+            echo "::endgroup::"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: flow-${{ matrix.target }}
+          name: flow-${{ matrix.name }}
           path: dist/*
 
   release:
