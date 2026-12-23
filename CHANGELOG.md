@@ -63,6 +63,28 @@ First stable release of `flow` (`pi-flow`).
 
 ## [Unreleased]
 
+## [1.0.4] (2026-12-23)
+
+* 6145f51 feat(engine): add live tool-loop circuit breaker, turn cap abort, and pidev kill_on_drop
+* 704d529 chore(flow): complete remaining changes
+* 2452ed7 feat(flow): T1 — Add a unit test in the `mod tests` block of `src/engine/plan.rs` asserting `validate_plan` produces an `unsafe path` warning for a task file containing `..` (e.g. `src/../secret.rs`) and for an absolute path (e.g. `/etc/passwd`), and that a clean relative path produces no such warning
+* ad6d5ac chore(flow): complete remaining changes
+* c0778da feat(flow): T1 — Add unit tests in the `mod tests` block of `src/engine/plan.rs` asserting `validate_plan` emits the whole-repo lint warning for a Verify command containing `make check` and for one containing `-D warnings` (e.g. via `parse_plan` on a minimal task markdown, checking the warning text mentions the strict lint guidance); assert no such warning for a clean fast command.
+* 4aaa1af chore(flow): complete remaining changes
+* 8e0b88e feat(flow): T12 — (PERF-V2-03 console): In `src/ui/console.rs` `spawn_console_renderer`, optimize `line_buf` handling to avoid repeated `drain(..=nl)` + `to_string()` allocations (swap-buffer approach) while keeping identical rendered output asserted by existing console tests.
+* f1f1838 feat(flow): T11 — (PERF-V2-15): In `src/doctor.rs`, run the required CLI binary checks (`check_binary` loop) concurrently via `JoinSet` while preserving the deterministic output order of `collect_checks`.
+* 294f642 feat(flow): T10 — (PERF-V2-16): Add `CREATE INDEX IF NOT EXISTS idx_runs_created_at ON runs(created_at);` to `src/store/schema.sql` and ensure the store applies it on open/migrate without breaking existing store tests.
+* b7881df feat(flow): T9 — (PERF-V2-07, PERF-V2-09): Cache the canonicalized `repo_dir` per runner/step in `src/runners/native.rs` (avoid repeated `fs::canonicalize` in parallel tool dispatch paths) and reduce per-call clones (`repo_dir`, `pre_exec`, args) in the read-only batch executor.
+* 14296e2 feat(flow): T8 — (PERF-V2-06, PERF-V2-10, PERF-V2-11): In `src/runners/native.rs`, make `use_streaming`/`send_stream_options` runner-level state cached across steps (interior mutability, keeping `NativeOpenAiRunner::run` signature unchanged), switch the SSE stream timeout to a read-idle timeout that does not kill slow-but-active streams, and eliminate the per-line `Vec<u8>` drain allocation in `consume_sse_stream_bytes` (slice-based line scanning); preserve existing SSE fallback/stream-options-rejection test behavior.
+* e8c4fab feat(flow): T7 — (PERF-V2-02, PERF-V2-03): In `src/runners/native.rs` step loop, cap the `run_cmd` output injected into recent (kept-recent) tool messages and avoid unnecessary per-turn cloning of `tools`/`messages` (build request body by reference/clone-once instead of re-cloning the full message vector each turn).
+* 6ddaa2b feat(flow): T6 — (PERF-V2-13, PERF-V2-14): In `src/runners/tools.rs`, extend `should_skip_walk_dir`/walk to also skip `.next`, `dist`, `build`, `.venv`, `vendor` (honor `.gitignore` where feasible), add a per-file size cap in `grep`, and remove per-line `to_lowercase()` allocations (compare via `eq_ignore_ascii_case` on ASCII or precomputed lowercase needle); update/extend the in-module grep/find tests and add unit tests for the new ignore rules.
+* ad122be feat(flow): T5 — (PERF-V2-17, PERF-V2-18): Add `tools_ms` and real `llm_ttft_ms` tracking to `RunControlState` (`src/engine/state.rs`): measure ToolStart→ToolEnd durations and TurnStart→first Thinking/TextDelta/ToolStart latency from the event stream (internal timing without breaking `PartialEq`/`Eq` derives or existing assertions); surface into phase timings where `invoke_phase` consumes the state in `src/engine/mod.rs` so pi-dev/cli runs record real timings.
+* 9a62138 feat(flow): T4 — (PERF-V2-12): In `src/engine/mod.rs` `repo_file_map`, replace goal-based `rank_repo_files` reordering with a deterministic alphabetical sort so the PLAN prompt preserves KV prefix cache across runs (keep `rank_repo_files` in packer untouched for its other callers).
+* 09e7b39 feat(flow): T3 — (PERF-V2-05): In `src/engine/mod.rs` `run_complete_phase` auto-repair, pre-load compact snippets of files referenced in the verify error output (reuse existing `src/context/packer.rs` helpers) and append them to the repair prompt so the model does not rediscover them with tool turns.
+* 4839448 feat(flow): T2 — (PERF-V2-08): Throttle/optimize `detect_repetition_loop` so per-SSE-chunk invocation no longer allocates a `Vec<usize>(~4096)` nor scans O(W^2) from scratch: use a bounded incremental check (e.g. early-exit on tail-only rescan with cached char offsets or a cheap prefilter) while preserving the exact public signature `detect_repetition_loop(&str, usize, usize) -> bool` and existing guard semantics asserted in tests.
+* 635d2a0 feat(flow): T1 — (PERF-V2-01): Extend `split_system_user_prompt` in `src/runners/native.rs` so `DYNAMIC_SECTION_MARKERS` also matches `'\nRequirement:'`, `'\nUser request:'`, and `'\nUser idea:'` (earliest-match wins, same trim semantics); add targeted unit tests for the new markers plus existing `## Active Task` behavior.
+
+
 ## [1.0.3] (2026-12-22)
 
 * 4636ad6 fix(plan,metrics,tests): add ToolAccess::PlanOnly, wire llm_ttft_ms, fix ETXTBSY flake
