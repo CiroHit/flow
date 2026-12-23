@@ -2,6 +2,11 @@
 
 All notable changes to `pi-flow` are documented in this file using [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] - 2026-12-23
+
+* docs(readme): add flow logo and inline CI/release/license badges
+* chore: sanitize private host in test fixture and local-only note in CONTEXT.md
+
 ## [1.1.0] - 2026-12-23
 
 - Release v1.1.0
