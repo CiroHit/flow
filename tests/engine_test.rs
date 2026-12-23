@@ -1040,7 +1040,7 @@ async fn dirty_tree_for_pending_task_skips_reconcile_commit() {
 }
 
 #[tokio::test]
-async fn circuit_breaker_aborts_infinite_tool_loop_and_auto_verifies() {
+async fn guardrail_abort_skips_auto_verify_and_stalls_after_retries() {
     struct LoopingRunner;
 
     impl PhaseRunner for LoopingRunner {
@@ -1054,35 +1054,26 @@ async fn circuit_breaker_aborts_infinite_tool_loop_and_auto_verifies() {
             events: mpsc::Sender<RunEvent>,
         ) -> BoxFuture<'a, Result<PhaseResult, FlowError>> {
             Box::pin(async move {
-                // Simulate an agent that already wrote the expected file, then gets
-                // stuck repeating read -> bash forever without exiting.
+                // Simulate an agent that already wrote the expected file (so the
+                // task's Verify command would pass on the unchanged repo), then
+                // gets stuck repeating identical read_file calls until the
+                // tool-call loop guardrail aborts the step.
                 std::fs::write(req.repo_dir.join("done.txt"), "ok\n").expect("write done.txt");
                 loop {
-                    let _ = events.send(RunEvent::TurnStart).await;
-                    let _ = events
-                        .send(RunEvent::ToolStart {
-                            tool: "read".into(),
-                            hint: Some("src/engine/mod.rs".into()),
-                        })
-                        .await;
-                    let _ = events
-                        .send(RunEvent::ToolEnd {
-                            tool: "read".into(),
-                            is_error: false,
-                        })
-                        .await;
-                    let _ = events
-                        .send(RunEvent::ToolStart {
-                            tool: "bash".into(),
-                            hint: Some("test -f done.txt".into()),
-                        })
-                        .await;
-                    let _ = events
-                        .send(RunEvent::ToolEnd {
-                            tool: "bash".into(),
-                            is_error: false,
-                        })
-                        .await;
+                    for _ in 0..4 {
+                        let _ = events
+                            .send(RunEvent::ToolStart {
+                                tool: "read_file".into(),
+                                hint: Some("src/engine/mod.rs".into()),
+                            })
+                            .await;
+                        let _ = events
+                            .send(RunEvent::ToolEnd {
+                                tool: "read_file".into(),
+                                is_error: false,
+                            })
+                            .await;
+                    }
                     tokio::task::yield_now().await;
                 }
             })
@@ -1097,9 +1088,10 @@ async fn circuit_breaker_aborts_infinite_tool_loop_and_auto_verifies() {
     .expect("write PLAN.md");
 
     let mut opts = usage_runner_opts(dir.path());
-    opts.max_steps = 1;
+    // Enough steps for MAX_TASK_RETRIES (2) guardrail-abort retries to exhaust.
+    opts.max_steps = 5;
     let router = flow::engine::router_from_single(Arc::new(LoopingRunner));
-    let outcome = tokio::time::timeout(
+    let err = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         flow::engine::run_workflow_with_router(
             opts,
@@ -1109,13 +1101,22 @@ async fn circuit_breaker_aborts_infinite_tool_loop_and_auto_verifies() {
     )
     .await
     .expect("circuit breaker must stop infinite loop promptly")
-    .expect("step should complete via verify after guardrail stop");
+    .expect_err("guardrail abort must not auto-verify; run should stall");
+    assert!(matches!(err, FlowError::Stalled), "got: {err:?}");
 
-    assert_eq!(
-        outcome,
-        WorkflowOutcome::Completed {
-            steps_run: 1,
-            remaining: 0,
-        }
+    // The Verify command would pass (done.txt exists), but the guardrail-aborted
+    // step must NOT be auto-verified or ticked done in PLAN.md.
+    assert!(
+        dir.path().join("done.txt").is_file(),
+        "verify command would pass on the unchanged repo"
+    );
+    let plan = fs::read_to_string(dir.path().join("PLAN.md")).expect("read PLAN.md");
+    assert!(
+        plan.contains("- [ ] **T1**"),
+        "task must remain unticked after guardrail abort, got:\n{plan}"
+    );
+    assert!(
+        !plan.contains("- [x] **T1**"),
+        "task must not be ticked done after guardrail abort, got:\n{plan}"
     );
 }
