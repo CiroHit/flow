@@ -6,7 +6,7 @@
 
 Deterministic Rust orchestrator (`CLI`) for asynchronous AI coding workflows (`PLAN -> STEP LOOP -> COMPLETE`).
 
-`flow` wraps local OpenAI-compatible models (Ollama, llama.cpp, vLLM, LM Studio, OpenRouter, etc.) and external coding agent CLIs (`codex`, `opencode`, `pi-dev`, `agy`, `lens`) behind a single git-backed, test-gated execution loop.
+`flow` wraps local OpenAI-compatible models (Ollama, llama.cpp, vLLM, LM Studio, OpenRouter, etc.) and external coding agent CLIs (`codex`, `opencode`, `pi-dev`, `agy`) behind a single git-backed, test-gated execution loop.
 
 ## How It Works: `PLAN -> STEP LOOP -> COMPLETE`
 
@@ -20,7 +20,7 @@ Deterministic Rust orchestrator (`CLI`) for asynchronous AI coding workflows (`P
 - **Deterministic guardrails**: Configurable `max_turns_per_step`, `plan_gate_mode` (`warn` / `block`), and fail-closed `complete` checks prevent runaway retries and broken merges.
 - **Crash-safe recovery**: `flow loop` resumes from the last verified task in `PLAN.md` and reconciles interrupted state.
 - **Durable audit trail**: Specs are archived to `docs/specs/` and run metadata is persisted in SQLite (`flow history`).
-- **Runner & provider decoupling**: Swap between native OpenAI-compatible HTTP providers (`native:<name>`) and CLI runners (`codex`, `opencode`, `pi-dev`, `agy`, `lens`) per phase without changing your workflow.
+- **Runner & provider decoupling**: Swap between native OpenAI-compatible HTTP providers (`native:<name>`) and CLI runners (`codex`, `opencode`, `pi-dev`, `agy`) per phase without changing your workflow.
 
 ### Benefits on Local, Small-Context, and Hybrid Setups
 
@@ -67,7 +67,7 @@ make check && make install
 flow --version
 ```
 
-At runtime, `flow` requires `git` plus whichever runner your active workflow or profile uses: an OpenAI-compatible HTTP endpoint (default `native:local` at `http://127.0.0.1:11434/v1`) or an external CLI binary (`codex`, `opencode`, `pi`, `agy`, or `lens`).
+At runtime, `flow` requires `git` plus whichever runner your active workflow or profile uses: an OpenAI-compatible HTTP endpoint (default `native:local` at `http://127.0.0.1:11434/v1`) or an external CLI binary (`codex`, `opencode`, `pi`, or `agy`).
 
 ## Quick Start (OpenAI-Compatible / Ollama)
 
@@ -151,7 +151,7 @@ Real excerpt from [`docs/specs/2026-12-20-04-add-a-unit-test-in-tests-config-tes
 - **`git` check fails in `flow doctor`**: Install `git` (e.g. `apt install git` or `brew install git`) and ensure it is on `PATH`.
 - **`native:<name>` unreachable in `flow doctor`**: `flow doctor` checks `GET <base_url>/models` with a 2-second timeout. Start the model server, confirm `curl -fsS <base_url>/models` returns HTTP 200, or update `base_url` under `[providers.<name>]` in `~/.config/flow/config.toml`.
 - **`provider '<name>' is not configured`**: Add `[providers.<name>]` with `base_url` to `~/.config/flow/config.toml` (or run `flow setup`).
-- **`bin:<runner>` not found (`pi`, `codex`, `opencode`, `agy`, `lens`)**: Install the CLI so `<runner> --version` succeeds on `PATH`, or switch that phase's runner in `~/.config/flow/config.toml`. `flow doctor` only checks binaries referenced by the active workflow or profile.
+- **`bin:<runner>` not found (`pi`, `codex`, `opencode`, `agy`)**: Install the CLI so `<runner> --version` succeeds on `PATH`, or switch that phase's runner in `~/.config/flow/config.toml`. `flow doctor` only checks binaries referenced by the active workflow or profile.
 - **`config.toml` or `.flow.toml` already exists**: `flow setup` and `flow init` refuse to overwrite existing files by default; pass `--force` only if you want to regenerate them.
 - **Invalid TOML / unknown field / unknown profile or workflow**: Config structs use `deny_unknown_fields`, so typos fail immediately with the file path and key name. Run `flow config show` to inspect resolved `providers`, `profiles`, and `workflows`, and ensure `.flow.toml` or `--profile` / `--workflow` / `--plan-profile` / `--step-profile` reference defined names.
 - **Legacy `*_runner` keys or removed config sections**: Remove legacy sections and migrate to declarative `[hooks]` (`pre_exec`, `post_plan`, `pre_complete`, `memory_cmd`) and per-phase `[workflows.<name>]` assignments.
