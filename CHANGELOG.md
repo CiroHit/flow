@@ -2,6 +2,10 @@
 
 All notable changes to `pi-flow` are documented in this file using [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-23
+
+- Release v1.2.0
+
 ## [1.1.2] - 2026-12-23
 
 * test(pidev): write mock scripts atomically to prevent Linux `ETXTBSY` flake
