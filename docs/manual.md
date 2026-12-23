@@ -181,6 +181,24 @@ Every hook entry accepts the same fields:
 | `max_output_bytes` | `65536` | Maximum bytes kept from stdout and from stderr (truncated on UTF-8 boundaries) |
 | `fail_open` | `true` | When `true`, non-zero exits, timeouts, or spawn errors log a warning and allow the workflow to proceed. When `false` (and `mode = "enforce"`), they block the workflow. |
 
+### Hook Context & Environment Variables
+
+When `flow` executes hooks via `run_hook_with_context`, it injects specific context into the child process environment. Additionally, if the repository root (`repo_dir`) is known, the hook's working directory (`current_dir`) is set to the repository root.
+
+The following environment variables are available to hooks when the corresponding context is provided:
+
+- **`FLOW_HOOK_REPO`**: The absolute path to the repository root directory.
+- **`FLOW_HOOK_CMD`**: For the `pre_exec` hook, the exact shell command string that is about to be executed (either from the `run_cmd` tool or a verification command).
+- **`FLOW_HOOK_GOAL`**: The high-level goal or prompt of the current task/run.
+
+These variables allow hooks to make decisions based on the repository state, the specific command being gated, or the overall objective of the agent.
+
+### Memory Command (`memory_cmd`)
+
+The `memory_cmd` hook is unique in that it is designed to inject external context into the planning phase. It runs **during the plan phase** (before the LLM generates the plan).
+
+If `memory_cmd` is configured and executes successfully (is "allowed") with non-empty stdout, `flow` appends the output to the plan prompt as a **`## Historical Context`** section. This allows you to feed previous run results, search results, or documentation snippets directly into the agent's planning context. It is subject to the same `mode` (observe/enforce), `timeout_sec`, and `fail_open` rules as other hooks.
+
 ### Practical Examples
 
 ```toml
